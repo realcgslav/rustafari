@@ -1,0 +1,83 @@
+<!doctype html>
+<script>
+const all = async (s) => { const out = []; for await (const x of s) out.push(x); return out; };
+const later = (ms) => new Promise((r) => setTimeout(r, ms));
+const fails = (name, p, kind) => p.then(() => check(name, 'resolved', kind), (e) => check(name, e?.name ?? e, kind));
+(async () => {
+  check('names', [typeof ReadableStream, String(new ReadableStream()), Object.keys(ReadableStream.prototype)], ['function', '[object ReadableStream]', ['locked', 'cancel', 'getReader', 'pipeThrough', 'pipeTo', 'tee', 'values']]);
+  let n = 0;
+  check('pull', await all(new ReadableStream({ pull(c) { if (n < 3) c.enqueue(n++); else c.close(); } })), [0, 1, 2]);
+  const [a, b] = new ReadableStream({ start(c) { c.enqueue('x'); c.enqueue('y'); c.close(); } }).tee();
+  check('tee', [await all(a), await all(b)], [['x', 'y'], ['x', 'y']]);
+  check('from', await all(ReadableStream.from([1, Promise.resolve(2)])), [1, 2]);
+  const seen = [];
+  await new Response('a b').body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream({ transform(x, c) { x.split(' ').forEach((w) => c.enqueue(w.toUpperCase())); }, flush(c) { c.enqueue('!'); } })).pipeTo(new WritableStream({ write(x) { seen.push(x); }, close() { seen.push('end'); } }));
+  check('pipe', seen, ['A', 'B', '!', 'end']);
+  const byob = new ReadableStream({ type: 'bytes', pull(c) { const v = c.byobRequest.view; v[0] = 7; v[1] = 8; c.byobRequest.respond(2); } }).getReader({ mode: 'byob' });
+  const got = await byob.read(new Uint8Array(4));
+  check('byob', [got.done, [...got.value], got.value.buffer.byteLength], [false, [7, 8], 4]);
+  const slow = new WritableStream({ write: () => later(2) }, new CountQueuingStrategy({ highWaterMark: 2 })).getWriter();
+  const sizes = [slow.desiredSize]; slow.write(1); slow.write(2); sizes.push(slow.desiredSize); await slow.ready; sizes.push(slow.desiredSize); await slow.close();
+  check('back pressure', sizes, [2, 0, 1]);
+  await fails('error', all(new ReadableStream({ start(c) { c.error(new RangeError('on purpose')); } })), 'RangeError');
+  const stop = new AbortController(), endless = new ReadableStream({ pull: (c) => later(1).then(() => c.enqueue(1)) }).pipeTo(new WritableStream(), { signal: stop.signal });
+  setTimeout(() => stop.abort(), 10);
+  await fails('abort', endless, 'AbortError');
+
+  // Bodies
+  const r = new Response('zażółć');
+  check('body', [r.body === r.body, r.body.locked, r.bodyUsed, await r.text(), r.bodyUsed, r.body.locked], [true, false, false, 'zażółć', true, true]);
+  await fails('read twice', r.text(), 'TypeError');
+  const s = new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array([65])); setTimeout(() => { c.enqueue(new Uint8Array([66])); c.close(); }, 1); } })), copy = s.clone();
+  check('stream as a body', [await s.text(), await copy.text()], ['AB', 'AB']);
+  await fails('a stream of strings', new Response(ReadableStream.from(['x'])).text(), 'TypeError');
+  check('empty', [new Response().body, await new Response().text(), new Response('').body !== null], [null, '', true]);
+  const f = await fetch('/big.txt'), twin = f.clone(), reader = f.body.getReader();
+  let size = 0; for (let x; !(x = await reader.read()).done;) size += x.value.length;
+  check('fetch', [size, f.bodyUsed, (await twin.text()).length], [200, true, 200]);
+  throws('no duplex', () => new Request('/echo', { method: 'POST', body: new ReadableStream() }), 'TypeError');
+  check('sent', await (await fetch('/echo', { method: 'POST', body: new Blob(['ab', 'cd']).stream(), duplex: 'half' })).text(), 'POST abcd');
+  const big = new Blob(['x'.repeat(150000)]);
+  check('Blob', (await all(big.stream())).map((x) => x.length), [65536, 65536, 18928]);
+
+  // Compression
+  const zip = (x, format) => new Response(new Blob([x]).stream().pipeThrough(new CompressionStream(format)));
+  const unzip = (s, format) => new Response(s.pipeThrough(new DecompressionStream(format))).text();
+  const text = 'rustafari '.repeat(30000);
+  for (const format of ['gzip', 'deflate', 'deflate-raw']) {
+    const bytes = await zip(text, format).bytes();
+    check(format, [bytes.length < 3000, await unzip(new Blob([bytes]).stream(), format) === text], [true, true]);
+    // One byte at a time
+    check(`${format} in parts`, await unzip(ReadableStream.from([...await zip('abc', format).bytes()].map((x) => new Uint8Array([x]))), format), 'abc');
+    await fails(`${format} cut`, unzip(new Blob([bytes.slice(0, -1)]).stream(), format), 'TypeError');
+    await fails(`${format} with more`, unzip(new Blob([bytes, 'x']).stream(), format), 'TypeError');
+    await fails(`${format} broken`, unzip(new Blob(['not compressed']).stream(), format), 'TypeError');
+  }
+  const named = new Uint8Array([31, 139, 8, 8, 0, 0, 0, 0, 0, 3, 97, 0, ...(await zip('abc', 'gzip').bytes()).slice(10)]);
+  check('gzip with a name', await unzip(new Blob([named]).stream(), 'gzip'), 'abc');
+  throws('format', () => new CompressionStream('zip'), 'TypeError');
+  check('text', await new Response(ReadableStream.from(['a\ud83d', '\ude00b\ud83d']).pipeThrough(new TextEncoderStream())).text(), 'a😀b\ufffd');
+
+  // To another place
+  const { port1, port2 } = new MessageChannel(), came = new Promise((ok) => port2.onmessage = (e) => ok(e));
+  const far = new TransformStream({ transform(x, c) { c.enqueue(x * 2); } }), near = new ReadableStream({ start(c) { [1, 2].forEach((x) => c.enqueue(x)); c.close(); } });
+  port1.postMessage({ far, near }, [near, far]);
+  const m = await came;
+  check('moved', [m.ports.length, await all(m.data.near.pipeThrough(m.data.far))], [0, [2, 4]]);
+  throws('not moved', () => port1.postMessage(new ReadableStream()), 'DataCloneError');
+  const held = new ReadableStream(); held.getReader();
+  throws('locked', () => port1.postMessage(held, [held]), 'DataCloneError');
+
+  // In a worker
+  const w = new Worker(URL.createObjectURL(new Blob([`(async () => postMessage(await new Response(new Blob(['in a worker']).stream().pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'))).text()))()`])));
+  check('worker', await new Promise((ok) => w.onmessage = (e) => ok(e.data)), 'in a worker');
+  w.terminate();
+  finished = true;
+})().catch((e) => check('exception', e.stack, ''));
+let finished = false;
+setTimeout(() => check('finished', finished, true), 3000);
+</script>
+=== /echo
+$BODY
+=== /big.txt
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

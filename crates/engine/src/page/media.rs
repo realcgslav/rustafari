@@ -12,6 +12,7 @@ use rf_dom::{Document, NodeId};
 use rf_media::{
     decoder,
     demux::Codec,
+    mse::Feed,
     player::{Failure, Player, Ready, Screen, Status},
     stream::Fetch,
 };
@@ -22,7 +23,10 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -47,6 +51,9 @@ const BROKEN_NETWORK: u8 = 2;
 const BROKEN_FILE: u8 = 3;
 const UNSUPPORTED: u8 = 4;
 
+/// Films may start with sound without waiting for the reader. Tests of the web platform expect it.
+pub static ALL_MAY_START: AtomicBool = AtomicBool::new(false);
+
 struct Store(Arc<Film>);
 
 impl Screen for Store {
@@ -59,6 +66,8 @@ impl Screen for Store {
 struct Reel {
     show: rf_render::Player,
     player: Option<Player>,
+    /// Where the film comes from, when a script puts it together.
+    feed: Option<Arc<Feed>>,
     /// The address of the file and the `<source>` it came from.
     url: String,
     source: Option<NodeId>,
@@ -89,6 +98,8 @@ struct Reel {
     through: bool,
     /// The poster has given way to the film.
     begun: bool,
+    /// A script waits for the next picture.
+    watched: bool,
     told: Instant,
     came: (Instant, u64),
     played: Vec<(f64, f64)>,
@@ -110,6 +121,7 @@ impl Reel {
         Reel {
             show: Default::default(),
             player: None,
+            feed: None,
             url: String::new(),
             source: None,
             tried: HashSet::new(),
@@ -130,6 +142,7 @@ impl Reel {
             ready: false,
             through: false,
             begun: false,
+            watched: false,
             told: now,
             came: (now, 0),
             played: vec![],
@@ -246,6 +259,7 @@ pub(super) fn can_play(kind: &str) -> &'static str {
             "vorbis" => Codec::Vorbis,
             "flac" | "fl.ac" => Codec::Flac,
             "vp8" | "vp8.0" => Codec::Vp8,
+            _ if name.ends_with('.') => return None,
             _ if is("avc1") || is("avc3") => Codec::H264,
             _ if is("hvc1") || is("hev1") => Codec::Hevc,
             _ if is("av01") => Codec::Av1,
@@ -292,7 +306,7 @@ impl Page {
 
     /// Whether films may make sounds without being asked by the reader. A frame needs a gesture inside it, or a permission from its page.
     pub(super) fn sound_free(&self) -> bool {
-        if self.media.as_ref().is_some_and(|m| m.free) {
+        if ALL_MAY_START.load(Ordering::Relaxed) || self.media.as_ref().is_some_and(|m| m.free) {
             return true;
         }
         let Some((nook, up)) = self.nook().and_then(|n| n.outside().map(|up| (n, up))) else { return false };
@@ -326,7 +340,7 @@ impl Page {
         (r.muted, r.volume, r.awaited) = (old.muted, old.volume, old.awaited);
         r.show.controls = old.show.controls;
         (r.drawn, r.until, r.hover) = (old.drawn, old.until, old.hover);
-        r.seen = old.seen;
+        (r.seen, r.watched) = (old.seen, old.watched);
         (r.network, r.choosing) = (NO_SOURCE, true);
         if was == LOADING || was == IDLE {
             self.tell(n, "abort");
@@ -388,7 +402,7 @@ impl Page {
         let lazy = self.doc.attr(n, "preload").is_some_and(|p| p.trim().eq_ignore_ascii_case("none")) && self.doc.attr(n, "autoplay").is_none();
         let r = self.reel(n);
         r.url = url.to_string();
-        if lazy && r.paused {
+        if lazy && r.paused && !blob {
             (r.held, r.network) = (true, IDLE);
             return self.tell(n, "suspend");
         }
@@ -399,24 +413,38 @@ impl Page {
         let Some(loader) = self.nest().map(|n| n.loader.clone()) else { return };
         let cors = self.doc.attr(n, "crossorigin").is_some();
         let request = Request { rank: rf_net::Rank::Late, cors, within: self.within(), ..Request::part(url, &self.sender()) };
-        self.film_start(n, loader.stream(request));
+        self.film_fetch(n, loader.stream(request));
     }
 
     /// The content behind a `blob:` address, from the script that made it.
     pub(super) fn film_data(&mut self, n: NodeId, data: Option<Vec<u8>>) {
         match data {
-            Some(d) => self.film_start(n, kept(d.into())),
+            Some(d) => self.film_fetch(n, kept(d.into())),
             None => self.film_refused(n, Failure::Unsupported("nothing is behind the address".into())),
         }
     }
 
-    fn film_start(&mut self, n: NodeId, fetch: Fetch) {
+    pub(super) fn film_source(&self, n: NodeId) -> Option<Arc<Feed>> {
+        self.media.as_ref()?.reels.get(&n)?.feed.clone()
+    }
+
+    /// Whether a film has been given this address and hasn't asked yet what is behind it.
+    pub(super) fn film_awaits(&self, url: &str) -> bool {
+        self.media.iter().flat_map(|m| &m.reels).any(|(&n, r)| r.choosing && self.doc.attr(n, "src").is_some_and(|s| s.trim() == url) || r.player.is_none() && r.url == url)
+    }
+
+    fn film_fetch(&mut self, n: NodeId, fetch: Fetch) {
+        self.film_start(n, |screen, news, eager| Player::new(fetch, eager, screen, news));
+    }
+
+    /// `make` gets the screen, what to call when something has changed, and whether to load as much as possible.
+    fn film_start(&mut self, n: NodeId, make: impl FnOnce(Arc<Store>, Box<dyn Fn() + Send + Sync>, bool) -> Player) {
         let Some(loader) = self.nest().map(|n| n.loader.clone()) else { return };
         let eager = self.doc.attr(n, "autoplay").is_some() || self.doc.attr(n, "preload").is_some_and(|p| matches!(p.trim(), "auto" | ""));
         let news = loader.teller(self.id, move || Done::Media(n));
         let r = self.reel(n);
         r.show.film = Arc::default();
-        let player = Player::new(fetch, eager, Arc::new(Store(r.show.film.clone())), news);
+        let player = make(Arc::new(Store(r.show.film.clone())), Box::new(news), eager);
         player.set_speed(r.speed);
         if !r.paused {
             player.play();
@@ -432,6 +460,10 @@ impl Page {
     fn film_refused(&mut self, n: NodeId, why: Failure) {
         let r = self.reel(n);
         r.player = None;
+        if r.feed.take().is_some() {
+            self.tell(n, "+left");
+        }
+        let r = self.reel(n);
         let text = match &why {
             Failure::Network(t) | Failure::Decode(t) | Failure::Unsupported(t) => t.clone(),
         };
@@ -454,6 +486,13 @@ impl Page {
             Play::Load => self.film_load(n),
             Play::Gone => self.film_pause(n),
             Play::Data(d) => self.film_data(n, d),
+            Play::Source(f) => {
+                self.film_start(n, |screen, news, _| Player::of_script(f.clone(), screen, news));
+                let r = self.reel(n);
+                // The script may never give it anything, so the page can't wait for it.
+                (r.feed, r.awaited) = (Some(f), false);
+            }
+            Play::Watch => self.reel(n).watched = true,
             Play::Play => self.film_play(n, false),
             Play::Pause => {
                 self.film_found(n);
@@ -605,13 +644,23 @@ impl Page {
                     tell.push("seeking");
                 }
             }
-            (Some(a), Some(b)) if a.duration != b.duration => tell.push("durationchange"),
+            (Some(a), Some(b)) => {
+                tell.extend((a.duration != b.duration).then_some("durationchange"));
+                if a.size != b.size {
+                    r.show.size = Some(b.size);
+                    grown = true;
+                    tell.push("resize");
+                }
+            }
             _ => {}
         }
         if old.seeking && !r.last.seeking {
             tell.extend(["timeupdate", "seeked"]);
         }
         let (before, now) = (old.ready, r.last.ready);
+        if s.shown > old.shown && std::mem::take(&mut r.watched) {
+            tell.push("+frame");
+        }
         if now >= Ready::Now && !std::mem::replace(&mut r.ready, true) {
             tell.push("loadeddata");
         }
@@ -624,7 +673,9 @@ impl Page {
         if now == Ready::Enough && !std::mem::replace(&mut r.through, true) {
             tell.push("canplaythrough");
         }
-        if now < Ready::Next && before >= Ready::Next && !r.paused && !s.ended && !r.last.seeking {
+        // A jump is over in a moment, unless nothing is there yet.
+        let waits = !r.last.seeking || r.feed.is_some() && !s.buffered.iter().any(|b| b.contains(&s.position));
+        if now < Ready::Next && before >= Ready::Next && !r.paused && !s.ended && waits {
             r.through = false;
             tell.extend(["timeupdate", "waiting"]);
         }
@@ -700,8 +751,9 @@ impl Page {
     /// Whether it is this film's turn to be opened. A page full of films opens them a few at a time, except for those somebody plays.
     fn film_may_open(&self, n: NodeId) -> bool {
         let Some(m) = &self.media else { return false };
-        let opening = |r: &&Reel| r.player.is_some() && r.last.ready == Ready::Nothing && r.last.failure.is_none() || r.last.ready == Ready::Content;
-        m.reels.get(&n).is_some_and(|r| r.choosing && (!r.paused || m.reels.values().filter(opening).count() < OPENING))
+        let script = self.doc.attr(n, "src").is_some_and(|s| s.starts_with("blob:"));
+        let opening = |r: &&Reel| r.feed.is_none() && r.player.is_some() && r.last.ready == Ready::Nothing && r.last.failure.is_none() || r.feed.is_none() && r.last.ready == Ready::Content;
+        m.reels.get(&n).is_some_and(|r| r.choosing && (!r.paused || script || m.reels.values().filter(opening).count() < OPENING))
     }
 
     /// The attribute `autoplay`: silent films play as long as they are in the window, others need the reader to have done something first.
@@ -787,26 +839,41 @@ impl Page {
         };
         let s = &r.last;
         // The time runs on between the events, but everything else has to agree with those that were told.
-        let position = r.player.as_ref().filter(|_| s.content.is_some() && !s.seeking).map_or(s.position, |p| p.status().position);
-        let length = r.length();
+        let live = r.player.as_ref().map(Player::status);
+        let position = live.as_ref().filter(|_| s.content.is_some() && !s.seeking).map_or(s.position, |l| l.position);
+        let buffered: Vec<(f64, f64)> = live.as_ref().map_or(&s.buffered, |l| &l.buffered).iter().map(|b| (seconds(b.start), seconds(b.end))).collect();
+        // What the script says about its own film counts at once.
+        let length = match r.feed.as_ref().filter(|f| f.described()) {
+            Some(f) => Some(f.duration()).filter(|d| d.is_finite()),
+            None => r.length(),
+        };
+        let known = s.content.is_some() || r.feed.as_ref().is_some_and(|f| f.described());
+        let end = buffered.last().map_or(0.0, |r| r.1);
+        // Where a live film may go is what the script says, together with what is there.
+        let seekable = match (length, r.feed.as_ref().and_then(|f| f.live())) {
+            (Some(l), _) => (0.0, l),
+            (None, Some((a, b))) => (a.min(buffered.first().map_or(a, |r| r.0)), b.max(end)),
+            (None, None) => (0.0, end),
+        };
         rf_script::Film {
             paused: r.paused,
             ended: s.ended && self.doc.attr(n, "loop").is_none(),
             seeking: s.seeking,
             ready: s.ready as u8,
             network: r.network,
-            duration: if s.content.is_none() { f64::NAN } else { length.unwrap_or(f64::INFINITY) },
+            duration: if !known { f64::NAN } else { length.unwrap_or(f64::INFINITY) },
             now: r.jump.unwrap_or(seconds(position)),
             volume: r.volume,
             muted: r.muted,
             speed: r.speed,
             size: r.show.size.unwrap_or_default(),
             src: r.url.clone(),
-            buffered: s.buffered.iter().map(|b| (seconds(b.start), seconds(b.end))).collect(),
-            seekable: s.content.iter().map(|_| (0.0, length.unwrap_or(0.0))).filter(|r| r.1 > 0.0).collect(),
+            buffered,
+            seekable: Some(seekable).filter(|_| known || r.feed.as_ref().is_some_and(|f| f.live().is_some())).into_iter().filter(|r| r.1 > r.0).collect(),
             played: joined(r.played.clone()),
             error: r.error.clone(),
             frames: (s.shown + s.dropped, s.dropped),
+            shown: seconds(s.drawn),
         }
     }
 

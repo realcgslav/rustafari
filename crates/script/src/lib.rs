@@ -9,6 +9,7 @@ mod chunks;
 mod document;
 mod element;
 mod events;
+mod flow;
 mod frames;
 mod host;
 mod html;
@@ -17,6 +18,7 @@ mod lists;
 mod media;
 mod messages;
 mod motion;
+mod mse;
 mod mutate;
 mod net;
 mod node;
@@ -30,8 +32,10 @@ mod url;
 mod window;
 mod worker;
 mod world;
+mod zip;
 
 pub use canvas::size as canvas_size;
+pub use flow::Flow;
 pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Travel, find_frame};
 pub use rf_dom::NodeId;
@@ -60,6 +64,13 @@ static PAUSE: OnceLock<fn() -> bool> = OnceLock::new();
 /// `f` is called again and again while scripts run, also between two of them. No page is being changed then.
 pub fn on_pause(f: fn() -> bool) {
     let _ = PAUSE.set(f);
+}
+
+static RELEASED: OnceLock<fn()> = OnceLock::new();
+
+/// `f` is called when a worker with a large heap has ended, so that the allocator can give the memory back.
+pub fn on_release(f: fn()) {
+    let _ = RELEASED.set(f);
 }
 
 /// Pola zdarzenia z wejścia. Wartości idą wprost do zdarzenia.
@@ -286,19 +297,19 @@ impl Runtime {
         self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs))
     }
 
-    /// Czy strona jeszcze się parsuje.
+    /// Whether the page is still being read. One that a script opened and hasn't closed only waits for that script.
     pub fn is_parsing(&self) -> bool {
-        self.world().is_some_and(|w| w.scripts.borrow().is_parsing())
+        self.world().is_some_and(|w| w.scripts.borrow().is_parsing() && !w.scripts.borrow().opened)
     }
 
-    /// Czy strona zgłosiła już `load`.
+    /// Whether the page has fired its `load`. A document opened by a script and never closed keeps nobody waiting.
     pub fn is_loaded(&self) -> bool {
-        self.world().is_none_or(|w| w.ready.get() == "complete")
+        self.world().is_none_or(|w| w.ready.get() == "complete" || w.scripts.borrow().opened)
     }
 
     /// Czy trzeba zawołać [`Runtime::frame`] przed najbliższym malowaniem.
     pub fn wants_frame(&self) -> bool {
-        self.world().is_some_and(|w| !w.dead.get() && (w.timers.borrow().wants_frame() || w.look.get() || w.resized.get() || w.moving.get()))
+        self.world().is_some_and(|w| !w.dead.get() && (w.timers.borrow().wants_frame() || w.pictures.get() || w.look.get() || w.resized.get() || w.moving.get()))
     }
 
     /// Czy skrypt używa Web Animations, więc po każdej klatce ruchu trzeba uzgodnić jego obiekty.
@@ -344,6 +355,9 @@ impl Runtime {
                 call_export(vm, "motionEvents", &[])?;
             }
             events::notes(vm)?;
+            if w.pictures.take() {
+                call_export(vm, "mediaFrames", &[Value::num(now)])?;
+            }
             timers::run_frames(vm, now)?;
             if w.watching.get() && w.exports.borrow().contains_key("layoutTick") {
                 w.look.set(false);
@@ -450,7 +464,8 @@ impl Runtime {
     pub fn tidy(&self) -> bool {
         let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) else { return false };
         let Ok(mut vm) = agent.vm.try_borrow_mut() else { return false };
-        if self.is_parsing() {
+        // A parser holds on to the nodes it is inside of.
+        if w.scripts.borrow().is_parsing() {
             return false;
         }
         let used = w.doc(|d| d.slots_used());

@@ -97,8 +97,8 @@
   // Workers make addresses too, and all of them have to differ.
   const uuid = () => Array.from($.random(16), (x, i) => (i === 4 || i === 6 || i === 8 || i === 10 ? '-' : '') + (i === 6 ? x & 15 | 64 : i === 8 ? x & 63 | 128 : x).toString(16).padStart(2, '0')).join('');
   Object.defineProperties(URL, {
-    createObjectURL: { value: function createObjectURL(b) { const u = `blob:${window.origin}/${uuid()}`; blobs.set(u, b); $.shareBlobs?.(u, b); return u; }, writable: true, enumerable: true, configurable: true },
-    revokeObjectURL: { value: function revokeObjectURL(u) { blobs.delete(`${u}`); $.shareBlobs?.(`${u}`); }, writable: true, enumerable: true, configurable: true }
+    createObjectURL: { value: function createObjectURL(b) { if (!(b instanceof EventTarget) && !(b instanceof $.use('Blob'))) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed."); const u = `blob:${window.origin}/${uuid()}`; blobs.set(u, b); $.shareBlobs?.(u, b); return u; }, writable: true, enumerable: true, configurable: true },
+    revokeObjectURL: { value: function revokeObjectURL(u) { $.revoking?.(`${u}`, blobs.get(`${u}`)); blobs.delete(`${u}`); $.shareBlobs?.(`${u}`); }, writable: true, enumerable: true, configurable: true }
   });
 
   // Części adresu odnośnika. Zły adres daje puste napisy.

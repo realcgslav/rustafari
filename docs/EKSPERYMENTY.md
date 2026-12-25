@@ -2056,8 +2056,89 @@ MDN is ahead of Chromium, the other four are behind. The wp.pl row contradicts t
 - The longest stops are now the display list, built whole after each layout.
 - The runs above predate section 102: wp.pl kept the blur of its removed dialog, so frames took 200 to 300 ms in both programs. That doesn't change the times of layouts.
 
+## 104. Streams: an answer is read while it comes
+
+**The question.** The PDF.js viewer stopped at "ReadableStream is not defined". `Response.body` was a stand-in that gave everything at once, after the whole answer had come.
+
+**What was done.**
+
+- *All of the streams are one JavaScript file*, read when a page asks for the first name from it. `text()`, `json()` and `arrayBuffer()` of an ordinary answer never touch it: a body is plain bytes until somebody asks for `body`.
+- *`fetch()` gives the answer when its head comes*, if the answer is longer than 64 KB or doesn't say how long it is. The thread of the network writes into a buffer shared with the script. A script that reads slowly makes the server wait after 16 MB. An answer that is dropped or abandoned closes the connection.
+- *CORS is checked on the head of the answer*, before the first byte goes to the script.
+- *A stream sent to a worker or another window* goes on through a pair of ports.
+- *`CompressionStream` and `DecompressionStream`* use `flate2`, which the network already needed. Content cut short or with something after its end is an error.
+
+**Measured.** WPT, passed subtests before and after: `streams` 44 of 2317 and 2458 of 2485, `compression` 0 and 460 of 636, `fetch` 1964 and 2211, `encoding` 225,197 and 378,862. In `compression` the missing ones need Brotli or WebAssembly. The PDF.js viewer shows its document, 14 pages, with 99 MB for the whole browser.
+
+Medians of five. Other work was running, with a load between 10 and 25, so only large differences mean something. Two runs for ours, one for the others:
+
+| | Rustafari | Chromium | Firefox |
+|---|---|---|---|
+| 50,000 chunks through a `ReadableStream` | 335, 575 ms | 270 ms | 429 ms |
+| 20,000 chunks through a `TransformStream` | 714, 1128 ms | 513 ms | 771 ms |
+| `gzip` of 4.4 MB | 207, 272 ms | 152 ms | 182 ms |
+| and back, as text | 27, 23 ms | 30 ms | 51 ms |
+| 60 MB from a local server, read in parts | 156, 105 ms | 174 ms | 359 ms |
+| the same with `arrayBuffer()` | 254, 246 ms | 203 ms | 310 ms |
+
+Small chunks are slower than in Chromium: each needs many promises, and promises are slow in our interpreter. A shortcut for a chunk that is already waiting and one shared settled promise took off only 2.5% of the instructions.
+
+**Limits of workers.** A tab has at most 256 workers, and the next one gets an `error` event. One worker may have 512 MB, like a page, and all workers of a tab 1 GB together. Messages that nobody has received count as the sender's. When there is too much, a worker that has at least an even share is stopped, and its page learns why. Tests: 400 workers at once, endless objects, endless buffers, endless messages, and six workers with 300 MB each.
+
+**Found on the way.**
+
+- A script just below its limit of memory could collect garbage again and again with little to free. Now it is stopped when a whole collection leaves less than a sixteenth of the limit.
+- The allocator kept up to 1.4 GB after greedy workers had ended. Now it is asked to give memory back when a worker with a large heap ends.
+- An array of millions of elements that a script keeps adding to seems to be looked through again in every step of the collector: 500,000 additions took 9 s in the worst case. Not fixed yet.
+
+**What doesn't work.** A stream as the body of a request is collected before it is sent. `XMLHttpRequest` still gets its answer whole. Methods of streams taken from another window don't work on ours. An answer with no new bytes for 20 seconds is broken off.
+
+**What got worse:** a small page takes 45.0 million instructions instead of 44.6 and 28.8 MB instead of 28.1. This build also has the video and sound of section 101, and the two were not measured apart.
+
+## 105. Media Source Extensions: films that scripts bring in pieces
+
+**The question.** YouTube and the players of television stations don't give a `<video>` an address. A script fetches pieces of a film and puts them into a `SourceBuffer`. Without it all of them show an empty rectangle.
+
+**What was done.**
+
+- *Frames lie by time, not files by place.* A buffer takes the pieces apart as they come and keeps compressed frames in order of decoding. The player reads from it through the same interface as from a file, so jumps, stalls and sound work the same way.
+- *Replacing what is just being played* keeps the old frames up to the next key frame. A change of quality in the middle of a film shows no hole.
+- *Limits:* 64 MB of pictures and 8 MB of sound for a buffer. Then frames already played go, and when that is not enough, `appendBuffer` throws `QuotaExceededError`.
+- *`isTypeSupported` and `navigator.mediaCapabilities` tell the truth.* AC-3, MPEG audio without a container and high dynamic range are refused. More than 720p at 30 frames is "not power efficient", because the processor decodes.
+- *`requestVideoFrameCallback`* is called with the frame of the page that shows the picture.
+- *No DRM:* `requestMediaKeySystemAccess` always rejects.
+
+**Measured.** WPT, passed subtests: `media-source` without workers and `ManagedMediaSource` 348 of 377, `video-rvfc` 12 of 13, and `decodingInfo` in a page 37 of 37. Tests of long films need up to 60 s each here, so the harness takes the limit from `LIMIT`. Live pages, in a throwaway profile. Consent was refused on YouTube and Dailymotion, and the question of arte.tv was left without an answer:
+
+| | what played | frames shown / dropped | processor | memory of all processes |
+|---|---|---|---|---|
+| YouTube | 854×480 AV1 and Opus, 17 s | 524 / 0 | 41% of a core | 326 MB |
+| arte.tv | 1920×1080, 14 s | 343 / 0 | 115% | 179 MB |
+| Dailymotion, its player alone | 1280×720, 8 s | 184 / 0 | 65% | 137 MB |
+| the demo of hls.js | 1920×1080, 12 s | 720 / 12 | 55% | not measured |
+
+Measured once each, with a load of about 11 from other work. Not compared with other browsers yet. Pages without films pay nothing that can be seen: the saved GitHub page takes 3463 million instructions before and after, and 0.5 MB more memory. The program is 0.2 MB larger.
+
+**YouTube stops after a minute.** The server sends 60 seconds of a film and then answers without media, with the status "attestation required" (3, after "pending", 2). This is its check for bots. A jump past the first minute waits for ever, and after about half a minute more the player gives up. We haven't looked for a way around it, and we don't know whether the check fails because something ordinary is missing in our engine.
+
+**Found on the way.**
+
+- *A frame written with `document.write` never fired `load`.* The player of Dailymotion, like many advertisements, builds a frame with `<body onload>` and waits for it. Now `document.open()` forgets the old listeners, `close()` brings the usual events, and an opened document is not ended before `close()`. Before, a second `write` in a later task wiped the first. `dynamic-markup-insertion` went from 151 to 157 of 360 passed.
+- The first version of that broke `write` straight after `close()`. Only a comparison with the build of `main` showed it.
+- arte.tv started to work only with the streams of section 104.
+
+**What doesn't work.** `MediaSource` in workers, `ManagedMediaSource`, `audioTracks` and `videoTracks`, MP3 and AAC without a container, `drawImage` of a film. The full page of Dailymotion plays too, but it takes 170 to 207% of a core at 14 to 36 frames a second, against 65% for the player alone. The cause has not been looked for. The player of wideo.wp.pl doesn't start without consent, and that was not given.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
 
 - Skok na drugi koniec strony z wielkimi zdjęciami trwa ok. 120 ms, bo dekodują się w tej samej klatce. JPEG da się od razu dekodować w mniejszym rozmiarze, ale używany dekoder tego nie umie.
+
+### Damaged pieces
+
+The bytes given to a `SourceBuffer` are taken apart in the browser's own process, so before the merge they were damaged on purpose: 170,000 random cases (`crates/media/src/damaged.rs`), 20,000 of them with overflow checks. Three faults were found and fixed:
+
+- A frame of length zero where playing should start panicked (`clamp` with its limits reversed).
+- Frames without data didn't count towards the limit of memory, so a table of a few bytes could describe half a million of them for free. Each now costs 160 bytes, and there is a limit inside one `appendBuffer` too.
+- Every new frame looked through all those of the last ten seconds. Six million short frames took over a minute. Now it looks only as far as frames have really been reordered: 0.36 s until the limit stops them.

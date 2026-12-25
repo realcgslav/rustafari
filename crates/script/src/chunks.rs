@@ -1,7 +1,7 @@
 //! Interfejsy napisane w JavaScripcie. Plik wczytuje się przy pierwszym użyciu czegokolwiek z niego.
 
 use crate::{
-    media, motion, window,
+    media, motion, mse, window,
     world::{R, world},
 };
 use rf_js::{Args, INTERNAL, Value, Vm};
@@ -25,9 +25,10 @@ static CHUNKS: &[Chunk] = &[
     chunk!(
         "media.js",
         "TimeRanges MediaError TextTrack TextTrackList",
-        "mediaRanges mediaError mediaTracks mediaTrackOf mediaAddTrack mediaPlay mediaEvent mediaQuality requestFullscreen exitFullscreen"
+        "mediaRanges mediaError mediaTracks mediaTrackOf mediaAddTrack mediaPlay mediaEvent mediaQuality mediaWatch mediaUnwatch mediaFrames requestFullscreen exitFullscreen"
     ),
-    chunk!("core.js", "DOMException AbortController AbortSignal MutationRecord MutationObserver customElements CustomElementRegistry ElementInternals", "attachInternals parseJSON"),
+    chunk!("mse.js", "MediaSource SourceBuffer SourceBufferList MediaCapabilities", "mediaSource mediaCapabilities"),
+    chunk!("core.js", "DOMException QuotaExceededError AbortController AbortSignal MutationRecord MutationObserver customElements CustomElementRegistry ElementInternals", "attachInternals parseJSON"),
     chunk!(
         "geometry.js",
         "DOMRectReadOnly DOMRect DOMRectList DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix IntersectionObserver IntersectionObserverEntry ResizeObserver ResizeObserverEntry ResizeObserverSize",
@@ -48,6 +49,12 @@ Notification Image Audio Option",
         "timeline animate getAnimations motionTick motionEvents"
     ),
     chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobData blobType blobOf base64"),
+    chunk!(
+        "streams.js",
+        "ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest WritableStream WritableStreamDefaultWriter \
+WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy TextEncoderStream TextDecoderStream CompressionStream DecompressionStream",
+        "isStream bodyStream spentStream passStream drainStream usable disturbed teeStream streamFree streamOut streamIn"
+    ),
     chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
     chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection highlights createTreeWalker createNodeIterator"),
@@ -110,7 +117,7 @@ pub(crate) fn forward(vm: &mut Vm, a: Args, name: &str) -> R {
 /// Obiekt `$`: to, czego pliki JS nie zrobią same.
 fn primitives(vm: &mut Vm) -> Value {
     let o = vm.object();
-    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(media::PRIMITIVES) {
+    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(media::PRIMITIVES).chain(mse::PRIMITIVES) {
         vm.add_method(o, name, len, f);
     }
     let f = vm.native_fn("use", 1, |vm, a| {

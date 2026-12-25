@@ -6,7 +6,8 @@
 
 use crate::{
     decoder::{Answer, Ask, Decoder, SLOT, SLOTS, likely, supported},
-    demux::{self, Codec, Micros, Pcm, Track},
+    demux::{self, Codec, Demux, Micros, Pcm, Source, Track},
+    mse::{Feed, NEAR, Reader, Trouble},
     sound::{self, Stretch, Supply, Voice},
     stream::{AHEAD, Fetch, Progress, Stream},
 };
@@ -96,6 +97,8 @@ pub struct Status {
     pub total: u64,
     pub shown: u64,
     pub dropped: u64,
+    /// The time of the picture shown last.
+    pub drawn: Micros,
 }
 
 struct Shot {
@@ -122,6 +125,13 @@ struct Lane {
     done: bool,
 }
 
+/// Where the packets come from.
+enum Origin {
+    File(Fetch),
+    /// A script puts the film together.
+    Script(Arc<Feed>),
+}
+
 struct State {
     playing: bool,
     speed: f64,
@@ -134,6 +144,9 @@ struct State {
     failure: Option<Failure>,
     progress: Option<Progress>,
     buffered: Vec<Range<Micros>>,
+    feed: Option<Arc<Feed>>,
+    /// A script has changed something about the film.
+    stirred: bool,
 
     /// Pictures and sound.
     lanes: [Lane; 2],
@@ -179,6 +192,10 @@ struct State {
 
     shown: u64,
     dropped: u64,
+    /// The time of the last picture shown. In a film from a script older ones may still come after it.
+    drawn: Micros,
+    /// From when on the picture has another size.
+    sizes: VecDeque<(Micros, (u32, u32))>,
 }
 
 /// The way to one decoder.
@@ -254,6 +271,19 @@ impl State {
             return Ready::Now;
         }
         let now = self.position();
+        if let Some(f) = &self.feed {
+            let (ranges, over) = f.ranges();
+            let last = ranges.last().map(|r| r.end);
+            if over && last.is_none_or(|l| now >= l) {
+                return Ready::Enough;
+            }
+            return match ranges.iter().find(|r| r.start <= now + NEAR && now < r.end) {
+                None => Ready::Content,
+                Some(r) if r.end - now > 3_000_000 || over && Some(r.end) == last => Ready::Enough,
+                Some(r) if r.end - now > 50_000 => Ready::Next,
+                _ => Ready::Now,
+            };
+        }
         let end = self.content.as_ref().and_then(|c| c.duration);
         let far = self.buffered.iter().find(|r| r.start <= now + 100_000 && r.end > now).map_or(0, |r| r.end);
         let whole = self.progress.as_ref().is_none_or(|p| p.loaded().plenty) || end.is_some_and(|e| far >= e - 100_000);
@@ -291,6 +321,10 @@ impl State {
             *l = Lane { on: l.on, sent: from, ..Lane::default() };
         }
         (self.primed, self.synced, self.written, self.ended) = (false, false, from, false);
+        self.drawn = Micros::MIN;
+        if let (Some((_, size)), Some(c)) = (self.sizes.drain(..).last(), &mut self.content) {
+            c.size = size;
+        }
         self.say(Ask::Flush { turn: self.turn, from });
     }
 }
@@ -358,8 +392,50 @@ impl Core {
 
     // --- Reading the file ---
 
-    fn read(self: Arc<Self>, fetch: Fetch) {
-        let weak = Arc::downgrade(&self);
+    /// Waits until a script has described all the tracks of its film.
+    fn described(self: &Arc<Self>, feed: &Arc<Feed>) -> bool {
+        let weak = Arc::downgrade(self);
+        feed.listen(Some(Arc::new(move || {
+            if let Some(c) = weak.upgrade() {
+                c.lock().stirred = true;
+                c.moved.notify_all();
+                (c.news)();
+            }
+        })));
+        let mut s = self.lock();
+        s.feed = Some(feed.clone());
+        loop {
+            if s.closed {
+                return false;
+            }
+            if let Some(t) = feed.failure() {
+                drop(s);
+                self.fail(blame(t));
+                return false;
+            }
+            if feed.described() {
+                return true;
+            }
+            s = self.moved.wait(s).unwrap();
+        }
+    }
+
+    fn read(self: Arc<Self>, origin: Origin) {
+        // Loading the decoder and the start of the file take about as long, so they go side by side.
+        let employ = || self.lock().wanted().then(|| std::thread::Builder::new().stack_size(128 << 10).spawn(Decoder::start));
+        match origin {
+            Origin::File(fetch) => self.read_file(fetch, employ),
+            Origin::Script(feed) => {
+                let decoder = employ();
+                if self.described(&feed) {
+                    self.play_from(Box::new(&[][..]), None, Box::new(Reader::new(feed)), decoder);
+                }
+            }
+        }
+    }
+
+    fn read_file(self: &Arc<Self>, fetch: Fetch, employ: impl Fn() -> Option<Coming>) {
+        let weak = Arc::downgrade(self);
         let mut stream = Stream::new(fetch, move || {
             if let Some(c) = weak.upgrade() {
                 c.moved.notify_all();
@@ -374,9 +450,8 @@ impl Core {
             progress.ahead(if s.playing || s.eager { AHEAD } else { TASTE });
             s.progress = Some(progress.clone());
         }
-        // Loading the decoder and the start of the file take about as long, so they go side by side.
-        let decoder = self.lock().wanted().then(|| std::thread::Builder::new().stack_size(128 << 10).spawn(Decoder::start));
-        let mut demux = loop {
+        let decoder = employ();
+        let demux = loop {
             match demux::open(&mut stream) {
                 Ok(d) => break d,
                 // A jump that came before the file was open is made later.
@@ -385,6 +460,12 @@ impl Core {
                 Err(e) => return self.fail(Failure::Network(e.to_string())),
             }
         };
+        self.play_from(Box::new(stream), Some(progress), demux, decoder);
+    }
+
+    fn play_from(self: &Arc<Self>, mut stream: Box<dyn Source>, progress: Option<Progress>, mut demux: Box<dyn Demux>, decoder: Option<Coming>) {
+        let loaded = || progress.as_ref().map(Progress::loaded).unwrap_or_default();
+        let feed = self.lock().feed.clone();
         // Its first words say what it can do.
         let mut decoder = decoder.and_then(Result::ok).and_then(|t| t.join().ok()).and_then(Result::ok);
         let able = |c| decoder.is_none() && likely(c) || supported(c);
@@ -396,7 +477,7 @@ impl Core {
         }
         let on: Vec<usize> = chosen.iter().flatten().copied().collect();
         demux.select(&on);
-        let tracks = chosen.map(|i| i.map(|i| demux.tracks()[i].clone()));
+        let mut tracks = chosen.map(|i| i.map(|i| demux.tracks()[i].clone()));
         {
             let mut s = self.lock();
             let video = tracks[0].as_ref();
@@ -404,7 +485,7 @@ impl Core {
             s.lanes = [0, 1].map(|i| Lane { on: chosen[i].is_some(), ..Lane::default() });
             s.quarters = video.map_or(0, |t| t.turn % 4);
             s.rate = tracks[1].as_ref().map_or(0, |t| t.rate);
-            s.buffered = demux.times(&progress.loaded().parts, progress.loaded().size);
+            s.buffered = demux.times(&loaded().parts, loaded().size);
             // A jump asked for meanwhile wakes it at once.
             if !s.wanted() {
                 (s.asleep, s.primed) = (true, true);
@@ -413,6 +494,8 @@ impl Core {
         (self.news)();
         let mut published = Instant::now();
         let mut stopped = false;
+        // Nothing more has come yet.
+        let mut starved = false;
         loop {
             // What to do next.
             let mut s = self.lock();
@@ -423,8 +506,21 @@ impl Core {
                 s.line = None;
                 drop(s);
                 decoder = None;
-                progress.rest();
+                progress.iter().for_each(Progress::rest);
                 continue;
+            }
+            if let Some(f) = feed.as_ref().filter(|_| std::mem::take(&mut s.stirred)) {
+                if let Some(t) = f.failure() {
+                    drop(s);
+                    return self.fail(blame(t));
+                }
+                s.content.iter_mut().for_each(|c| c.duration = f.length());
+                s.lanes.iter_mut().enumerate().for_each(|(i, l)| l.on &= f.has(i));
+                // The end was not the end. Decoding has to find its place again.
+                if (0..2).any(|i| s.lanes[i].on && s.lanes[i].ended && !demux.over(i == 1)) && s.seek.is_none() {
+                    s.at = s.position();
+                    (s.seek, s.again) = (Some(s.at), s.primed && !s.ended);
+                }
             }
             let jump = s.seek.take();
             if let Some(to) = jump {
@@ -436,7 +532,7 @@ impl Core {
                 drop(s);
                 self.moved.notify_all();
                 stopped = false;
-                match demux.seek(&mut stream, from) {
+                match demux.seek(&mut *stream, from) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                     Err(e) => return self.fail(Failure::Network(e.to_string())),
@@ -466,26 +562,44 @@ impl Core {
                 decoder = Some(d);
                 continue;
             }
-            if published.elapsed() > Duration::from_millis(200) {
-                let l = progress.loaded();
+            if feed.is_none() && published.elapsed() > Duration::from_millis(200) {
+                let l = loaded();
                 s.buffered = demux.times(&l.parts, l.size);
                 published = Instant::now();
             }
             let now = s.position();
             let deep = (DEPTH as f64 * s.speed.max(1.0)) as Micros;
+            if feed.is_some() {
+                demux.until(now, now + deep);
+                for i in 0..2 {
+                    if s.lanes[i].on && !s.lanes[i].ended && demux.over(i == 1) {
+                        s.lanes[i].ended = true;
+                        s.say(Ask::End { sound: i == 1 });
+                    }
+                }
+            }
             // One track may be further than the other, but both have to stay ahead of the clock.
             let hungry = s.lanes.iter().any(|l| l.on && !l.ended && l.sent < now + deep) && (s.playing || !s.primed);
             let most = if s.playing { PACKETS } else { SIPS };
             let room = s.lanes.iter().all(|l| l.inside.len() < most && l.inside.iter().sum::<usize>() < WAITING_BYTES);
-            if stopped || s.asleep || !hungry || !room {
-                drop(self.moved.wait_timeout(s, Duration::from_millis(if stopped || !progress.loaded().loading { 60_000 } else { 250 })).unwrap());
+            if stopped || s.asleep || !hungry || !room || std::mem::take(&mut starved) {
+                if !s.outbox.is_empty() {
+                    drop(s);
+                    self.post();
+                    continue;
+                }
+                drop(self.moved.wait_timeout(s, Duration::from_millis(if stopped || !loaded().loading { 60_000 } else { 250 })).unwrap());
                 continue;
             }
             let turn = s.turn;
             drop(s);
-            let packet = match demux.next(&mut stream) {
+            let packet = match demux.next(&mut *stream) {
                 Ok(p) => p,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    starved = !self.lock().stirred;
+                    continue;
+                }
                 // A film that breaks off plays up to that place.
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => None,
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => return self.fail(Failure::Decode(e.to_string())),
@@ -498,7 +612,9 @@ impl Core {
             let Some(p) = packet else {
                 stopped = true;
                 for i in 0..2 {
-                    s.lanes[i].ended = true;
+                    if std::mem::replace(&mut s.lanes[i].ended, true) {
+                        continue;
+                    }
                     s.lanes[i].done |= i == 1 && matches!(tracks[1], Some(Track { codec: Codec::Pcm(_), .. }));
                     if s.lanes[i].on && !s.lanes[i].done {
                         s.say(Ask::End { sound: i == 1 });
@@ -508,7 +624,16 @@ impl Core {
                 self.moved.notify_all();
                 continue;
             };
-            let sound = chosen[1] == Some(p.track);
+            let sound = if feed.is_some() { !demux.tracks()[p.track].codec.is_video() } else { chosen[1] == Some(p.track) };
+            // A script may switch to a stream of another size or kind.
+            if let Some(t) = demux.tracks().get(p.track).filter(|t| tracks[sound as usize].as_ref() != Some(t)) {
+                s.say(Ask::Open { codec: t.codec, setup: t.setup.clone(), size: t.size });
+                if !sound {
+                    s.sizes.push_back((p.time, t.shown()));
+                    s.quarters = t.turn % 4;
+                }
+                tracks[sound as usize] = Some(t.clone());
+            }
             let lane = &mut s.lanes[sound as usize];
             lane.sent = lane.sent.max(p.time + p.length);
             if let Some(Track { codec: Codec::Pcm(kind), channels, .. }) = tracks[sound as usize] {
@@ -561,7 +686,7 @@ impl Core {
                 if size.0 as u64 * size.1 as u64 > s.largest || s.shots.len() >= SLOTS {
                     return Err("the decoder sent pictures nobody asked for");
                 }
-                if turn == current {
+                if turn == current && (time >= s.drawn || s.feed.is_none()) {
                     let at = s.shots.partition_point(|x| x.time <= time);
                     s.shots.insert(at, Shot { time, slot, size });
                 } else {
@@ -686,7 +811,12 @@ impl Core {
                     spare = self.screen.show(size, pixels);
                 }
                 s = self.lock();
+                while s.sizes.front().is_some_and(|x| x.0 <= shot.time) {
+                    let (_, size) = s.sizes.pop_front().unwrap();
+                    s.content.iter_mut().for_each(|c| c.size = size);
+                }
                 if s.turn == turn {
+                    s.drawn = shot.time;
                     s.shown += 1;
                 }
                 s.free(shot.slot);
@@ -709,7 +839,7 @@ impl Core {
                 let end = s.content.as_ref().and_then(|c| c.duration);
                 let last = if s.lanes[1].on { s.written } else { 0 }.max(if s.lanes[0].on { s.lanes[0].sent } else { 0 });
                 // Damaged files may have pictures for times that never come.
-                let past = end.is_some_and(|e| now >= e && s.shots.front().is_none_or(|x| x.time > e) && s.lanes.iter().all(|l| !l.on || l.ended));
+                let past = end.is_some_and(|e| now >= e && s.lanes.iter().all(|l| !l.on || l.ended) && s.shots.front().map_or(!s.lanes[0].on || s.lanes[0].done, |x| x.time > e));
                 if past || s.finished() && now >= last {
                     s.stop();
                     // Now the length is known for sure. Files are often a little wrong about it, which nobody should notice.
@@ -731,8 +861,11 @@ impl Core {
                 let [v, a] = &s.lanes;
                 let silent = a.on && !a.done && s.clips.is_empty() && now >= s.written;
                 let blind = v.on && !v.done && s.shots.is_empty() && !a.on && v.sent <= now;
-                if silent || blind {
+                // A film from a script waits wherever one of its tracks has a hole.
+                let reach = s.feed.as_ref().map_or(Micros::MAX, |f| f.reach(now));
+                if silent || blind || now >= reach {
                     s.stop();
+                    s.at = s.at.min(reach.max(s.at - 100_000));
                     s.primed = false;
                     s.synced = false;
                     let voice = s.voice.clone();
@@ -828,6 +961,15 @@ fn turned((w, h): (u32, u32), from: Vec<u32>, quarters: u8) -> ((u32, u32), Vec<
         2 => ((w, h), from.into_iter().rev().collect()),
         3 => ((h, w), columns(false).map(|i| from[i]).collect()),
         _ => ((w, h), from),
+    }
+}
+
+type Coming = io::Result<std::thread::JoinHandle<io::Result<Decoder>>>;
+
+fn blame(t: Trouble) -> Failure {
+    match t {
+        Trouble::Network => Failure::Network("the script gave up".into()),
+        Trouble::Decode => Failure::Decode("the script gave data that can't be played".into()),
     }
 }
 
@@ -940,6 +1082,15 @@ impl Player {
     /// Starts loading a file. `eager` means as much as possible, otherwise only the content and the first picture.
     /// `news` is called from other threads whenever [`Player::status`] may have changed.
     pub fn new(fetch: Fetch, eager: bool, screen: Arc<dyn Screen>, news: impl Fn() + Send + Sync + 'static) -> Player {
+        Player::start(Origin::File(fetch), eager, screen, news)
+    }
+
+    /// Plays what a script puts together.
+    pub fn of_script(feed: Arc<Feed>, screen: Arc<dyn Screen>, news: impl Fn() + Send + Sync + 'static) -> Player {
+        Player::start(Origin::Script(feed), true, screen, news)
+    }
+
+    fn start(origin: Origin, eager: bool, screen: Arc<dyn Screen>, news: impl Fn() + Send + Sync + 'static) -> Player {
         let state = State {
             playing: false,
             speed: 1.0,
@@ -951,6 +1102,8 @@ impl Player {
             failure: None,
             progress: None,
             buffered: vec![],
+            feed: None,
+            stirred: false,
             lanes: Default::default(),
             line: None,
             outbox: vec![],
@@ -980,9 +1133,11 @@ impl Player {
             stretch: None,
             shown: 0,
             dropped: 0,
+            drawn: Micros::MIN,
+            sizes: VecDeque::new(),
         };
         let core = Arc::new(Core { state: Mutex::new(state), moved: Condvar::new(), screen, news: Box::new(news) });
-        let threads: [(&str, Box<dyn FnOnce(Arc<Core>) + Send>); 2] = [("media-read", Box::new(|c| c.read(fetch))), ("media-clock", Box::new(Core::watch))];
+        let threads: [(&str, Box<dyn FnOnce(Arc<Core>) + Send>); 2] = [("media-read", Box::new(|c| c.read(origin))), ("media-clock", Box::new(Core::watch))];
         for (name, run) in threads {
             let own = core.clone();
             if std::thread::Builder::new().name(name.into()).stack_size(512 << 10).spawn(move || run(own)).is_err() {
@@ -1072,7 +1227,10 @@ impl Player {
 
     pub fn status(&self) -> Status {
         let s = self.0.lock();
-        let l = s.progress.as_ref().map(|p| p.loaded()).unwrap_or_default();
+        let l = match &s.feed {
+            Some(f) => f.loaded(),
+            None => s.progress.as_ref().map(|p| p.loaded()).unwrap_or_default(),
+        };
         Status {
             content: s.content.clone(),
             position: s.position(),
@@ -1080,11 +1238,12 @@ impl Player {
             seeking: s.seeking,
             ended: s.ended,
             failure: s.failure.clone(),
-            buffered: s.buffered.clone(),
+            buffered: s.feed.as_ref().map_or_else(|| s.buffered.clone(), |f| f.ranges().0),
             loading: l.loading,
             total: l.total,
             shown: s.shown,
             dropped: s.dropped,
+            drawn: s.drawn.max(0),
         }
     }
 }
@@ -1093,8 +1252,9 @@ impl Drop for Player {
     fn drop(&mut self) {
         let mut s = self.0.lock();
         s.closed = true;
-        let (voice, progress, line) = (s.voice.take(), s.progress.take(), s.line.take());
+        let (voice, progress, line, feed) = (s.voice.take(), s.progress.take(), s.line.take(), s.feed.take());
         drop(s);
+        feed.iter().for_each(|f| f.listen(None));
         line.iter().for_each(|l| l.cut());
         voice.iter().for_each(|v| v.close());
         progress.iter().for_each(|p| p.close());

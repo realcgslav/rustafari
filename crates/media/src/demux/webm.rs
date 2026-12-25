@@ -3,13 +3,16 @@
 use super::{Codec, Demux, MAX_PACKET, MAX_TABLE, Micros, Packet, Source, Track, broken, bytes::Bytes, fill, piece};
 use std::{collections::VecDeque, io, ops::Range};
 
-mod id {
+pub(super) mod id {
+    pub const EBML: u32 = 0x1A45_DFA3;
     pub const SEGMENT: u32 = 0x1853_8067;
     pub const SEEK_HEAD: u32 = 0x114D_9B74;
     pub const INFO: u32 = 0x1549_A966;
     pub const TRACKS: u32 = 0x1654_AE6B;
     pub const CLUSTER: u32 = 0x1F43_B675;
     pub const CUES: u32 = 0x1C53_BB6B;
+    /// What may stand between clusters: padding, a checksum, the index, tags, chapters and attachments.
+    pub const OTHERS: [u32; 7] = [0xEC, 0xBF, SEEK_HEAD, CUES, 0x1254_C367, 0x1043_A770, 0x1941_A469];
 }
 
 /// A length the writer didn't know yet.
@@ -60,8 +63,35 @@ fn header(s: &mut dyn Source, at: u64) -> io::Result<Option<(u32, u64, u64)>> {
 }
 
 impl Webm {
+    pub(super) fn empty() -> Webm {
+        Webm { tracks: vec![], lanes: vec![], duration: None, scale: 1_000_000, base: 0, end: u64::MAX, first: 0, at: 0, cluster: 0, cues_at: None, cues: None, queue: VecDeque::new() }
+    }
+
+    pub(super) fn known(&self) -> &[Track] {
+        &self.tracks
+    }
+
+    pub(super) fn length(&self) -> Option<Micros> {
+        self.duration
+    }
+
+    /// Takes the tracks of a file that comes in pieces. There the times stay as they are, because one stream may follow another.
+    pub(super) fn describe(&mut self, tracks: &[u8]) {
+        self.tracks.clear();
+        self.lanes.clear();
+        self.read_tracks(Bytes(tracks));
+        self.lanes.iter_mut().for_each(|l| l.delay = 0);
+    }
+
+    /// The packets from a single whole element of a cluster.
+    pub(super) fn blocks(&mut self, mut element: &[u8]) -> io::Result<impl Iterator<Item = Packet>> {
+        self.at = 0;
+        self.step(&mut element)?;
+        Ok(self.queue.drain(..))
+    }
+
     pub fn open(s: &mut dyn Source) -> io::Result<Webm> {
-        let mut w = Webm { tracks: vec![], lanes: vec![], duration: None, scale: 1_000_000, base: 0, end: u64::MAX, first: 0, at: 0, cluster: 0, cues_at: None, cues: None, queue: VecDeque::new() };
+        let mut w = Webm::empty();
         let mut at = 0;
         loop {
             let Some((id, from, size)) = header(s, at)? else { return Err(broken("no tracks in the file")) };
@@ -111,7 +141,7 @@ impl Webm {
         }
     }
 
-    fn read_info(&mut self, mut b: Bytes) {
+    pub(super) fn read_info(&mut self, mut b: Bytes) {
         let mut length = 0.0;
         while let Some((id, v)) = b.element() {
             match id {

@@ -1343,11 +1343,13 @@ name = "rf-script"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "flate2",
  "rf-css",
  "rf-dom",
  "rf-html",
  "rf-js",
  "rf-layout",
+ "rf-media",
  "rf-net",
  "rf-render",
  "rf-text",

@@ -4,7 +4,7 @@ use crate::{
     call_export, enter, events,
     host::Change,
     mutate,
-    net,
+    net, worker,
     world::{R, Stage, World, world, wrap},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns};
@@ -52,9 +52,13 @@ pub(crate) struct Scripts {
     /// Skrypt z kodu ustawił `async`, więc sam decyduje o kolejności.
     pub ordered_flag: HashSet<NodeId>,
     pub current: Option<NodeId>,
+    /// The script that runs now for the first time is from another server that did not allow the page to read it.
+    pub quiet: bool,
     parser: Option<Parser>,
-    /// Dokument otwarty przez `document.open()`, bez własnych zdarzeń końca.
-    opened: bool,
+    /// Opened by `document.open()` and not closed yet.
+    pub opened: bool,
+    /// Opened by a script at least once.
+    written: bool,
     blocking: Option<Item>,
     deferred: VecDeque<Item>,
     ordered: VecDeque<Item>,
@@ -183,7 +187,9 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
             return Ok(true);
         }
         let start = Instant::now();
-        let found = parse(&w, Parser::run).flatten();
+        // Nobody knows yet what else will be written into an opened document.
+        let opened = w.scripts.borrow().opened;
+        let found = parse(&w, |p| if opened { p.run_to(0) } else { p.run() }).flatten();
         grown(vm)?;
         trace(Some(start), || "parse".into());
         match found {
@@ -191,11 +197,12 @@ pub(crate) fn step(vm: &mut Vm) -> R<bool> {
                 w.scripts.borrow_mut().parsed.insert(n);
                 prepare(vm, n)?;
             }
+            None if opened => return Ok(false),
             None => {
                 let mut s = w.scripts.borrow_mut();
                 // Parser zwalniamy razem ze źródłem; dokument jest już w stronie.
                 s.parser = None;
-                s.interactive = !take(&mut s.opened);
+                s.interactive = true;
             }
         }
         return Ok(true);
@@ -285,9 +292,9 @@ pub(crate) fn adopt_loaded(w: &World) {
 pub(crate) fn write(vm: &mut Vm, s: &str) -> R<()> {
     let w = world(vm);
     if w.scripts.borrow().parser.is_none() {
-        // Po wczytaniu strony zapis zaczyna ją od nowa, ale skrypt bez `document.open()` zwykle robi to przez pomyłkę
-        // tylko w trakcie wczytywania, gdy parser już skończył.
-        if w.ready.get() != "complete" {
+        // Writing starts a loaded page anew. A page still loading whose parser has ended is written into by mistake,
+        // unless a script wrote all of it.
+        if w.ready.get() != "complete" && !w.scripts.borrow().written {
             return Ok(());
         }
         reopen(vm)?;
@@ -309,15 +316,18 @@ pub(crate) fn write(vm: &mut Vm, s: &str) -> R<()> {
     }
 }
 
-/// `document.open()`: pusty dokument, do którego strona pisze od początku.
+/// `document.open()`: an empty document that the page writes from the start. Whoever listened to the old one is forgotten,
+/// or a page that writes itself in its own `load` would never end.
 pub(crate) fn reopen(vm: &mut Vm) -> R<()> {
     let w = world(vm);
     if w.scripts.borrow().parser.is_some() {
         return Ok(());
     }
     mutate::replace_all(vm, NodeId::ROOT, None)?;
+    events::forget(vm);
+    w.ready.set("loading");
     let mut s = w.scripts.borrow_mut();
-    s.opened = true;
+    (s.opened, s.written, s.content_loaded) = (true, true, false);
     s.parser = Some(w.edit(|d| {
         let mut p = Parser::inside(take(d), NodeId::ROOT, "", true);
         *d = take(&mut p.doc);
@@ -327,11 +337,13 @@ pub(crate) fn reopen(vm: &mut Vm) -> R<()> {
 }
 
 pub(crate) fn close(vm: &mut Vm) -> R<()> {
-    // Resztę doczyta następny krok; na razie wystarczy, że parser wie o końcu tekstu.
+    // The document is interactive at once, and the rest of its events come in the next steps.
     let w = world(vm);
-    let opened = w.scripts.borrow().opened;
-    if opened {
+    if take(&mut w.scripts.borrow_mut().opened) {
         while step(vm)? && w.scripts.borrow().parser.is_some() {}
+        if w.scripts.borrow().interactive {
+            step(vm)?;
+        }
     }
     Ok(())
 }
@@ -510,7 +522,10 @@ fn run(vm: &mut Vm, i: Item) -> R<()> {
             let shadowed = w.doc(|d| d.root(i.node) != NodeId::ROOT);
             let old = std::mem::replace(&mut w.scripts.borrow_mut().current, Some(i.node).filter(|_| !shadowed));
             let start = Instant::now();
+            let quiet = w.is_muted(&name);
+            let before = std::mem::replace(&mut w.scripts.borrow_mut().quiet, quiet);
             let out = enter(vm, |vm| vm.eval(&src, &name).map(drop));
+            w.scripts.borrow_mut().quiet = before;
             trace(Some(start), || format!("script {} B {name}", src.len()));
             w.scripts.borrow_mut().current = old;
             out?;
@@ -639,6 +654,11 @@ pub(crate) fn module_arrived(vm: &mut Vm, url: String, ty: String, reply: Result
                 "css" => {
                     let s = vm.string(text);
                     call_export(vm, "sheetModule", &[s]).map(|v| vm.value_module(&key, v))
+                }
+                // A file has no type. Anything else has to say that it is a script.
+                _ if r.url.scheme != "file" && !worker::scripty(&r) => {
+                    let kind = r.header("content-type").unwrap_or_default();
+                    Err(vm.type_error(&format!("Failed to load module script: {url} has the type \"{kind}\" and not that of a script")))
                 }
                 _ => vm.compile_module(&text, &r.url.to_string()),
             }

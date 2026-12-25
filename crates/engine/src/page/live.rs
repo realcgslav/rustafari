@@ -1231,6 +1231,12 @@ impl Host for Stage {
     fn film_ask(&mut self, n: NodeId, ask: rf_script::Play) {
         self.0.film_ask(n, ask);
     }
+    fn film_source(&self, n: NodeId) -> Option<Arc<rf_media::mse::Feed>> {
+        self.0.film_source(n)
+    }
+    fn film_awaits(&self, url: &str) -> bool {
+        self.0.film_awaits(url)
+    }
     fn can_play(&self, kind: &str) -> &'static str {
         super::media::can_play(kind)
     }
@@ -1464,7 +1470,7 @@ impl Host for Stage {
         }
         let loader = l.loader.clone();
         let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: p.within(), ..Request::part(f.url, &p.sender()) };
-        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent });
+        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent, flow: f.flow });
     }
     fn abort(&mut self, id: u64) {
         let page = self.0.id;

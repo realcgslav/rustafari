@@ -105,6 +105,8 @@ pub struct World {
     pub(crate) framed: Cell<bool>,
     /// Whether there has been any film, or an element on the whole screen.
     pub(crate) films: Cell<bool>,
+    /// A film has a new picture that `requestVideoFrameCallback` waits for.
+    pub(crate) pictures: Cell<bool>,
     /// Open objects `BroadcastChannel` by their numbers.
     pub(crate) channels: RefCell<Vec<(u32, ObjId)>>,
     /// Mail from other threads, once something can send it.
@@ -212,6 +214,7 @@ impl World {
             asked: Cell::new(None),
             framed: Cell::new(false),
             films: Cell::new(false),
+            pictures: Cell::new(false),
             channels: RefCell::default(),
             inbox: OnceCell::new(),
             worker: OnceCell::new(),
@@ -305,6 +308,15 @@ impl World {
     pub(crate) fn new_id(&self) -> u64 {
         self.next_id.set(self.next_id.get() + 1);
         self.next_id.get()
+    }
+
+    /// Remembers whether errors of the script at this address are kept from the page.
+    pub(crate) fn mute(&self, address: String, on: bool) {
+        let mut all = self.muted.borrow_mut();
+        if on { all.insert(address) } else { all.remove(&address) };
+    }
+    pub(crate) fn is_muted(&self, address: &str) -> bool {
+        self.muted.borrow().contains(address)
     }
 
     /// Komunikat konsoli.
