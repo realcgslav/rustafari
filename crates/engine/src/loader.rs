@@ -369,7 +369,7 @@ impl Net for Line {
         if !(f.url.is_http() || f.url.scheme == "data" || f.url.scheme == "file" && self.from.scheme == "file") {
             return done(Err("Failed to fetch".into()));
         }
-        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, within: self.within.clone(), ..Request::part(f.url, &self.from) };
+        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: self.within.clone(), ..Request::part(f.url, &self.from) };
         self.shared.push(self.page, &self.from, &self.within, Job::Direct { id: f.id, request, done });
     }
     fn abort(&self, id: u64) {
