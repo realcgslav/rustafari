@@ -119,6 +119,23 @@ fn zmienne() {
     assert_eq!(px(&style(h, "p{--s:4px;margin:calc(var(--s)*2) var(--s)}").margin_top), 8.0);
 }
 
+/// The `/` between the rows and the columns of a grid isn't the one in `calc()`, nor in the comment put after a variable.
+#[test]
+fn rows_and_columns_of_a_grid() {
+    let grid = |css: &str| {
+        let s = style("<p id=t>", &format!("p{{--h:4px;{css}}}"));
+        ["grid-template-rows", "grid-template-columns", "grid-template-areas"].map(|p| s.css(p).unwrap()).join(" | ")
+    };
+    let want = grid("grid-template-rows:12px 4px;grid-template-columns:1fr 20px;grid-template-areas:'a b' 'c c'");
+    assert_eq!(want, "12px 4px | 1fr 20px | \"a b\" \"c c\"");
+    for css in ["grid-template:'a b' 12px 'c c' var(--h) / 1fr 20px", "grid:'a b' 12px 'c c' var(--no, 4px)/1fr calc(40px / 2)"] {
+        assert_eq!(grid(css), want, "{css}");
+    }
+    assert_eq!(grid("grid-template:var(--h) / calc(40px / 2) 1fr"), "4px | 20px 1fr | none");
+    assert_eq!(grid("grid:auto-flow var(--h) / 1fr"), "none | 1fr | none");
+    assert_eq!(grid("grid-template:1px / 2px / 3px"), "none | none | none");
+}
+
 /// Zmienne leżą w warstwach, a co kilka poziomów zestaw powstaje od nowa.
 #[test]
 fn zmienne_w_glebokim_drzewie() {
