@@ -1988,6 +1988,143 @@ Memory of wp.pl stays the same (106 to 112 MB with the dialog, before 113 to 121
 
 **What is left.** The dialog of wp.pl still takes about one core, for about 87 small blurs in every frame. A group larger than one and a half windows is computed again while it is scrolled.
 
+## 103. Styles: a change restyles only what it could concern
+
+On wp.pl and gazeta.pl a small change cost 80 to 120 ms of styles, and a sheet added by a script over 300 ms. The question was first why so many elements were looked at, then what each of them costs.
+
+**Why so many (temporary counters, live pages):**
+
+| cause | what it did |
+|---|---|
+| any new or changed sheet, also one `insertRule` of a CSS-in-JS library | threw away every finished style |
+| one element appended to `<body>` | restyled 2,640 elements, because `:not([hidden]) ~ :not([hidden])` and `:nth-child()` can end anywhere |
+| `:has()` anywhere on the page | the whole page again after each parsed piece |
+| an inherited value changed | the rules matched again for every descendant |
+| Tailwind's `*, ::before, ::after { --tw-…: … }` | about 50 variables and two invisible pseudo-elements worked out for each element |
+
+Matching takes about 3 µs an element. Building the style took 60 to 70 µs, so remembering styles was worth more than faster matching.
+
+**Where others stand.** Blink and Stylo keep sets of names for invalidation: a rule that ends with `.b` concerns everything with that class. That says nothing about a selector that ends with `:not([hidden])`, and Tailwind's do.
+
+**What is there now:**
+
+- After a change of the document the whole selector is matched, in three values: no, maybe, yes (`doubt.rs`). Only the names and lists of children that really changed are "maybe". A certain "no" was "no" before as well, so the element keeps its style. No sets to keep in memory.
+- Sheets are compared rule by rule, once per layout. Only elements that the added and removed rules reach are matched again. `@property`, `@counter-style` and a new order of layers still restyle the whole page.
+- A style that comes out equal keeps its old object, so nothing below it is touched. An element remembers its rules, so an inherited value doesn't match them again.
+- `::before` and `::after` without content are not computed. An SVG picture is built again only when something in it changed.
+
+**Layouts, release builds in turns, dialogs removed by a script, median of 5 (load average 9 to 22).** "Before" is 4263415. A layout here is everything: styles, boxes, positions and the display list.
+
+| | until `load`, ms | after `load`, ms | longest after `load`, ms |
+|---|---:|---:|---:|
+| wp.pl | 1559 → 785 | 1578 → 564 | 300 → 119 |
+| gazeta.pl | 1871 → 857 | 258 → 142 | 100 → 26 |
+| Wikipedia ("Polska") | 2672 → 1702 | none | none |
+
+Styles alone, `pomiar` with counters, one run each: wp.pl 883 → 141 ms until `load` and 807 → 109 ms after it, gazeta.pl 570 → 236 ms and 56 → 14 ms. "Before" there is 3361f33, so it lacks the shared sets of variables that came from `main` in the meantime.
+
+**The aim, no restyle over 8 ms after a small change:** 1 of 62 on wp.pl was longer (58 ms, a sheet that registers new `@property` names) and 0 of 21 on gazeta.pl. The others took at most 5 ms.
+
+**The `load` event, ms.** wp.pl was measured in two rounds of pairs, 12 and 14: 1800 → 1384 and 3259 → 2693. The other rows are medians of 5 with Chromium in turns with "after"; "before" ran a few minutes earlier, so its column is only a hint.
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| wp.pl | 1786 | 2091 | 1675 |
+| gazeta.pl | 4840 | 3738 | 1307 |
+| Wikipedia | 3638 | 3198 | 1302 |
+| GitHub | 2721 | 1632 | 1144 |
+| MDN | 470 | 362 | 430 |
+
+MDN is ahead of Chromium, the other four are behind. The wp.pl row contradicts the pairs, which shows how much a run a few minutes apart is worth.
+
+**Instructions and peak memory, median of 3:**
+
+| | instructions, millions | peak, MB |
+|---|---:|---:|
+| Wikipedia | 12,175 → 9,375 | 131.0 → 128.4 |
+| GitHub | 8,377 → 8,028 | 109.9 → 112.0 |
+| MDN | 1,551 → 1,273 | 48.4 → 47.1 |
+| wp.pl | 22,893 → 20,022 | 113.4 → 111.9 |
+
+**Tests.** Random changes of documents and sheets, each compared with a page styled from nothing: about 270 seeds of 300 rounds; the last 123 (300 to 422) without a difference. They found two older bugs: `attr(data-x)` in `::before` stayed old when a sibling selector mentioned `data-x`, and an element that got only a `<style>`, a `<script>` or white space still counted as `:empty`. WPT CSS: nothing broken; the script tests for selectors, CSSOM, variables, nesting and shadow DOM are the same as before.
+
+**What did not work, and what is left:**
+
+- The peak on GitHub is 2% higher.
+- Sharing sets of variables was built here too, but `main` got the same idea first. That one stayed.
+- A sheet with new `@property` names still restyles the whole page. Before the first picture every sheet does.
+- The longest stops are now the display list, built whole after each layout.
+- The runs above predate section 102: wp.pl kept the blur of its removed dialog, so frames took 200 to 300 ms in both programs. That doesn't change the times of layouts.
+
+## 104. Streams: an answer is read while it comes
+
+**The question.** The PDF.js viewer stopped at "ReadableStream is not defined". `Response.body` was a stand-in that gave everything at once, after the whole answer had come.
+
+**What was done.**
+
+- *All of the streams are one JavaScript file*, read when a page asks for the first name from it. `text()`, `json()` and `arrayBuffer()` of an ordinary answer never touch it: a body is plain bytes until somebody asks for `body`.
+- *`fetch()` gives the answer when its head comes*, if the answer is longer than 64 KB or doesn't say how long it is. The thread of the network writes into a buffer shared with the script. A script that reads slowly makes the server wait after 16 MB. An answer that is dropped or abandoned closes the connection.
+- *CORS is checked on the head of the answer*, before the first byte goes to the script.
+- *A stream sent to a worker or another window* goes on through a pair of ports.
+- *`CompressionStream` and `DecompressionStream`* use `flate2`, which the network already needed. Content cut short or with something after its end is an error.
+
+**Measured.** WPT, passed subtests before and after: `streams` 44 of 2317 and 2458 of 2485, `compression` 0 and 460 of 636, `fetch` 1964 and 2211, `encoding` 225,197 and 378,862. In `compression` the missing ones need Brotli or WebAssembly. The PDF.js viewer shows its document, 14 pages, with 99 MB for the whole browser.
+
+Medians of five. Other work was running, with a load between 10 and 25, so only large differences mean something. Two runs for ours, one for the others:
+
+| | Rustafari | Chromium | Firefox |
+|---|---|---|---|
+| 50,000 chunks through a `ReadableStream` | 335, 575 ms | 270 ms | 429 ms |
+| 20,000 chunks through a `TransformStream` | 714, 1128 ms | 513 ms | 771 ms |
+| `gzip` of 4.4 MB | 207, 272 ms | 152 ms | 182 ms |
+| and back, as text | 27, 23 ms | 30 ms | 51 ms |
+| 60 MB from a local server, read in parts | 156, 105 ms | 174 ms | 359 ms |
+| the same with `arrayBuffer()` | 254, 246 ms | 203 ms | 310 ms |
+
+Small chunks are slower than in Chromium: each needs many promises, and promises are slow in our interpreter. A shortcut for a chunk that is already waiting and one shared settled promise took off only 2.5% of the instructions.
+
+**Limits of workers.** A tab has at most 256 workers, and the next one gets an `error` event. One worker may have 512 MB, like a page, and all workers of a tab 1 GB together. Messages that nobody has received count as the sender's. When there is too much, a worker that has at least an even share is stopped, and its page learns why. Tests: 400 workers at once, endless objects, endless buffers, endless messages, and six workers with 300 MB each.
+
+**Found on the way.**
+
+- A script just below its limit of memory could collect garbage again and again with little to free. Now it is stopped when a whole collection leaves less than a sixteenth of the limit.
+- The allocator kept up to 1.4 GB after greedy workers had ended. Now it is asked to give memory back when a worker with a large heap ends.
+- An array of millions of elements that a script keeps adding to seems to be looked through again in every step of the collector: 500,000 additions took 9 s in the worst case. Not fixed yet.
+
+**What doesn't work.** A stream as the body of a request is collected before it is sent. `XMLHttpRequest` still gets its answer whole. Methods of streams taken from another window don't work on ours. An answer with no new bytes for 20 seconds is broken off.
+
+**What got worse:** a small page takes 45.0 million instructions instead of 44.6 and 28.8 MB instead of 28.1. This build also has the video and sound of section 101, and the two were not measured apart.
+
+## 105. Fifty everyday pages: what stopped a reader
+
+**The question.** What keeps a person in Poland from using this browser every day? About 50 pages were opened next to Chromium at 1280 pixels: portals, shops, offices, maps, search, video sites up to the player. They were compared at the top and after scrolling, and then used: menus, suggestions, filters, sliders, going back. Nothing was accepted, sent or signed in to; dialogs were refused where the page allows it, otherwise hidden by a local script.
+
+**Causes, from the ones that broke whole pages.**
+
+- *One unknown thing stops a whole program.* `:not(#\#)`, which StyleX writes on every rule, a `var` in a module named like a function, `await` in the parameters of a function that isn't async, a missing `indexedDB` or `WebSocket`: each left a page empty or half built. IndexedDB, WebSocket, `crypto.subtle`, clipboard, locks and the interfaces of SVG elements are here now.
+- *Embedded frames had a border the page had switched off* (`frameborder`), and the base address was read too late.
+- *Maps*: pinching and the wheel with Ctrl belonged only to the browser, so they enlarged the page. Now the page may take them.
+- *A script that moves the focus* did not scroll, and later scrolled the page for a field in a fixed bar, so a shop opened 250 pixels down.
+- *Fields*: styled sliders had no track, a field with a width in percent pushed its neighbours out of a flex row, a long choice spilled out of a list.
+- *Writing* in `contenteditable`, and `alert`, `confirm` and `prompt`, did nothing.
+
+**A hundred placeholders below the window.** A list of laptops in a price comparison kept a core busy at rest: 96 grey placeholders with a sliding gradient, nearly all outside the window, and the whole display list of 12,000 boxes was built again in every frame. A background that an animation moves or resizes now moves in the finished list. That alone changed nothing, because three guards refused in turn, each hiding the next: a list with a clip from the document was never recoloured, nor one of a page with `::first-line`, and one box that turned refused the change for all. Only logging the refusals on the live page showed them.
+
+| Laptop list, at rest, 1280x752, shared computer | Before | Now |
+|---|---|---|
+| processor | 90 to 93% of a core | 47% |
+| frames a second | 32 to 45 | 58 to 59 |
+
+**What did not work, and what was wrong at first.**
+
+- The first test of the sliding background read a flag that the function under test had already cleared, so it failed on working code.
+- The zoom-out button on OpenStreetMap looked missing. It lies over a street name of the same colour, and in Chromium too.
+- A filter in the laptop list "did nothing": it was covered by the consent dialog, and it waits for a second button.
+- Six reference tests passed only because neither the page nor its reference scrolled to the focus. When scripts began to scroll there, a fixed box that follows an anchor on the page showed that it needs an exception.
+- Sideways scrolling on Wikipedia and gazeta.pl is as wide in Chromium (2539 and 1320 pixels).
+
+**What is left.** While a results page of Bing loads, every script it adds to `<body>` costs about 35 ms of styles and 75 ms of painting the whole window; it is quiet after about 14 seconds. pl.wikipedia.org/wiki/Polska (36,600 boxes) pays 70 to 110 ms of layout and 60 ms of list for any change. Missing: undo and bold in `contenteditable`, `beforeunload`, `EventSource`, XPath, `Intl.DisplayNames`, WebSocket and IndexedDB in workers. Pages behind bot checks (allegro, mediaexpert, Stack Overflow, claude.ai) could not be judged.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

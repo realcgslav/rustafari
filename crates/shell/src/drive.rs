@@ -73,6 +73,7 @@ impl Driver {
         let (ring, bell) = sync_channel(1);
         rf_engine::on_pause(meanwhile::pause);
         rf_engine::on_ask(meanwhile::ask);
+        rf_engine::on_release(system::trim_memory);
         let mut browser = Browser::new(Loader::new(move || _ = ring.try_send(())), dirs);
         browser.resize(size, scale);
         let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![], bell };

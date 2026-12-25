@@ -155,6 +155,13 @@ impl List {
         (by, false)
     }
 
+    /// Whether a fixed box goes with the page all the same, because it follows an anchor there.
+    pub fn follows_page(&self, id: Id) -> bool {
+        let clips = |c: u32| std::iter::successors(Some(c), |&c| (c != 0).then(|| self.clips[c as usize].parent));
+        let layers = self.places(&HashSet::from([id])).remove(&id).into_iter().flat_map(|p| p.layers);
+        layers.flat_map(|item| clips(self.items[item as usize].clip)).any(|c| matches!(&self.clips[c as usize].motion, crate::scroll::Motion::Follow(f) if f.page > 0.0))
+    }
+
     /// Obszar przewijania, w którym leżą wiersze kontenera.
     pub fn clip_of_lines(&self, id: Id) -> u32 {
         self.targets.iter().find_map(|t| if let Target::Lines { id: i, clip } = t { (*i as Id == id).then_some(*clip) } else { None }).unwrap_or(0)

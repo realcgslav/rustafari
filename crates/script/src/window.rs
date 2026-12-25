@@ -4,7 +4,7 @@ use crate::{
     canvas, chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url,
     host::Travel,
     iface::{Attr, Method},
-    messages, mutate, serialize, worker,
+    messages, mutate, serialize, worker, zip,
     world::{R, World, arg_text, as_node, dom_err, part, world, wrap, wrap_opt},
 };
 use rf_dom::{FastMap, NodeId};
@@ -249,7 +249,7 @@ fn ask(vm: &mut Vm, a: Args, kind: &str, q: crate::Question) -> Result<Option<St
     }
     // A page that has never been laid out has nothing to show behind the question.
     w.host.borrow_mut().node_at((0.0, 0.0));
-    Ok(vm.outside(|| ask(&s, &q)))
+    Ok(vm.apart(|| ask(&s, &q)))
 }
 fn alert(vm: &mut Vm, a: Args) -> R {
     ask(vm, a, "alert", crate::Question::Tell).map(|_| Value::UNDEFINED)
@@ -827,7 +827,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("socket", 0, net::socket), ("say", 0, net::say), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("socket", 0, net::socket), ("say", 0, net::say), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),

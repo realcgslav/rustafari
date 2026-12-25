@@ -10,7 +10,7 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::{Display, Float, Overflow, Position, Size}};
+use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{Reach, stir}, style::{Display, Float, Overflow, Position, Size}};
 use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
@@ -483,7 +483,7 @@ impl Page {
     /// The content of `n` changed, though not the styles inside it.
     pub(super) fn refill(&mut self, n: NodeId) {
         let n = self.doc.host(n).unwrap_or(n);
-        self.known.remove(&n);
+        self.expire(n);
         self.soft.1.push(n);
     }
 
@@ -503,7 +503,11 @@ impl Page {
 
     /// Porządkuje zmiany ze skryptów, zanim ruszy układ.
     pub(super) fn prepare(&mut self) {
-        let Some(l) = &mut self.live else { return self.gather() };
+        if self.live.is_none() {
+            self.restyle();
+            return self.gather();
+        }
+        let l = self.live.as_mut().unwrap();
         let near = std::mem::take(&mut l.near);
         if std::mem::take(&mut l.sheets) {
             let loader = l.loader.clone();
@@ -519,6 +523,7 @@ impl Page {
             }
         }
         self.forget_changed();
+        self.restyle();
         self.gather();
         let ready = !self.dirty && self.view.is_some();
         let (restyle, stale) = (std::mem::take(&mut self.restyle), std::mem::take(&mut self.stale));
@@ -684,7 +689,7 @@ impl Page {
     fn style_now(&mut self, n: NodeId) -> Option<Rc<Style>> {
         self.boxes();
         let l = self.live.as_mut()?;
-        let cascade = self.cascade.as_mut().filter(|_| !l.sheets)?;
+        let cascade = self.cascade.as_mut().filter(|_| !l.sheets && !self.resheet)?;
         let version = (self.doc.version, self.motion.borrow().version);
         if l.asked.0 != version {
             // Style z poprzedniego pytania są tymi, od których zaczną się przejścia.
@@ -888,9 +893,10 @@ impl Page {
         match reach {
             None => {}
             Some(Reach::Document) => self.dirty = true,
-            Some(r) => {
-                self.known.remove(&n);
-                self.soft.0.push(doc.parent(n).filter(|&p| r == Reach::Siblings && p != NodeId::ROOT).unwrap_or(n));
+            // `forget_changed` finds the others.
+            Some(_) => {
+                self.known.get_mut(&n).into_iter().for_each(Known::expire);
+                self.soft.0.push(n);
             }
         }
         match name {
@@ -898,7 +904,7 @@ impl Page {
             "width" | "height" if doc.is_html(n, "canvas") => self.stale.push(n),
             "size" if doc.control(n).is_some() => self.stale.push(n),
             "style" | "hidden" => {
-                self.known.remove(&n);
+                self.known.get_mut(&n).into_iter().for_each(Known::expire);
                 self.soft.0.push(n);
             }
             "dir" | "lang" | "xml:lang" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
@@ -1030,10 +1036,9 @@ impl Host for Stage {
                 p.dirty |= places.contains(&NodeId::ROOT);
                 if let Some(c) = &mut p.cascade {
                     places.iter().for_each(|&n| c.moved(n));
-                    if !c.watching() {
-                        // Without the earlier results of `:has()` any element could have a new one.
-                        p.dirty |= c.has_anchors();
-                    } else if let Some(l) = &mut p.live {
+                    if c.has_anchors()
+                        && let Some(l) = &mut p.live
+                    {
                         l.near.extend(places.iter().flat_map(|&n| std::iter::once(n).chain(p.doc.ancestors(n))));
                     }
                 }
@@ -1052,10 +1057,15 @@ impl Host for Stage {
                         p.cascade.iter_mut().for_each(|c| c.moved(parent));
                     }
                     let connected = p.doc.is_connected(node);
-                    if connected && HIDDEN.iter().any(|t| p.doc.is_html(node, t)) {
+                    let hidden = connected && HIDDEN.iter().any(|t| p.doc.is_html(node, t));
+                    if hidden {
                         p.soft.0.push(node);
-                    } else if !connected || !p.trails(parent, node) {
+                    }
+                    if !hidden && (!connected || !p.trails(parent, node)) {
                         p.refill(parent);
+                    } else if p.cascade.as_mut().is_some_and(|c| c.empty_reach().is_some()) {
+                        // Nothing to lay out, but the parent is no longer `:empty`.
+                        p.redo(parent);
                     }
                 }
             }
@@ -1309,7 +1319,7 @@ impl Host for Stage {
     }
     fn fonts(&mut self) -> Option<Rc<Fonts>> {
         // Zmienione reguły mogą zawierać nowe fonty.
-        if self.0.dirty || self.live().sheets {
+        if self.0.dirty || self.0.resheet || self.0.new_faces || self.live().sheets {
             self.0.fresh();
         }
         self.0.fonts.clone()
@@ -1499,7 +1509,7 @@ impl Host for Stage {
         }
         let loader = l.loader.clone();
         let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: p.within(), ..Request::part(f.url, &p.sender()) };
-        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent });
+        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent, flow: f.flow });
     }
     fn socket(&mut self, id: u64, url: Url, protocols: Vec<String>) -> Option<rf_net::Socket> {
         let p = &self.0;

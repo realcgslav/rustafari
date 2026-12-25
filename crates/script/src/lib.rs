@@ -9,6 +9,7 @@ mod chunks;
 mod document;
 mod element;
 mod events;
+mod flow;
 mod frames;
 mod host;
 mod html;
@@ -32,8 +33,10 @@ mod url;
 mod window;
 mod worker;
 mod world;
+mod zip;
 
 pub use canvas::size as canvas_size;
+pub use flow::Flow;
 pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Travel, find_frame, trustworthy};
 pub use rf_dom::NodeId;
@@ -78,6 +81,13 @@ static ASK: OnceLock<Ask> = OnceLock::new();
 /// `f` shows the text of a script with its question, and comes back with the answer. `None` means a refusal.
 pub fn on_ask(f: Ask) {
     let _ = ASK.set(f);
+}
+
+static RELEASED: OnceLock<fn()> = OnceLock::new();
+
+/// `f` is called when a worker with a large heap has ended, so that the allocator can give the memory back.
+pub fn on_release(f: fn()) {
+    let _ = RELEASED.set(f);
 }
 
 /// Pola zdarzenia z wejścia. Wartości idą wprost do zdarzenia.

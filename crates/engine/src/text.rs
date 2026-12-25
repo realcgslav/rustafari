@@ -478,8 +478,13 @@ impl Page {
             }
             clip = parent;
         }
-        if list.carried(id).1 {
-            return self.settle();
+        let (by, still) = list.carried(id);
+        if still {
+            if !list.follows_page(id) {
+                return self.settle();
+            }
+            let (x, y) = (by.0 + self.scroll.0, by.1 + self.scroll.1);
+            r = Rect { x0: r.x0 + x, x1: r.x1 + x, y0: r.y0 + y, y1: r.y1 + y };
         }
         let window = port(Rect::new(0.0, 0.0, self.size.0, self.size.1), &tree.boxes[tree.root].style);
         let to = place(&r, &window, self.scroll);

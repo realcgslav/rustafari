@@ -161,6 +161,8 @@ pub type Choose<'a> = dyn FnMut(&Url, u16, &[(String, String)]) -> Option<Sink> 
 /// Jedna odpowiedź i miejsce, do którego trafi jej treść.
 pub(crate) struct Out<'a, 'b> {
     url: Url,
+    /// The sender that the server has to allow to read the response.
+    sender: Option<String>,
     choose: &'a mut Choose<'b>,
     asked: bool,
     sink: Option<Sink>,
@@ -184,6 +186,9 @@ impl Out<'_, '_> {
     pub fn takes(&mut self, status: u16, headers: &Headers) -> bool {
         if !self.asked && status != 304 && !(moved(status) && find(headers, "location").is_some()) {
             self.asked = true;
+            if !allows(headers, self.sender.as_deref()) {
+                return false;
+            }
             self.sink = (self.choose)(&self.url, status, headers);
         }
         self.sink.is_some()
@@ -211,6 +216,12 @@ impl Out<'_, '_> {
             }
         }
     }
+}
+
+/// Whether the server lets the sender read its response. Without a sender it needs no permission.
+fn allows(headers: &Headers, sender: Option<&str>) -> bool {
+    let allowed = find(headers, "access-control-allow-origin").map(str::trim);
+    sender.is_none() || allowed == Some("*") || allowed == sender
 }
 
 fn moved(status: u16) -> bool {
@@ -358,7 +369,8 @@ impl Client {
             return Err(bad("nieprawidłowe żądanie"));
         }
         for _ in 0..=MAX_REDIRECTS {
-            let mut out = Out { url: req.url.clone(), choose: &mut *choose, asked: false, sink: None, packed: vec![] };
+            let by = if req.cors && req.url.is_http() && req.crosses() { req.from.as_ref().map(sender) } else { None };
+            let mut out = Out { url: req.url.clone(), sender: by.clone(), choose: &mut *choose, asked: false, sink: None, packed: vec![] };
             let r = match req.url.scheme.as_str() {
                 "http" | "https" => self.budget.run(!req.reads(), cancel, |share| self.fetch(&req, cancel, share, &mut out))?,
                 "file" => {
@@ -383,11 +395,8 @@ impl Client {
                 "about" if req.url.path == "blank" => Response { body: Vec::new().into(), url: req.url.clone(), status: 200, headers: vec![("content-type".into(), "text/html".into())] },
                 _ => return Err(bad("nieobsługiwany rodzaj adresu")),
             };
-            if req.cors && req.url.is_http() && req.crosses() {
-                let allowed = r.header("access-control-allow-origin").map(str::trim);
-                if allowed != Some("*") && allowed != req.from.as_ref().map(sender).as_deref() {
-                    return Err(bad("serwer nie zgadza się na użycie przez tę stronę"));
-                }
+            if !allows(&r.headers, by.as_deref()) {
+                return Err(bad("serwer nie zgadza się na użycie przez tę stronę"));
             }
             let target = r.header("location").filter(|_| moved(r.status)).and_then(|l| req.url.join(l));
             match target {
@@ -1198,7 +1207,7 @@ mod tests {
         let raw = |e: &str, body: Vec<u8>| Raw { status: 200, headers: vec![("Content-Encoding".into(), e.into())], body: body.into() };
         let u = Url::parse("https://a.pl/").unwrap();
         let unpacked = |u: &Url, raw: Raw| {
-            let mut out = Out { url: u.clone(), choose: &mut |_, _, _| None, asked: false, sink: None, packed: vec![] };
+            let mut out = Out { url: u.clone(), sender: None, choose: &mut |_, _, _| None, asked: false, sink: None, packed: vec![] };
             Arc::new(Budget::default()).run(true, &Cancel::default(), |s| finished(raw.clone(), s, &mut out))
         };
         assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body[..], *"Zażółć gęślą jaźń ".repeat(20).as_bytes());

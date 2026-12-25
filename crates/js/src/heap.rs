@@ -21,6 +21,10 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
 use std::time::Duration;
 
 #[derive(Default, Clone, Copy)]
@@ -337,6 +341,48 @@ impl Entry for Shape {
 /// Above that many fields an object gets a dictionary class of its own.
 const DICT_AT: u32 = 128;
 
+/// Memory that several engines have together.
+pub struct Pool {
+    limit: usize,
+    used: AtomicUsize,
+    engines: AtomicUsize,
+}
+
+impl Pool {
+    pub fn new(limit: usize) -> Arc<Pool> {
+        Arc::new(Pool { limit, used: AtomicUsize::new(0), engines: AtomicUsize::new(0) })
+    }
+    pub fn used(&self) -> usize {
+        self.used.load(Relaxed)
+    }
+}
+
+/// The part of a [`Pool`] that belongs to one engine.
+pub(crate) struct Member {
+    pool: Arc<Pool>,
+    own: usize,
+}
+
+impl Member {
+    pub fn new(pool: Arc<Pool>) -> Member {
+        pool.engines.fetch_add(1, Relaxed);
+        Member { pool, own: 0 }
+    }
+    /// Says how much the engine has now. `true`: there is too much of everything, and this engine has at least an even share.
+    fn tell(&mut self, own: usize, spare: usize) -> bool {
+        self.pool.used.fetch_add(own.wrapping_sub(self.own), Relaxed);
+        self.own = own;
+        self.pool.used() > self.pool.limit - self.pool.limit / 16 * spare && own >= self.pool.limit / self.pool.engines.load(Relaxed).max(1)
+    }
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        self.pool.used.fetch_sub(self.own, Relaxed);
+        self.pool.engines.fetch_sub(1, Relaxed);
+    }
+}
+
 pub struct Heap {
     pub objs: Arena<Obj>,
     pub strs: Arena<StrEntry>,
@@ -368,6 +414,9 @@ pub struct Heap {
     pub verify: bool,
     pub live_bytes: usize,
     pub limit: usize,
+    /// Bytes outside the heap that the engine answers for, like messages nobody has received yet.
+    pub outside: Arc<AtomicUsize>,
+    pub(crate) pool: Option<Member>,
     /// The countdown to a check of time and memory. When the collector has something to do, it becomes zero.
     pub fuel: i32,
     /// Changes when an object that is a prototype changes the layout of its fields.
@@ -411,6 +460,8 @@ impl Heap {
             verify: false,
             live_bytes: 0,
             limit: 1 << 30,
+            outside: Arc::default(),
+            pool: None,
             fuel: 0,
             proto_epoch: 1,
             gc_count: 0,
@@ -550,6 +601,11 @@ impl Heap {
         self.charge(flat.heap_bytes());
         self.strs[s.0].data = StrData::Flat(flat.clone());
         flat
+    }
+    /// Whether the engine has more memory than it may, less `spare` sixteenths of that.
+    pub fn over(&mut self, spare: usize) -> bool {
+        let own = self.live_bytes + self.debt + self.outside.load(Relaxed);
+        self.pool.as_mut().is_some_and(|p| p.tell(own, spare)) || own > self.limit - self.limit / 16 * spare
     }
     /// Joins strings. The caller checks the limit of length.
     pub fn concat(&mut self, a: StrId, b: StrId) -> StrId {

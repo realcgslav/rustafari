@@ -10,9 +10,10 @@ use crate::{
     Agent, call_export, canvas, chunks, events,
     frames::{frame, shown, window_of},
     host::{Frame, Reply},
+    worker,
     world::{R, World, dom_err, world},
 };
-use rf_js::{Args, ObjId, Packed, PropKey, Value, Vm};
+use rf_js::{Args, ObjId, Packed, Pool, PropKey, Value, Vm};
 use rf_net::Url;
 use std::{
     cell::Cell,
@@ -20,7 +21,7 @@ use std::{
     rc::{Rc, Weak},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -40,17 +41,49 @@ enum Thing {
     /// The number of a port on the list of those that move.
     Port(usize),
     Pixels(u32, u32, Vec<u8>),
+    /// A stream and the number of its first port. Its content goes on through the port.
+    Stream(&'static str, usize),
     /// `ImageBitmap` or `OffscreenCanvas`.
     Canvas(&'static str, canvas::Moved),
 }
 
+impl Thing {
+    fn bytes(&self) -> usize {
+        match self {
+            Thing::Blob { bytes, .. } | Thing::Pixels(.., bytes) => bytes.len(),
+            Thing::Files(l) => l.iter().map(Thing::bytes).sum(),
+            Thing::Canvas(_, m) => m.size.0 as usize * m.size.1 as usize * 4,
+            _ => 0,
+        }
+    }
+}
+
+/// Bytes on their way, counted as the sender's until somebody takes them.
+struct Weight(Arc<AtomicUsize>, usize);
+
+impl Weight {
+    fn new(vm: &Vm, bytes: usize) -> Weight {
+        let all = vm.outside();
+        all.fetch_add(bytes, Ordering::Relaxed);
+        Weight(all, bytes)
+    }
+}
+
+impl Drop for Weight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::Relaxed);
+    }
+}
+
 /// A copied value on its way. It belongs to no engine.
 pub(crate) struct Load {
+    _weight: Weight,
     data: Packed,
     /// Taken out one by one, when a value is put together.
     things: Vec<Option<Thing>>,
-    /// Ports that move with it, in the order of the list.
+    /// Ports that move with it, in the order of the list, and after the first `shown` those of streams.
     ports: Vec<End>,
+    shown: usize,
 }
 
 /// A message to a window, in the queue of its page.
@@ -66,9 +99,25 @@ pub(crate) fn clone_error(vm: &mut Vm) -> rf_js::Throw {
     dom_err(vm, "DataCloneError", "The object could not be cloned.")
 }
 
+fn is_port(vm: &mut Vm, v: Value) -> bool {
+    v.as_obj().is_some_and(|o| number(vm, o).is_some())
+}
+
+/// The class of a stream.
+fn stream(vm: &mut Vm, v: Value) -> Option<&'static str> {
+    let o = v.as_obj()?;
+    let w = world(vm);
+    let chain: Vec<ObjId> = std::iter::successors(vm.prototype(o), |&p| vm.prototype(p)).take(8).collect();
+    ["ReadableStream", "WritableStream", "TransformStream"].into_iter().find(|c| {
+        // Until the file with streams is loaded, there are none.
+        let class = w.exports.borrow().get(*c).and_then(|c| c.as_obj());
+        class.and_then(|c| vm.get(c, w.keys.prototype).ok()).and_then(Value::as_obj).is_some_and(|p| chain.contains(&p))
+    })
+}
+
 /// Takes apart an object written in our JS files. `None` means an ordinary object of the page.
 fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Option<Thing>>) -> R<Option<usize>> {
-    const CLASSES: &[&str] = &["MessagePort", "CryptoKey", "File", "Blob", "FileList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMException", "ImageData", "ImageBitmap", "OffscreenCanvas"];
+    const CLASSES: &[&str] = &["MessagePort", "CryptoKey", "File", "Blob", "FileList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMException", "ImageData", "ImageBitmap", "OffscreenCanvas", "ReadableStream", "WritableStream", "TransformStream"];
     let w = world(vm);
     let chain: Vec<ObjId> = std::iter::successors(vm.prototype(o), |&p| vm.prototype(p)).take(8).collect();
     // An object with nothing but `Object.prototype` belongs to the page.
@@ -88,7 +137,7 @@ fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Option<Thing>>) -
         vm.to_number(v)
     };
     let t = match class {
-        "MessagePort" if moved.contains(&o.into()) => Thing::Port(moved.iter().filter(|&&v| !canvas::loose(vm, v)).position(|&v| v == o.into()).unwrap()),
+        "MessagePort" if moved.contains(&o.into()) => Thing::Port(moved.iter().filter(|&&v| is_port(vm, v)).position(|&v| v == o.into()).unwrap()),
         "Blob" | "File" => {
             let b = call_export(vm, "blobBytes", &[o.into()])?;
             let bytes = b.as_obj().and_then(|b| vm.bytes(b)).unwrap_or_default().to_vec();
@@ -137,6 +186,11 @@ fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Option<Thing>>) -
             let data = vm.get(o, k)?.as_obj().and_then(|d| vm.bytes(d)).unwrap_or_default().to_vec();
             Thing::Pixels(num(vm, "width")? as u32, num(vm, "height")? as u32, data)
         }
+        "ReadableStream" | "WritableStream" | "TransformStream" if moved.contains(&o.into()) => {
+            let before = moved.iter().take_while(|&&v| v != o.into());
+            let at = before.map(|&v| stream(vm, v).map_or(0, |c| 1 + usize::from(c == "TransformStream"))).sum();
+            Thing::Stream(class, at)
+        }
         _ => return Err(clone_error(vm)),
     };
     out.push(Some(t));
@@ -144,19 +198,24 @@ fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Option<Thing>>) -
 }
 
 /// Puts an object of the browser together from classes of the current page.
-fn build(vm: &mut Vm, t: Thing, ports: &[Value]) -> R {
+fn build(vm: &mut Vm, t: Thing, ports: &[Value], shown: usize) -> R {
     let make = |vm: &mut Vm, class: &str, args: &[Value]| -> R {
         let c = chunks::export(vm, class)?.as_obj().unwrap();
         vm.construct(c, args, c).map(Value::from)
     };
     match t {
         Thing::Port(i) => Ok(ports[i]),
+        Thing::Stream(class, i) => {
+            let rest = &ports[shown + i..];
+            let args = [vm.string(class), rest[0], rest.get(1).copied().unwrap_or(Value::UNDEFINED)];
+            call_export(vm, "streamIn", &args)
+        }
         Thing::Numbers(class, list) => {
             let args: Vec<Value> = list.into_iter().map(Value::num).collect();
             make(vm, class, &args)
         }
         Thing::Files(list) => {
-            let list = list.into_iter().map(|t| build(vm, t, ports)).collect::<R<Vec<_>>>()?;
+            let list = list.into_iter().map(|t| build(vm, t, ports, shown)).collect::<R<Vec<_>>>()?;
             let args = [chunks::export(vm, "$")?, vm.array(list).into()];
             make(vm, "FileList", &args)
         }
@@ -206,7 +265,7 @@ fn transfer(vm: &mut Vm, v: Value, options: bool) -> R<Vec<Value>> {
         if !v.is_object() {
             return Err(vm.type_error("The transfer list contains a value that is not an object."));
         }
-        let fits = canvas::loose(vm, v) || v.as_obj().is_some_and(|o| vm.is_buffer(o) || number(vm, o).is_some_and(|n| agent.ports.borrow().get(&n).is_some_and(|p| p.moves)));
+        let fits = canvas::loose(vm, v) || stream(vm, v).is_some() && call_export(vm, "streamFree", &[v])? == Value::from(true) || v.as_obj().is_some_and(|o| vm.is_buffer(o) || number(vm, o).is_some_and(|n| agent.ports.borrow().get(&n).is_some_and(|p| p.moves)));
         if !fits || list[..i].contains(&v) {
             return Err(clone_error(vm));
         }
@@ -222,15 +281,24 @@ fn pack(vm: &mut Vm, data: Value, list: Vec<Value>) -> R<Load> {
     let data = vm.pack(data, &buffers, &mut |vm, o| thing(vm, o, &moved, &mut things))?;
     let agent = world(vm).agent.upgrade().expect("the engine runs");
     // Nothing can fail any more, so ports leave their page now.
-    let ports = moved.into_iter().filter_map(|p| detach(vm, &agent, p.as_obj()?)).collect();
-    Ok(Load { data, things, ports })
+    let (streams, moved): (Vec<Value>, Vec<Value>) = moved.into_iter().partition(|&v| stream(vm, v).is_some());
+    let mut ports: Vec<End> = moved.into_iter().filter_map(|p| detach(vm, &agent, p.as_obj()?)).collect();
+    let shown = ports.len();
+    for s in streams {
+        let list = call_export(vm, "streamOut", &[s])?;
+        let list = vm.iterate(list)?;
+        ports.extend(list.into_iter().filter_map(|p| detach(vm, &agent, p.as_obj()?)));
+    }
+    let blobs: usize = things.iter().flatten().map(Thing::bytes).sum();
+    Ok(Load { _weight: Weight::new(vm, data.bytes() + blobs), data, things, ports, shown })
 }
 
 /// Puts a value together in the realm of the receiver. Gives it and the new ports.
 fn unpack(vm: &mut Vm, load: Load) -> R<(Value, Vec<Value>)> {
-    let ports = load.ports.into_iter().map(|e| attach(vm, e)).collect::<R<Vec<Value>>>()?;
+    let mut ports = load.ports.into_iter().map(|e| attach(vm, e)).collect::<R<Vec<Value>>>()?;
     let mut things = load.things;
-    let v = vm.unpack(load.data, &mut |vm, i| build(vm, things[i].take().unwrap(), &ports))?;
+    let v = vm.unpack(load.data, &mut |vm, i| build(vm, things[i].take().unwrap(), &ports, load.shown))?;
+    ports.truncate(load.shown);
     Ok((v, ports))
 }
 
@@ -244,7 +312,7 @@ pub(crate) fn freeze(vm: &mut Vm, v: Value) -> R<Vec<u8>> {
         out.extend((b.len() as u32).to_le_bytes());
         out.extend(b);
     };
-    put(&load.data.bytes());
+    put(&load.data.written());
     for t in load.things.iter().flatten() {
         // Four fields each. The last one is the time of a file, nothing for other data, `KEY` for a key.
         let four: [&[u8]; 4] = match t {
@@ -274,7 +342,7 @@ pub(crate) fn thaw(vm: &mut Vm, bytes: &[u8]) -> R {
         Some(if time == KEY { Thing::Key(text(bytes)) } else { Thing::Blob { bytes: bytes.to_vec(), kind: text(kind), file: time.try_into().ok().map(|t| (text(name), f64::from_le_bytes(t))) } })
     }).collect();
     let Some(data) = Packed::read(data) else { return Ok(Value::UNDEFINED) };
-    vm.unpack(data, &mut |vm, i| things.get_mut(i).and_then(Option::take).map_or(Ok(Value::NULL), |t| build(vm, t, &[])))
+    vm.unpack(data, &mut |vm, i| things.get_mut(i).and_then(Option::take).map_or(Ok(Value::NULL), |t| build(vm, t, &[], 0)))
 }
 
 /// `structuredClone(value, { transfer })`.
@@ -383,6 +451,8 @@ pub(crate) enum Mail {
     Channel(u32, Load, Arc<str>),
     /// An answer from the network.
     Reply(u64, Reply),
+    /// The answer to the request with this number began, or more of its content came.
+    Flow(u64),
 }
 
 /// A thread that fell over while holding a lock leaves whole lists behind, so the others can go on with them.
@@ -618,6 +688,7 @@ pub(crate) fn sort(w: &World, mail: Vec<Mail>) -> Vec<(u64, Reply)> {
             Mail::Port(_) => {}
             Mail::Channel(n, load, origin) => w.timers.borrow_mut().cast(n, load, origin),
             Mail::Reply(id, r) => replies.push((id, r)),
+            Mail::Flow(id) => w.timers.borrow_mut().flow(id),
         }
     }
     replies
@@ -711,11 +782,20 @@ pub(crate) fn port_close(vm: &mut Vm, a: Args) -> R {
 // --- Channels ---
 
 /// What pages of one tab and their workers share.
-#[derive(Default)]
 pub(crate) struct Hub {
+    /// Workers that run now.
+    pub alive: AtomicUsize,
+    /// The memory of all of them.
+    pub pool: Arc<Pool>,
     channels: Mutex<Vec<Channel>>,
     /// What is under `blob:` addresses, once there is a worker that may ask for it.
     pub blobs: Mutex<HashMap<String, SharedBlob>>,
+}
+
+impl Default for Hub {
+    fn default() -> Hub {
+        Hub { alive: AtomicUsize::new(0), pool: Pool::new(worker::MEMORY), channels: Mutex::default(), blobs: Mutex::default() }
+    }
 }
 
 #[derive(Clone)]

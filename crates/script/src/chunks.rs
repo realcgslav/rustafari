@@ -50,6 +50,12 @@ Notification Image Audio Option",
     ),
     chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles fileList formData blobBytes blobPage blobData blobType blobOf base64"),
     chunk!(
+        "streams.js",
+        "ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest WritableStream WritableStreamDefaultWriter \
+WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy TextEncoderStream TextDecoderStream CompressionStream DecompressionStream",
+        "isStream bodyStream spentStream passStream drainStream usable disturbed teeStream streamFree streamOut streamIn"
+    ),
+    chunk!(
         "platform.js",
         "DataTransferItem DataTransferItemList DataTransfer ClipboardItem Clipboard GeolocationPositionError GeolocationPosition GeolocationCoordinates Geolocation MediaDevices PermissionStatus Permissions StorageManager UserActivation \
 Lock LockManager Scheduler scheduler",

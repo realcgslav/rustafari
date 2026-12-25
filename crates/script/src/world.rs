@@ -307,6 +307,15 @@ impl World {
         self.next_id.get()
     }
 
+    /// Remembers whether errors of the script at this address are kept from the page.
+    pub(crate) fn mute(&self, address: String, on: bool) {
+        let mut all = self.muted.borrow_mut();
+        if on { all.insert(address) } else { all.remove(&address) };
+    }
+    pub(crate) fn is_muted(&self, address: &str) -> bool {
+        self.muted.borrow().contains(address)
+    }
+
     /// Komunikat konsoli.
     pub(crate) fn print(&self, level: &str, text: &str) {
         if self.console {

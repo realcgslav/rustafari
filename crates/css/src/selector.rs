@@ -190,6 +190,15 @@ impl Ancestors {
         self
     }
 
+    /// Adds a single name, with the kinds of `cascade::Word`: an identifier or a class.
+    pub(crate) fn with_name(mut self, kind: u8, name: &str) -> Self {
+        if kind < 2 {
+            let b = bit(kind + 1, name);
+            self.0[b as usize / 64] |= 1 << (b % 64);
+        }
+        self
+    }
+
     /// `false` oznacza, że selektor na pewno nie pasuje.
     pub fn may_match(&self, s: &Selector) -> bool {
         s.ancestors.iter().take_while(|&&b| b != u16::MAX).all(|&b| self.0[b as usize / 64] & 1 << (b % 64) != 0)
@@ -812,11 +821,11 @@ fn specificity(s: &Simple) -> u32 {
     }
 }
 
-fn parent_element(doc: &Document, n: NodeId) -> Option<NodeId> {
+pub(crate) fn parent_element(doc: &Document, n: NodeId) -> Option<NodeId> {
     doc.parent(n).filter(|&p| doc.element_name(p).is_some())
 }
 
-fn prev_element(doc: &Document, n: NodeId) -> Option<NodeId> {
+pub(crate) fn prev_element(doc: &Document, n: NodeId) -> Option<NodeId> {
     std::iter::successors(doc.prev(n), |&p| doc.prev(p)).find(|&p| doc.element_name(p).is_some())
 }
 
@@ -852,11 +861,6 @@ impl Selector {
         let (near, far) = self.parts.split_at(level.min(self.parts.len()));
         near.iter().any(|p| p.simples.iter().any(|s| matches!(s, Simple::Not(l) | Simple::Is(l) if l.iter().any(|s| s.parts.len() > 1))))
             || far.iter().any(|p| matches!(p.comb, Comb::Next | Comb::Later) || p.simples.iter().any(|s| placed(s) || nested(s)))
-    }
-
-    /// Whether the selector could end at this element, judging by names alone.
-    pub(crate) fn may_end_at(&self, doc: &Document, n: NodeId) -> bool {
-        self.parts[0].simples.iter().filter(|s| matches!(s, Simple::Tag(_) | Simple::Id(_) | Simple::Class(_) | Simple::Attr { .. })).all(|s| s.matches(doc, n, &State::default()))
     }
 
     /// `anchor` to element z `:has()`, do którego musi się odnosić skrajny lewy człon.

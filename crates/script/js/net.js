@@ -91,7 +91,7 @@
     async text() { return text(blobBytes(this)); }
     async arrayBuffer() { return blobBytes(this).slice().buffer; }
     async bytes() { return blobBytes(this).slice(); }
-    stream() { return stream(blobBytes(this)); }
+    stream() { return partsOf(this.size, (from, to) => blobBytes(this.slice(from, to))); }
   }
   const { bytes: blobBytes, of: bytesBlob, disk: diskBlob } = Blob;
   // Kopia z innej strony. Plik ma nazwę i czas zmiany.
@@ -224,25 +224,63 @@
     if (b instanceof FormData) return multipart(b);
     if (b instanceof $.use('URLSearchParams')) return [$.encode(`${b}`), 'application/x-www-form-urlencoded;charset=UTF-8'];
     if ($.isNode(b) && b.nodeType === 9) return [$.encode(new (window.XMLSerializer)().serializeToString(b)), 'text/html;charset=UTF-8'];
+    if (typeof b === 'object' && $.use('isStream')(b)) {
+      if (!$.use('usable')(b)) throw new TypeError('The stream is locked or has been read already.');
+      return [b, null];
+    }
     return [$.encode(`${b}`), 'text/plain;charset=UTF-8'];
   };
-  // Strumień całej treści naraz; strony czytają go przez getReader().
-  const stream = (data) => {
-    let done = false, locked = false;
-    const read = async () => done ? { value: undefined, done: true } : (done = true, data.length ? { value: data, done: false } : { value: undefined, done: true });
-    const s = {
-      get locked() { return locked; },
-      getReader() {
-        if (locked) throw new TypeError("Failed to execute 'getReader' on 'ReadableStream': ReadableStreamDefaultReader constructor can only accept readable streams that are not yet locked to a reader");
-        locked = true;
-        return { read, releaseLock() { locked = false; }, cancel: async () => { done = true; }, closed: Promise.resolve() };
-      },
-      cancel: async () => { done = true; },
-      tee: () => [stream(data), stream(data)],
-      async *[Symbol.asyncIterator]() { for (let r = await read(); !r.done; r = await read()) yield r.value; }
-    };
-    return s;
+  /** A stream of `size` bytes that `read` gives in parts. */
+  const partsOf = (size, read, signal) => {
+    let at = 0;
+    return $.use('bodyStream')((give) => {
+      if (signal?.aborted) return give(undefined, signal.reason);
+      if (at >= size) return give(null);
+      const from = at;
+      at = Math.min(size, at + 65536);
+      give(read(from, at));
+    }, () => {});
   };
+  const gather = (s) => $.use('drainStream')(s).then(join);
+  const copyOf = (b, signal) => partsOf(b.length, (from, to) => b.slice(from, to), signal);
+
+  /** The content of an answer that is still coming. Clones of the answer share it. */
+  class Source {
+    count = 1; #id; #error = null; #give = null; #all = null; #parts = null;
+    constructor(id) { this.#id = id; unread.register(this, id); }
+    #pull(give, whole) {
+      if (this.#error) return give(undefined, this.#error);
+      this.#give = give;
+      $.pull(this.#id, (b) => { this.#give = null; give(b, b === undefined ? new TypeError('network error') : null); }, whole);
+    }
+    fail(e) {
+      this.#error = e;
+      $.abort(this.#id);
+      this.#give?.(undefined, e);
+    }
+    all() {
+      if (this.#parts) return gather(this.open());
+      return this.#all ??= new Promise((ok, bad) => this.#pull((b, e) => b ? ok(b) : bad(e), true));
+    }
+    open() {
+      const bodyStream = $.use('bodyStream'), teeStream = $.use('teeStream');
+      if (this.#all) {
+        let from = null;
+        return bodyStream((give) => {
+          if (from) return give(null);
+          from = this.#all;
+          from.then((b) => { if (b.length) give(b.slice()); else give(null); }, (e) => give(undefined, e));
+        }, () => {});
+      }
+      if (!this.#parts) {
+        this.#parts = [bodyStream((give) => this.#pull(give, false), () => $.abort(this.#id))];
+        while (this.#parts.length < this.count) this.#parts.push(...teeStream(this.#parts.pop()));
+      }
+      return this.#parts.pop();
+    }
+  }
+  // An answer that nobody reads must not hold the connection.
+  const unread = new FinalizationRegistry((id) => $.abort(id));
 
   const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   const checked = (k, v) => {
@@ -285,23 +323,48 @@
 
   /** Wspólna część Request i Response: treść, którą można przeczytać raz. */
   class Body {
-    #data = null; #used = false; #stream = null;
-    static put(o, data) { o.#data = data; }
-    static peek(o) { return o.#data; }
+    // Bytes, a `Source` or a stream given by the page. The stream of the first two is made only for those who ask.
+    #data = null; #used = false; #stream = null; #signal = null;
+    /** An answer given up must not be read, even when all of it has come. */
+    static tie(o, signal) { o.#signal = signal; return o; }
+    static put(o, data) { if (data && !(data instanceof Uint8Array || data instanceof Source)) o.#stream = data; else o.#data = data; }
+    static has(o) { return !!(o.#data || o.#stream); }
+    static #check(o) { if (o.bodyUsed || o.#stream?.locked) throw new TypeError(`Failed to execute on '${o.constructor.name}': body stream already read`); }
+    /** The bytes or a promise of them. */
     static take(o) {
-      if (o.bodyUsed) throw new TypeError(`Failed to execute on '${o.constructor.name}': body stream already read`);
-      if (o.#data) o.#used = true;
-      return o.#data ?? new Uint8Array();
+      Body.#check(o);
+      if (o.#stream) return gather(o.#stream);
+      if (!o.#data) return new Uint8Array();
+      if (o.#signal?.aborted) throw o.#signal.reason;
+      o.#used = true;
+      return o.#data instanceof Source ? o.#data.all() : o.#data;
     }
-    get bodyUsed() { return this.#used || !!this.#stream?.locked; }
-    get body() { return this.#data && (this.#stream ??= stream(this.#data)); }
-    async text() { return text(take(this)); }
-    async json() { return JSON.parse(text(take(this))); }
-    async arrayBuffer() { return take(this).slice().buffer; }
-    async bytes() { return take(this).slice(); }
-    async blob() { return bytesBlob(take(this), (this.headers.get('content-type') ?? '').toLowerCase()); }
+    /** Gives the body of one object to another. */
+    static hand(from, to) {
+      Body.#check(from);
+      if (from.#stream) { to.#stream = $.use('passStream')(from.#stream); return; }
+      to.#data = from.#data;
+      from.#used = !!from.#data;
+    }
+    static share(from, to) {
+      Body.#check(from);
+      if (from.#stream) { [from.#stream, to.#stream] = $.use('teeStream')(from.#stream); return; }
+      to.#data = from.#data;
+      to.#signal = from.#signal;
+      if (to.#data instanceof Source) to.#data.count++;
+    }
+    get bodyUsed() { return this.#used || !!this.#stream && $.use('disturbed')(this.#stream); }
+    get body() {
+      if (this.#stream || !this.#data) return this.#stream;
+      return this.#stream = this.#used ? $.use('spentStream')() : this.#data instanceof Source ? this.#data.open() : copyOf(this.#data, this.#signal);
+    }
+    async text() { return text(await take(this)); }
+    async json() { return JSON.parse(text(await take(this))); }
+    async arrayBuffer() { return (await take(this)).slice().buffer; }
+    async bytes() { return (await take(this)).slice(); }
+    async blob() { return bytesBlob(await take(this), (this.headers.get('content-type') ?? '').toLowerCase()); }
     async formData() {
-      const d = take(this), type = this.headers.get('content-type') ?? '', out = new FormData();
+      const d = await take(this), type = this.headers.get('content-type') ?? '', out = new FormData();
       if (type.startsWith('application/x-www-form-urlencoded')) { for (const [k, v] of new ($.use('URLSearchParams'))(text(d))) out.append(k, v); return out; }
       const mark = /boundary="?([^";]+)/.exec(type)?.[1];
       if (!mark) throw new TypeError('Failed to fetch');
@@ -313,8 +376,8 @@
       return out;
     }
   }
-  const { put, peek, take } = Body;
-  delete Body.put; delete Body.peek; delete Body.take;
+  const { put, has: hasBody, take, hand, share, tie } = Body;
+  for (const k of ['tie', 'put', 'has', 'take', 'hand', 'share']) delete Body[k];
 
   const methods = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
   const method = (m) => {
@@ -346,17 +409,18 @@
       };
       if (this.#o.mode === 'navigate') throw new TypeError("Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as 'navigate'.");
       const has = init.body !== undefined && init.body !== null;
-      if ((has || from && peek(from)) && (this.method === 'GET' || this.method === 'HEAD')) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
+      if ((has || from && hasBody(from)) && (this.method === 'GET' || this.method === 'HEAD')) throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
       if (has) {
         const [data, type] = pack(init.body);
+        if (!(data instanceof Uint8Array) && init.duplex !== 'half') throw new TypeError("Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body");
         put(this, data);
         if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
-      } else if (from && peek(from)) put(this, take(from));
+      } else if (from) hand(from, this);
     }
     clone() {
       if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
       const r = new Request(this.url, { ...this.#o });
-      put(r, peek(this));
+      share(this, r);
       return r;
     }
     get destination() { return ''; }
@@ -403,7 +467,9 @@
     get ok() { return this.#o.status >= 200 && this.#o.status < 300; }
     clone() {
       if (this.bodyUsed) throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
-      return build({ ...this.#o, headers: new Headers(this.headers) }, peek(this));
+      const r = build({ ...this.#o, headers: new Headers(this.headers) }, null);
+      share(this, r);
+      return r;
     }
   }
   const { build, read: readResponse } = Response;
@@ -432,18 +498,27 @@
   const blobData = (url) => { const b = local(url); return b && blobBytes(b); };
   const blobType = (url) => local(url)?.type ?? '';
 
-  const fetch = (input, init) => new Promise((resolve, reject) => {
-    const r = new Request(input, init), { signal, url } = r;
+  const fetch = async (input, init) => {
+    const r = new Request(input, init);
+    if (r.signal.aborted) throw r.signal.reason;
+    // A stream goes out only when all of it is known.
+    const body = hasBody(r) ? take(r) : null;
+    return send(r, body instanceof Promise ? await body : body);
+  };
+  const send = (r, body) => new Promise((resolve, reject) => {
+    const { signal, url } = r;
+    let source = null;
     if (signal.aborted) return reject(signal.reason);
     const blob = local(url);
     if (blob) return resolve(build({ status: 200, url, type: 'basic', statusText: 'OK', headers: pairs(['content-type', blob.type, 'content-length', `${blob.size}`]) }, blobBytes(blob)));
-    const id = $.fetch((e, status, to, headers, buffer, type) => {
+    const id = $.fetch((e, status, to, headers, buffer, type, rest) => {
       if (e !== null) return reject(new TypeError('Failed to fetch'));
       if (r.redirect === 'error' && to && to !== url.split('#')[0]) return reject(new TypeError('Failed to fetch'));
       const empty = type === 'opaque' || [204, 205, 304].includes(status);
-      resolve(build({ status, url: to, type, statusText: reasons[status] ?? '', headers: freeze(pairs(headers)), redirected: !!to && to !== url.split('#')[0] }, empty ? null : new Uint8Array(buffer)));
-    }, url, r.method, [...r.headers].flat(), peek(r), r.mode);
-    $.onAbort(signal, () => { $.abort(id); reject(signal.reason); });
+      if (rest !== undefined) source = new Source(rest);
+      resolve(tie(build({ status, url: to, type, statusText: reasons[status] ?? '', headers: freeze(pairs(headers)), redirected: !!to && to !== url.split('#')[0] }, empty ? null : source ?? new Uint8Array(buffer)), signal));
+    }, url, r.method, [...r.headers].flat(), body, r.mode, true);
+    $.onAbort(signal, () => { if (source) source.fail(signal.reason); else { $.abort(id); reject(signal.reason); } });
   });
 
   // --- XMLHttpRequest ---

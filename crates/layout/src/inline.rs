@@ -1563,7 +1563,6 @@ impl Layout<'_> {
             None => None,
         };
         let reserve = kept.and(style.rare.block_ellipsis.as_deref()).map_or(0.0, |t| self.phrase(t, &style, style.rtl).width());
-        let reserve = self.reserve(reserve);
         // Szerokość, odstęp na końcu i czy wolno złamać przed kawałkiem.
         let mut units: Vec<(f32, f32, bool)> = Vec::with_capacity(pieces.list.len());
         for (p, &can) in pieces.list.iter().zip(&pieces.breaks) {
@@ -2137,7 +2136,7 @@ impl Layout<'_> {
             }
         }
         if let Some(text) = cut {
-            self.ellipsize(&mut frags, text, (lb.left, lb.left + lb.avail), lb.rtl, (id, led), baseline);
+            self.ellipsize(&mut frags, text, (lb.left, lb.left + lb.avail), lb.rtl, (id, led), baseline, tight);
         }
         if flipped {
             let sum = 2.0 * lb.y + up + down;
@@ -2272,7 +2271,7 @@ impl Layout<'_> {
     }
 
     /// Usuwa z końca wiersza to, przy czym nie zmieści się tekst z `text-overflow`, i dostawia ten tekst.
-    fn ellipsize(&mut self, frags: &mut Vec<Frag>, text: &str, (left, right): (f32, f32), rtl: bool, (id, lead): (Id, bool), baseline: f32) {
+    fn ellipsize(&mut self, frags: &mut Vec<Frag>, text: &str, (left, right): (f32, f32), rtl: bool, (id, lead): (Id, bool), baseline: f32, tight: bool) {
         let s = if lead { self.tree.leads[&id][0].1.clone() } else { self.tree.boxes[id].style.clone() };
         let mark = self.phrase(text, &s, rtl);
         let w = mark.width();
@@ -2320,6 +2319,14 @@ impl Layout<'_> {
         }
         frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
         hidden.into_iter().for_each(|b| self.hide(b, false, false));
+        // The ellipsis of clamped lines stands right after the last word.
+        let blank = self.phrase(" ", &s, rtl).glyphs().next().map(|g| g.id).filter(|_| tight && !rtl);
+        while let Some(Frag::Text { w, runs, .. }) = frags.last_mut()
+            && let Some(r) = runs.last_mut().filter(|r| r.glyphs.len() > 1 && r.glyphs.last().map(|g| g.id) == blank)
+        {
+            let gone = r.glyphs.pop().map_or(0.0, |g| g.advance);
+            (*w, end) = (*w - gone, end - gone);
+        }
         let mut runs = Vec::with_capacity(1);
         append(&mut runs, &mark, 0.0);
         frags.push(Frag::Text { owner: id, x: if rtl { right - end - w } else { left + end }, y: baseline, w, runs });
