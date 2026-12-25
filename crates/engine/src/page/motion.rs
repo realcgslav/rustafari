@@ -10,11 +10,13 @@ pub(super) struct Clock {
     start: Instant,
     /// O ile milisekund przesunął czas zrzut strony.
     ahead: f64,
+    /// Whose boxes in the present layout the time moves.
+    pub(super) moving: rf_layout::Moving,
 }
 
 impl Default for Clock {
     fn default() -> Clock {
-        Clock { start: Instant::now(), ahead: 0.0 }
+        Clock { start: Instant::now(), ahead: 0.0, moving: Default::default() }
     }
 }
 
@@ -80,7 +82,7 @@ impl Page {
             return;
         }
         let Some((tree, list)) = &mut self.view else { return };
-        let (left, done) = rf_layout::swap(tree, &changes);
+        let (left, done) = rf_layout::swap(tree, &changes, &mut self.clock.moving);
         left.iter().for_each(|n| self.known.get_mut(n).into_iter().for_each(Known::expire));
         self.soft.0.extend(left);
         if done.is_empty() {

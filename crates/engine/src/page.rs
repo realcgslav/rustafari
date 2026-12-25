@@ -936,6 +936,7 @@ impl Page {
         let measures = self.font_version != own.version();
         let whole = self.view.is_none() || self.dirty || self.reflow;
         let old = self.view.take();
+        self.clock.moving.clear();
         self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
         let mut known = std::mem::take(&mut self.known);
