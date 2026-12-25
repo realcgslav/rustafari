@@ -317,6 +317,13 @@ impl Page {
         })
     }
 
+    /// Whether the page or a frame in it plays something that can be heard.
+    pub fn sounds(&self) -> bool {
+        let one = |r: &Reel| !r.paused && !r.muted && r.volume > 0.0 && r.last.failure.is_none() && r.last.content.as_ref().is_some_and(|c| c.audio);
+        let own = |p: &Page| p.media.as_ref().is_some_and(|m| m.reels.values().any(one));
+        own(self) || self.any_nook(own)
+    }
+
     // --- The choice of a file ---
 
     /// The element `n` came into the document, or something about its sources has changed.
@@ -711,7 +718,8 @@ impl Page {
         if fresh {
             r.waiting.get_or_insert_with(Instant::now);
         }
-        if seen && !r.paused && r.waiting.is_some_and(|w| w.elapsed() > UNSEEN) {
+        // Also one that was paused out of sight and plays now, which nobody has painted since.
+        if !r.paused && r.waiting.is_some_and(|w| w.elapsed() > UNSEEN) {
             (r.seen, r.waiting) = (false, None);
             r.player.iter().for_each(|p| p.set_size((0, 0)));
         }

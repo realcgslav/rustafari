@@ -165,8 +165,12 @@ fn current_script(vm: &mut Vm, _: Args) -> R {
     let n = world(vm).scripts.borrow().current;
     Ok(wrap_opt(vm, n))
 }
-fn hidden(_: &mut Vm, _: Args) -> R {
-    Ok(false.into())
+/// Whether nobody can see the page: its tab is in the background, or its window is covered.
+fn is_hidden(vm: &Vm) -> bool {
+    world(vm).agent.upgrade().is_some_and(|a| a.hidden.get())
+}
+fn hidden(vm: &mut Vm, _: Args) -> R {
+    Ok(is_hidden(vm).into())
 }
 fn exec_command(vm: &mut Vm, a: Args) -> R {
     let f = chunks::export(vm, "execCommand")?;
@@ -194,7 +198,7 @@ fn caret_range(vm: &mut Vm, a: Args) -> R {
     chunks::forward(vm, a, "caretRange")
 }
 fn visibility(vm: &mut Vm, _: Args) -> R {
-    Ok(vm.string("visible"))
+    Ok(vm.string(if is_hidden(vm) { "hidden" } else { "visible" }))
 }
 fn scrolling_element(vm: &mut Vm, a: Args) -> R {
     let n = this_node(vm, &a)?;
@@ -472,8 +476,8 @@ fn by_name(vm: &mut Vm, a: Args) -> R {
     let name = arg_text(vm, &a, 0, "getElementsByName")?;
     Ok(lists::live(vm, n, "NodeList", Query::Name(name)))
 }
-fn has_focus(_: &mut Vm, _: Args) -> R {
-    Ok(true.into())
+fn has_focus(vm: &mut Vm, _: Args) -> R {
+    Ok((!is_hidden(vm)).into())
 }
 
 fn write(vm: &mut Vm, a: Args) -> R {
