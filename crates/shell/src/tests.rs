@@ -828,6 +828,14 @@ fn a_page_starved_in_the_background_loads_again() {
     run(&mut d, "watch 0.3");
     assert_eq!(js(&mut d, "got.includes('NetworkError')"), "true");
     assert_eq!(loads(), 2);
+    // The answer to a form can't be asked for again: the same address without the form is another page.
+    let form = rf_engine::Request { method: "POST".into(), ..rf_net::Url::parse(&format!("{base}/modules")).unwrap().into() };
+    d.browser.new_tab(Some(form), false);
+    run(&mut d, "watch 3");
+    d.browser.switch(2);
+    run(&mut d, "wait");
+    assert_eq!(js(&mut d, "got.includes('NetworkError')"), "true");
+    assert_eq!(loads(), 2);
 }
 
 /// Answers that came during a long task are heard before a timer set at its end, even if hearing each of them takes long.
