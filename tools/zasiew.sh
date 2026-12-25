@@ -14,3 +14,5 @@ for from in "$main"/target/build-dir/*/build; do
         [ -e "$to/$name" ] || cp -al "$crate" "$to/$name"
     done
 done
+# A new worktree is a good moment to throw away what older builds have left.
+"$(git rev-parse --show-toplevel)/tools/tidy.py"
