@@ -1839,10 +1839,7 @@ fn sample_row(data: &[u32], w: usize, (x, y): (f32, f32), dx: f32, extend: bool,
     for (i, px) in out[a..b].iter_mut().enumerate() {
         let x = place(a + i);
         let at = (x as u32 as usize).min(last);
-        let (l, r, t) = (&mixed[at], &mixed[at + 1], x - at as f32);
-        // Added to 2^23, a number has its whole part in its lowest bits. A cast would check for overflow, one channel at a time.
-        let c: [u32; 4] = std::array::from_fn(|i| (l[i] + (r[i] - l[i]) * t + 8_388_608.0).to_bits() & 255);
-        *px = c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24;
+        *px = across(&mixed[at], &mixed[at + 1], x - at as f32);
     }
 }
 
@@ -2276,23 +2273,34 @@ fn wrap(x: f32, y: f32, tile: &Rect, t: &Tiling) -> Option<(f32, f32)> {
     Some((one(x, tile.w(), t.repeat.0, t.gap.0)?, one(y, tile.h(), t.repeat.1, t.gap.1)?))
 }
 
-/// Bilinear sampling. Outside the picture there is the colour of its edge or transparency.
+/// Bilinear sampling. Outside the picture there is the colour of its edge or transparency. [`sample_row`] counts in the same way.
 fn sample(data: &[u32], w: i32, h: i32, x: f32, y: f32, extend: bool) -> u32 {
     let (x, y) = (x - 0.5, y - 0.5);
     // `f32::floor` is a call into the C library on the oldest supported processors.
     let floor = |v: f32| v as i32 - (v < (v as i32) as f32) as i32;
     let (ix, iy) = (floor(x), floor(y));
-    let (fx, fy) = (((x - ix as f32) * 255.0 + 0.5) as u32, ((y - iy as f32) * 255.0 + 0.5) as u32);
+    let (fx, fy) = (x - ix as f32, y - iy as f32);
     let at = |x: i32, y: i32| {
         if extend || (0..w).contains(&x) && (0..h).contains(&y) { data[(y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) as usize] } else { 0 }
     };
     let [a, b, c, d] = [at(ix, iy), at(ix + 1, iy), at(ix, iy + 1), at(ix + 1, iy + 1)];
-    // Jednolite wnętrze to większość obrazu, a mieszanie tylko zaokrągliłoby jego kolor.
+    // Most of a picture is even.
     if a == b && c == d && a == c {
         return a;
     }
-    let lerp = |a: u32, b: u32, t: u32| scale_px(a, 255 - t) + scale_px(b, t);
-    lerp(lerp(a, b, fx), lerp(c, d, fx), fy)
+    let mix = |a: u32, b: u32| {
+        let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
+        std::array::from_fn(|i| a[i] as f32 * (1.0 - fy) + b[i] as f32 * fy)
+    };
+    across(&mix(a, c), &mix(b, d), fx)
+}
+
+/// The colour between two others, rounded to whole numbers.
+#[inline(always)]
+fn across(a: &[f32; 4], b: &[f32; 4], t: f32) -> u32 {
+    // Added to 2^23, a number has its whole part in its lowest bits. A cast would check for overflow, one channel at a time.
+    let c: [u32; 4] = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t + 8_388_608.0).to_bits() & 255);
+    c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24
 }
 
 /// Prostokąt powiększony z każdej strony o `k` swoich rozmiarów.
@@ -2526,7 +2534,7 @@ mod tests {
                     }
                     let exact = sample(&data, w as i32, h as i32, x, cy, extend);
                     let far = c.to_le_bytes().iter().zip(exact.to_le_bytes()).map(|(a, b)| a.abs_diff(b)).max().unwrap();
-                    assert!(far <= 3, "{i} {j}: {c:x} {exact:x}");
+                    assert!(far <= 1, "{i} {j}: {c:x} {exact:x}");
                 }
             }
         }

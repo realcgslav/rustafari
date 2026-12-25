@@ -1700,7 +1700,7 @@ impl<'a> Builder<'a> {
 
     /// Efekty ze stylu elementu, którego pudełko zajmuje `area`.
     fn effects(&mut self, s: &Style, area: &Rect, reach: &Rect) -> Effects {
-        Effects { filter: self.filters(&s.rare.filter, s.color, area, reach), opacity: s.opacity, blend: s.rare.blend, bounded: s.rare.filter.is_some() || s.rare.will.1 || s.rare.lifted.0 && !s.rare.lifted.1, ..Effects::default() }
+        Effects { filter: self.filters(&s.rare.filter, s.color, area, reach), opacity: s.opacity, blend: s.rare.blend, bounded: s.rare.filter.is_some() || s.rare.backdrop.is_some() || s.rare.will.1 || s.rare.lifted.0 && !s.rare.lifted.1, ..Effects::default() }
     }
 
     /// Kończy grupę zaczętą w `start`.
