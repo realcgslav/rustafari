@@ -178,12 +178,14 @@ impl Effect {
         Some(start + end / self.clock.rate).filter(|t| t.is_finite() && *t > now)
     }
 
-    /// Czas najbliższego skoku, gdy cały ruch składa się ze schodków. Migający kursor budzi wtedy procesor dwa razy na sekundę, a nie sześćdziesiąt.
+    /// When the picture changes next, or `None` when it changes all the time. Between two equal keyframes nothing moves, and an
+    /// easing made of steps only jumps, so a blinking caret wakes the processor a few times a second and not sixty.
     fn step(&self, t: f64) -> Option<f64> {
         let timing = &self.timing;
-        let paths: Vec<Vec<(f64, &Easing)>> = match &self.track {
-            Some(t) if timing.easing == Easing::Linear => t.names.iter().map(|n| n.1.iter().map(|&i| (t.frames[i].offset, &t.frames[i].easing)).collect()).collect(),
-            None if matches!(self.kind, Kind::Transition { .. }) => vec![vec![(0.0, &timing.easing)]],
+        // The parts of the way: where one starts, how it runs, and whether its value stays the same.
+        let paths: Vec<Vec<(f64, &Easing, bool)>> = match &self.track {
+            Some(t) if timing.easing == Easing::Linear => t.names.iter().map(|(name, keys)| t.parts(name, keys)).collect(),
+            None if matches!(self.kind, Kind::Transition { .. }) => vec![vec![(0.0, &timing.easing, false)]],
             _ => return None,
         };
         if timing.duration <= 0.0 {
@@ -193,26 +195,41 @@ impl Effect {
         // Gdy postęp biegnie raz w jedną, raz w drugą stronę, wystarczy zatrzymać się w punktach dla obu kierunków.
         let p = spent.rem_euclid(1.0);
         let mut next = 1.0f64;
-        let mirrored = timing.direction != Direction::Normal;
+        let both = |at: f64| if timing.direction == Direction::Normal { [at; 2] } else { [at, 1.0 - at] };
         for mut marks in paths {
             if marks[0].0 > 0.0 {
-                marks.insert(0, (0.0, marks[0].1));
+                marks.insert(0, (0.0, marks[0].1, false));
             }
-            for (i, &(from, easing)) in marks.iter().enumerate() {
+            for (i, &(from, easing, still)) in marks.iter().enumerate() {
                 let to = marks.get(i + 1).map_or(1.0, |m| m.0);
                 if to <= from {
                     continue;
                 }
-                let n = easing.jumps()?;
+                let jumps = if still { Some(1) } else { easing.jumps() };
+                if jumps.is_none() && both(p).into_iter().any(|p| (from..to).contains(&p)) {
+                    return None;
+                }
+                let n = jumps.unwrap_or(1);
                 for j in 0..=n {
                     let at = from + (to - from) * j as f64 / n as f64;
-                    let at = if mirrored { [at, 1.0 - at] } else { [at; 2] };
-                    at.into_iter().filter(|a| *a > p + 1e-6).for_each(|a| next = next.min(a));
+                    both(at).into_iter().filter(|a| *a > p + 1e-6).for_each(|a| next = next.min(a));
                 }
             }
         }
         // Mały zapas, żeby zaokrąglenie nie zostawiło nas tuż przed skokiem.
         Some(t + (next - p) * timing.duration + 0.01)
+    }
+}
+
+impl Track {
+    /// The parts of the way of one property: where each starts, how it runs, and whether its value stays the same.
+    fn parts(&self, name: &str, keys: &[usize]) -> Vec<(f64, &Easing, bool)> {
+        let same = |a: &Frame, b: &Frame| {
+            let value = if name.starts_with("--") { a.style.var(name) == b.style.var(name) } else { a.style.same_value(name, &b.style) };
+            value && a.stacking == b.stacking
+        };
+        let of = |(n, &i): (usize, &usize)| (self.frames[i].offset, &self.frames[i].easing, keys.get(n + 1).is_some_and(|&j| same(&self.frames[i], &self.frames[j])));
+        keys.iter().enumerate().map(of).collect()
     }
 }
 
