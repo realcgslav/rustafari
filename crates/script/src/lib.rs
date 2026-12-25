@@ -395,6 +395,11 @@ impl Runtime {
         w.timers.borrow().wait(&w)
     }
 
+    /// Grows with every task of the page and with every change of its document.
+    pub fn version(&self) -> u32 {
+        self.world().map_or(0, |w| w.version.get())
+    }
+
     /// Whether the page has workers that are still running.
     pub fn has_workers(&self) -> bool {
         self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs) || w.waiting.borrow().values().any(|x| matches!(x, net::Waiting::Work(_))))
