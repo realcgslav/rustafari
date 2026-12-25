@@ -560,8 +560,8 @@ impl Host for Place {
     fn image(&self, _: NodeId) -> Option<(f32, f32)> {
         None
     }
-    fn set_sheet(&mut self, _: NodeId, _: String) {}
-    fn sheet(&self, _: NodeId) -> Option<String> {
+    fn set_sheet(&mut self, _: NodeId, _: Option<String>) {}
+    fn sheet(&self, _: NodeId) -> Option<Option<String>> {
         None
     }
     fn adopt(&mut self, _: NodeId, _: String) {}

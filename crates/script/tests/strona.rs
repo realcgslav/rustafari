@@ -192,11 +192,11 @@ impl Host for Page {
     fn image(&self, _: NodeId) -> Option<(f32, f32)> {
         None
     }
-    fn set_sheet(&mut self, _: NodeId, css: String) {
-        self.changes.push(css);
+    fn set_sheet(&mut self, _: NodeId, css: Option<String>) {
+        self.changes.extend(css);
     }
-    fn sheet(&self, owner: NodeId) -> Option<String> {
-        Some(self.doc.text_content(owner))
+    fn sheet(&self, owner: NodeId) -> Option<Option<String>> {
+        Some(Some(self.doc.text_content(owner)))
     }
     fn adopt(&mut self, _: NodeId, css: String) {
         self.changes.push(css);

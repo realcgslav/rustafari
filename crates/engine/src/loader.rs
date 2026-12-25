@@ -31,7 +31,8 @@ pub struct Event {
 pub enum Done {
     Document(Result<Response, String>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
-    Sheet { slot: u32, url: Url, css: String, ok: bool },
+    /// `foreign`: from another server, which hasn't let scripts read it.
+    Sheet { slot: u32, url: Url, css: String, ok: bool, foreign: bool },
     /// `foreign`: obraz z obcego serwera, który nie pozwolił skryptom go czytać.
     Image { url: String, image: Option<Raw>, foreign: bool },
     /// Obraz ma już piksele w zamówionym rozmiarze.
@@ -89,7 +90,7 @@ pub enum Job {
     Save(Request, Arc<Download>),
     /// To samo z treścią, którą strona ma u siebie, i jej typem.
     Store(Arc<Download>, String, Vec<u8>),
-    Sheet { slot: u32, url: Url },
+    Sheet { slot: u32, url: Url, consent: (bool, Credentials) },
     /// An image and what its attribute `crossorigin` means.
     Image(Url, (bool, Credentials)),
     /// The page's icon, for the browser's tab.
@@ -628,6 +629,8 @@ impl Shared {
             job => (job, None),
         };
         let send = |r: Request| given.clone().unwrap_or_else(|| self.client.send(r, &cancel).ok()).filter(|r| r.status < 400);
+        // From another server, which hasn't been asked to let scripts read it.
+        let foreign = |cors: bool, r: Option<&Response>| !cors && r.is_some_and(|r| !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
         Some(match job {
             Job::Document(request, saves) => {
                 let nested = !within.is_empty();
@@ -670,10 +673,10 @@ impl Shared {
                 d.store(&kind, &data);
                 return None;
             }
-            Job::Sheet { slot, url } => {
-                let r = send(Request { awaited: true, ..part(url.clone()) });
+            Job::Sheet { slot, url, consent: (cors, credentials) } => {
+                let r = send(Request { awaited: true, cors, credentials, ..part(url.clone()) });
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
-                Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
+                Done::Sheet { slot, ok: r.is_some(), foreign: foreign(cors, r.as_ref()), url: r.map_or(url, |r| r.url), css }
             }
             Job::Fetch { id, request, flow, .. } => Done::Fetch { id, reply: self.ask((page, id), request, flow, &cancel) },
             Job::Direct { id, request, flow, done } => {
@@ -686,7 +689,7 @@ impl Shared {
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, (cors, credentials)) => {
                 let r = send(Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) });
-                let foreign = !cors && r.as_ref().is_some_and(|r| !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
+                let foreign = foreign(cors, r.as_ref());
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Ahead(ahead) => {
@@ -923,7 +926,7 @@ mod tests {
         assert_eq!(q.pick(many).and_then(|p| q.take(p)).unwrap().from.host, "trzeci.pl");
         // Style nie czekają na obrazy, a po zamknięciu strony nic po niej nie zostaje.
         let url = Url::parse("https://stary.pl/a.css").unwrap();
-        q.put(Task { page: 1, from: url.clone(), within: Arc::default(), job: Job::Sheet { slot: 0, url }, cancel: Arc::default() });
+        q.put(Task { page: 1, from: url.clone(), within: Arc::default(), job: Job::Sheet { slot: 0, url, consent: Credentials::of(None) }, cancel: Arc::default() });
         assert!(matches!(q.pick(many), Some(Pick::Urgent)));
         q.forget(1);
         assert!(q.pick(many).is_none() && q.urgent.is_empty() && q.hosts.iter().all(|h| h.jobs.is_empty()));

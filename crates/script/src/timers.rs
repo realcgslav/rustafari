@@ -94,6 +94,17 @@ impl Timers {
         self.due.insert(id, due);
         self.list.insert(due, t);
     }
+    /// Calls `f` with `arg` after `delay`, for the browser itself.
+    pub fn later(&mut self, now: f64, delay: f64, f: Value, arg: Value) -> u32 {
+        let id = self.id();
+        self.put(id, now, delay, Timer { f, args: vec![arg], every: None, depth: 0 });
+        id
+    }
+    pub fn stop(&mut self, id: u32) {
+        if let Some(due) = self.due.remove(&id) {
+            self.list.remove(&due);
+        }
+    }
     pub fn wants_frame(&self) -> bool {
         !self.frames.is_empty()
     }
@@ -167,10 +178,7 @@ pub(crate) fn clear(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
     let id = vm.to_int32(v)? as u32;
     let w = world(vm);
-    let mut t = w.timers.borrow_mut();
-    if let Some(due) = t.due.remove(&id) {
-        t.list.remove(&due);
-    }
+    w.timers.borrow_mut().stop(id);
     Ok(Value::UNDEFINED)
 }
 
