@@ -9,7 +9,7 @@ use crate::{
     touchpad::Touchpad,
     ui::{self, Look, Strip},
 };
-use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request, State};
+use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Page, Patch, Rect, Request, State, beat};
 use rf_net::{Response, Url};
 use rf_text::{Fonts, Spec};
 use std::{
@@ -22,7 +22,7 @@ use std::{
 const SLEEP: Duration = Duration::from_secs(30);
 /// How long the ready parts of a picture wait for another frame.
 const SPARE: Duration = Duration::from_secs(2);
-/// A background tab runs the timers of its scripts at most this often, and a sleeping one never.
+/// A page whose scripts go on for twice as long after its `load` counts as done all the same.
 const REST: Duration = Duration::from_secs(1);
 /// How long results from the network may be handled before the window gets its turn.
 const SLICE: Duration = Duration::from_millis(12);
@@ -54,7 +54,7 @@ pub struct Tab {
     pub page: Option<Page>,
     /// Number of the navigation, and the address we are waiting for.
     turn: u64,
-    pending: Option<Url>,
+    pub pending: Option<Url>,
     /// Whether the page started this navigation and not the user.
     by_page: bool,
     /// A navigation planned by `<meta http-equiv="refresh">`.
@@ -270,6 +270,10 @@ pub struct Browser {
     touchpad: Touchpad,
     /// Whether the last touchpad movement moved the page, so that it may roll on.
     slid: bool,
+    /// The page was scrolled and no frame has shown it yet.
+    scrolled: bool,
+    /// The page's part of the last frame waits until that frame is on the screen.
+    owed: bool,
     /// When what lies under the still mouse is looked up again. While the page moves under it, nothing lights up.
     rest: Option<Instant>,
     /// When a page zoomed with the touchpad gets its new layout, if the fingers don't move before.
@@ -437,6 +441,8 @@ impl Browser {
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
+            scrolled: false,
+            owed: false,
             rest: None,
             pinched: None,
             swipe: Swipe::Unknown(0.0, 0.0),
@@ -635,7 +641,8 @@ impl Browser {
     pub fn switch(&mut self, to: usize) {
         self.leave();
         if let Some(t) = self.tabs.get_mut(self.at).filter(|_| self.at != to) {
-            t.hidden = Some(Instant::now());
+            // Its scripts hear about it at once.
+            (t.hidden, t.due) = (Some(Instant::now()), Some(Instant::now()));
         }
         self.at = to;
         let tab = &mut self.tabs[to];
@@ -665,9 +672,15 @@ impl Browser {
             self.close_list();
             return self.put_off(move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
         }
-        if self.tabs.len() == 1 && !self.may_quit() {
-            return;
-        }
+        let i = if self.tabs.len() == 1 {
+            if !self.may_quit() {
+                return;
+            }
+            i
+        } else {
+            let Some(i) = self.let_go(i, |b, i| b.close(i)) else { return };
+            i
+        };
         self.remember(i);
         let tab = self.tabs.remove(i);
         self.loader.cancel(tab.turn);
@@ -718,7 +731,9 @@ impl Browser {
         let mut freed = false;
         for t in &mut self.tabs {
             if t.hidden.is_some_and(|h| now >= h + SLEEP) && !t.loading() {
-                (t.hidden, freed) = (None, true);
+                freed = true;
+                // Scripts that play a sound or talk to a server go on, and only what can be made again goes away.
+                t.hidden = t.page.as_ref().is_some_and(|p| p.sounds() || p.talks()).then_some(now);
                 t.page.iter_mut().for_each(Page::sleep);
             }
         }
@@ -735,6 +750,8 @@ impl Browser {
     }
 
     fn open_in(&mut self, i: usize, request: Request, by_page: bool) {
+        let later = request.clone();
+        let Some(i) = self.let_go(i, move |b, i| b.open_in(i, later, by_page)) else { return };
         self.record(i, Entry { request, scroll: 0.0, doc: 0 });
         self.load(i);
         self.tabs[i].by_page = by_page;
@@ -796,6 +813,14 @@ impl Browser {
 
     fn go_in(&mut self, i: usize, step: isize) {
         let Some(to) = self.tabs[i].at.checked_add_signed(step).filter(|&t| t < self.tabs[i].history.len()) else { return };
+        let t = &self.tabs[i];
+        let same = t.history[to].doc == t.turn && t.pending.is_none();
+        let i = if same {
+            i
+        } else {
+            let Some(i) = self.let_go(i, move |b, i| b.go_in(i, step)) else { return };
+            i
+        };
         self.remember(i);
         let t = &mut self.tabs[i];
         t.at = to;
@@ -818,6 +843,7 @@ impl Browser {
 
     pub fn reload_in(&mut self, i: usize) {
         if !self.tabs[i].history.is_empty() {
+            let Some(i) = self.let_go(i, |b, i| b.reload_in(i)) else { return };
             self.remember(i);
             let t = &mut self.tabs[i];
             t.history[t.at].request.reload = true;
@@ -915,8 +941,20 @@ impl Browser {
         self.stale = [true; 2];
     }
 
-    /// Whether the program may close. The first time, it warns that this will interrupt a download.
+    /// Whether the program may close. Pages with something unsaved ask first. The first time, it warns that this will interrupt a download.
     pub fn may_quit(&mut self) -> bool {
+        // Whoever closes the window while it asks means it.
+        if self.asks() {
+            return true;
+        }
+        for id in self.tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
+            if let Some(i) = self.tabs.iter().position(|t| t.id == id)
+                && self.tabs[i].page.as_ref().is_some_and(Page::may_object)
+                && self.let_go(i, |b, _| b.quit = b.may_quit()).is_none()
+            {
+                return false;
+            }
+        }
         if self.running() == 0 || std::mem::replace(&mut self.warned, true) {
             return true;
         }
@@ -1063,7 +1101,11 @@ impl Browser {
             if !front && (t.hidden.is_none() || !t.loading() && t.due.is_none_or(|d| d > now)) {
                 continue;
             }
-            let Some(p) = &mut t.page else { continue };
+            let Some(p) = &mut t.page else {
+                // A blank tab has nothing to do, and a time left here would wake us over and over.
+                t.due = None;
+                continue;
+            };
             let title = p.title.clone();
             // The first picture comes before further scripts, which may take long.
             if front && !p.shown && p.ready() && !self.covered {
@@ -1072,6 +1114,7 @@ impl Browser {
                 continue;
             }
             let loading = p.loading();
+            p.noticed(front && !self.covered);
             let id = t.id;
             let wait = self.busy(i, |p, fonts| p.work(view, fonts)).flatten();
             // The reader may have switched, opened or moved tabs in the meantime.
@@ -1079,8 +1122,9 @@ impl Browser {
             let front = i == self.at;
             let t = &mut self.tabs[i];
             let Some(p) = &mut t.page else { continue };
-            let wait = wait.map(|w| if front || p.scripts_loading() { w } else { w.max(REST) });
-            t.due = wait.map(|w| now + w);
+            // Pages nobody sees all take their turn at the same moment, once a second.
+            let rests = !(front && !self.covered || p.scripts_loading() || p.sounds());
+            t.due = wait.map(|w| if rests { beat(now + w.max(Duration::from_millis(1))) } else { now + w });
             if p.loading() {
                 t.loaded = None;
             } else {
@@ -1141,6 +1185,8 @@ impl Browser {
                     self.jump(i, request);
                 } else {
                     if replace {
+                        let again = Act::Go { request: request.clone(), tab, replace };
+                        let Some(i) = self.let_go(i, move |b, i| b.act(i, Some(again), background)) else { return };
                         let t = &mut self.tabs[i];
                         t.history[t.at] = Entry { request, scroll: 0.0, doc: 0 };
                         self.load(i);
@@ -1709,9 +1755,10 @@ impl Browser {
     }
 
     /// What the button or the tab under the mouse is: its name, something quieter, and where it begins.
-    fn tip_text(&self) -> Option<(String, String, f32)> {
+    fn tip_text(&mut self) -> Option<(String, String, f32)> {
+        let over = self.bar.as_mut()?.page.node_at(self.mouse);
         let p = &self.bar.as_ref()?.page;
-        let mut id = if self.focus == Focus::Bar { &*self.ring } else { p.node_at(self.mouse).and_then(|n| p.id_of(n))? };
+        let mut id = if self.focus == Focus::Bar { &*self.ring } else { over.and_then(|n| p.id_of(n))? };
         let named = |name: &str, keys: &str| Some((name.to_owned(), keys.to_owned()));
         let tab = id.strip_prefix('t').and_then(|s| s.parse::<u64>().ok()).and_then(|id| self.tabs.iter().find(|t| t.id == id));
         let (text, more) = match id {
@@ -1743,12 +1790,13 @@ impl Browser {
             return;
         }
         let (size, top, zoom) = (self.size, self.top(), self.tab().zoom);
+        let named = self.tip.1 || self.focus == Focus::Bar && self.popup.is_none();
+        let tip = if named { self.tip_text() } else { None };
         let page = self.tabs[self.at].page.as_ref();
         let link = || page.filter(|_| self.popup.is_none()).and_then(Page::hovered_link).map(|u| u.to_string());
         let old = self.status.as_ref().map(|o| (o.html.clone(), o.rect));
         let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link).map(|t| (t, String::new(), None));
-        let tip = || self.tip_text().filter(|_| self.tip.1 || self.focus == Focus::Bar && self.popup.is_none()).map(|(text, more, x)| (text, more, Some(x)));
-        if let Some((text, more, under)) = text.or_else(tip) {
+        if let Some((text, more, under)) = text.or(tip.map(|(text, more, x)| (text, more, Some(x)))) {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
             let width = |s: &str| if s.is_empty() { 0.0 } else { self.fonts.width(s, &spec) + 8.0 };
             let w = (width(&text) + width(&more) + 13.0).min(size.0 * 0.6).ceil();
@@ -1995,6 +2043,7 @@ impl Browser {
         if idle {
             self.frame = Instant::now();
         }
+        self.scrolled |= l == Layer::Page;
         self.mark(l);
         self.refresh_status();
     }
@@ -2364,6 +2413,8 @@ impl Browser {
     pub fn cover(&mut self, on: bool) {
         self.covered = on;
         self.stale[0] |= !on;
+        // The scripts of the page hear about it at once.
+        self.tabs[self.at].due = Some(Instant::now());
     }
 
     /// Whether a new frame has to be shown. Nobody sees a covered window, so what has changed waits until it is uncovered.
@@ -2420,6 +2471,9 @@ impl Browser {
         }
         if ready || t.page.as_ref().is_some_and(Page::rested) {
             system::trim_memory();
+        }
+        if self.owed && !self.scrolled && !self.in_script() {
+            self.page_frame();
         }
         self.run_scripts(now);
         if self.pinched.is_some_and(|p| p <= now) {
@@ -2522,10 +2576,14 @@ impl Browser {
         if self.in_script() {
             return;
         }
-        // What a click has just asked for, such as a followed link, doesn't wait for the next tick either.
-        self.run_scripts(Instant::now());
-        if self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
-            self.stale[0] |= self.busy(self.at, |p, _| p.frame()).unwrap_or(false);
+        // The reader sees a scrolled page before the page hears about it. Its scripts would hold back every single picture,
+        // and what they change comes with the next one.
+        if self.scrolled {
+            self.owed = true;
+        } else {
+            // What a click has just asked for, such as a followed link, doesn't wait for the next tick either.
+            self.run_scripts(Instant::now());
+            self.page_frame();
         }
         // Laid out here and not while drawing, because here the reader may go on scrolling.
         if self.page().is_some_and(|p| p.ready() && p.outdated()) {
@@ -2535,12 +2593,21 @@ impl Browser {
         }
     }
 
+    /// The page's own part of a frame: its callbacks, events and animations.
+    fn page_frame(&mut self) {
+        self.owed = false;
+        if self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
+            self.stale[0] |= self.busy(self.at, |p, _| p.frame()).unwrap_or(false);
+        }
+    }
+
     /// Draws the window into a buffer of `pixels()` size. Computes only what has changed.
     pub fn draw(&mut self, out: &mut [u32], age: u8) -> Option<Vec<Patch>> {
         let now = Instant::now();
         let dt = (now - self.frame).as_secs_f32().clamp(0.001, 0.05);
         self.frame = now;
         self.advance(dt);
+        self.scrolled = false;
         let (w, h) = self.pixels();
         let k = self.scale;
         let top = ((self.top() * k).round() as usize).min(h);
@@ -2570,7 +2637,7 @@ impl Browser {
                 // In the middle of a script only the finished layout can be shown.
                 if held { p.look_ahead(&self.loader) } else { p.update(view, &self.fonts, Some(&self.loader)) }
                 // After a change of the layout, another element may lie under the still mouse.
-                if moved && self.rest.is_none() && p.moved_again() {
+                if moved && !p.is_early() && self.rest.is_none() && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
@@ -2692,7 +2759,7 @@ impl Browser {
     /// Whether the current tab has finished loading.
     pub fn idle(&self) -> bool {
         let t = self.tab();
-        let busy = t.page.as_ref().is_some_and(Page::fetching) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
+        let busy = t.page.as_ref().is_some_and(|p| p.fetching() || p.fills_in()) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
         // A page's timers and requests may never end, so we wait for them only a moment.
         self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
     }

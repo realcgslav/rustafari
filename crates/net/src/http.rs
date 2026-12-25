@@ -167,6 +167,7 @@ impl Request {
     }
 }
 
+#[derive(Clone)]
 pub struct Response {
     /// Adres po przekierowaniach.
     pub url: Url,
@@ -427,7 +428,7 @@ impl Client {
     /// Jak `send`, ale `choose` może skierować treść gdzie indziej. Odpowiedź ma wtedy pustą, a długość nie ma limitu.
     pub fn save(&self, mut req: Request, cancel: &Cancel, choose: &mut Choose) -> io::Result<Response> {
         if !req.valid() {
-            return Err(bad("nieprawidłowe żądanie"));
+            return Err(bad("an invalid request"));
         }
         for _ in 0..=MAX_REDIRECTS {
             let by = req.reader();
@@ -441,7 +442,7 @@ impl Client {
                     let mut file = std::fs::File::open(percent_decode(&req.url.path).as_slice().to_str()?)?;
                     let mut body = Vec::new();
                     if !file.metadata()?.is_file() {
-                        return Err(bad("to nie jest plik"));
+                        return Err(bad("this is not a file"));
                     } else if out.takes(200, &vec![]) {
                         out.copy(&vec![], file)?;
                     } else {
@@ -457,7 +458,7 @@ impl Client {
                     r
                 }
                 "about" if req.url.path == "blank" => Response { body: Vec::new().into(), url: req.url.clone(), status: 200, headers: vec![("content-type".into(), "text/html".into())] },
-                _ => return Err(bad("nieobsługiwany rodzaj adresu")),
+                _ => return Err(bad("this kind of address is not supported")),
             };
             if !allows(&r.headers, by.as_deref(), req.credentials) {
                 return Err(bad(REFUSED));
@@ -478,11 +479,11 @@ impl Client {
                     req.redirect(r.status);
                     req.url = Url { fragment, ..t };
                 }
-                Some(_) => return Err(bad("niedozwolone przekierowanie")),
+                Some(_) => return Err(bad("a redirect that is not allowed")),
                 None => return Ok(r),
             }
         }
-        Err(bad("za dużo przekierowań"))
+        Err(bad("too many redirects"))
     }
 
     /// Ciasteczka widoczne dla skryptów strony, czyli `document.cookie`.
@@ -603,7 +604,7 @@ impl Client {
         } else if cached {
             let mut cache = self.cache.lock().unwrap();
             if raw.status == 304 {
-                raw = cache.confirm(&key, &headers, raw.headers, now, req.ahead).ok_or_else(|| bad("serwer potwierdził nieznaną odpowiedź"))?;
+                raw = cache.confirm(&key, &headers, raw.headers, now, req.ahead).ok_or_else(|| bad("the server confirmed an answer we don't have"))?;
             } else {
                 cache.store(key, &headers, &raw, now, req.ahead);
             }
@@ -746,7 +747,7 @@ impl Client {
             return Err(bad("the port belongs to another service"));
         }
         let bare = host.trim_start_matches('[').trim_end_matches(']');
-        let mut last = bad("nie znaleziono serwera");
+        let mut last = bad("the server was not found");
         let start = Instant::now();
         let found = (bare, *port).to_socket_addrs()?;
         trace(Some(start), || format!("address of {bare}"));
@@ -766,7 +767,7 @@ impl Client {
             if !secure {
                 return Ok((s, None));
             }
-            let name = rustls::pki_types::ServerName::try_from(bare.to_owned()).map_err(|_| bad("zła nazwa serwera"))?;
+            let name = rustls::pki_types::ServerName::try_from(bare.to_owned()).map_err(|_| bad("a wrong name of the server"))?;
             let mut session = rustls::ClientConnection::new(config.clone(), name).map_err(io::Error::other)?;
             while session.is_handshaking() {
                 session.complete_io(&mut s)?;
@@ -840,7 +841,7 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share,
         keep &= matches!(body.left, Left::Length(0));
     } else {
         let whole = if let Left::Length(n) = left { Some(n) } else { None };
-        let large = || bad("odpowiedź jest za duża");
+        let large = || bad("the answer is too large");
         if whole.is_some_and(|n| n > MAX_BODY) {
             return Err(large());
         }
@@ -872,7 +873,7 @@ impl<R: BufRead> Read for Incoming<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if let Left::Chunk(0) = self.left {
             let line = read_line(self.c)?;
-            let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("zły rozmiar porcji"))?;
+            let size = u64::from_str_radix(line.split(';').next().unwrap_or_default().trim(), 16).map_err(|_| bad("a chunk of a wrong size"))?;
             self.left = Left::Chunk(size);
             if size == 0 {
                 while !read_line(self.c)?.is_empty() {}
@@ -972,7 +973,7 @@ pub(crate) type Head = (u16, Vec<(String, String)>, bool);
 
 pub(crate) fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
     let first = read_line(c)?;
-    let status = first.split(' ').nth(1).and_then(|s| s.parse().ok()).filter(|_| first.starts_with("HTTP/1.")).ok_or_else(|| bad("zła odpowiedź serwera"))?;
+    let status = first.split(' ').nth(1).and_then(|s| s.parse().ok()).filter(|_| first.starts_with("HTTP/1.")).ok_or_else(|| bad("a wrong answer of the server"))?;
     let mut headers = Vec::new();
     let mut size = 0;
     loop {
@@ -982,7 +983,7 @@ pub(crate) fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
         }
         size += line.len() as u64;
         if size > MAX_HEADERS {
-            return Err(bad("za długie nagłówki"));
+            return Err(bad("the headers are too long"));
         }
         if let Some((n, v)) = line.split_once(':') {
             headers.push((n.trim().to_owned(), v.trim().to_owned()));
@@ -996,7 +997,7 @@ trait PathBytes {
 
 impl PathBytes for [u8] {
     fn to_str(&self) -> io::Result<&str> {
-        std::str::from_utf8(self).map_err(|_| bad("zła ścieżka"))
+        std::str::from_utf8(self).map_err(|_| bad("a wrong path"))
     }
 }
 
@@ -1021,7 +1022,7 @@ pub fn percent_decode(s: &str) -> Vec<u8> {
 }
 
 fn data(url: &Url) -> io::Result<Response> {
-    let (meta, body) = url.path.split_once(',').ok_or_else(|| bad("zły adres data:"))?;
+    let (meta, body) = url.path.split_once(',').ok_or_else(|| bad("a wrong data: address"))?;
     let bytes = percent_decode(body);
     let (kind, base64) = meta.strip_suffix(";base64").map_or((meta, false), |m| (m, true));
     let body = if base64 { decode64(&bytes) } else { bytes };

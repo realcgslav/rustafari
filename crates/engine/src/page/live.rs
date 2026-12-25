@@ -75,6 +75,8 @@ pub(super) struct Live {
     modified: Option<String>,
     /// Whether the page has been drawn at least once.
     drawn: bool,
+    /// Orders of what is behind `blob:` addresses, until the script says.
+    pub(super) blobs: Vec<Job>,
 }
 
 /// Właściwości, dla których `getComputedStyle` podaje wynik układu.
@@ -132,6 +134,7 @@ impl Live {
             referrer,
             modified,
             drawn: false,
+            blobs: vec![],
         }
     }
 }
@@ -186,6 +189,19 @@ impl Page {
     pub fn fetching(&self) -> bool {
         let own = |p: &Page| p.live.as_ref().is_some_and(|l| !l.fetches.is_empty() || l.loader.talks(p.id));
         own(self) || self.any_nook(own)
+    }
+
+    /// Whether the page has an open connection to talk over, in itself or in a frame.
+    pub fn talks(&self) -> bool {
+        let own = |p: &Page| p.live.as_ref().is_some_and(|l| l.loader.talks(p.id));
+        own(self) || self.any_nook(own)
+    }
+
+    /// Tells the scripts whether the reader can see the page. The timers of a hidden one rest, unless it plays a sound.
+    pub fn noticed(&self, visible: bool) {
+        if let Some(a) = self.nest().and_then(|n| n.agent.get().cloned()) {
+            a.show(visible, !visible && self.sounds());
+        }
     }
 
     /// Czy jest co pokazać: są style, a strona wczytywana kawałkami ma już treść.
@@ -359,6 +375,18 @@ impl Page {
         }
         self.look();
         self.note(Note::Scroll(n));
+    }
+
+    /// Whether the page may want to keep the reader who leaves it. Only one where the reader has done something is asked at all.
+    pub fn may_object(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.acted && l.run.as_ref().is_some_and(|r| r.wants("beforeunload"))) || self.any_kid(Page::may_object)
+    }
+
+    /// Tells the page and its frames that the reader wants to leave. Returns whether one of them has something unsaved.
+    pub fn objects(&mut self) -> bool {
+        let mut any = self.may_object() && self.script(|r| !r.dispatch(None, "BeforeUnloadEvent", "beforeunload", (false, true, false), &[])) == Some(true) && self.live.as_ref().is_some_and(|l| l.acted);
+        self.each_kid(|p| any |= p.objects());
+        any
     }
 
     /// Obserwatory mają sprawdzić, co się przesunęło.
@@ -624,7 +652,7 @@ impl Page {
         l.near.retain(alive);
         // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
         l.notes.retain(|n| match n {
-            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts | Note::Painted => true,
+            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts | Note::Painted | Note::Blob(_) => true,
             Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } | Note::Media { node: n, .. } => alive(n),
             Note::Motion(e) => alive(&e.place.0),
         });
@@ -792,7 +820,7 @@ impl Page {
                     {
                         let (x, y, w, h) = tree.turn(i).rect((*x, *y, *w, *h));
                         out.push([x, y, w, h]);
-                        clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(i)));
+                        clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(tree, i)));
                         holder = i;
                     }
                 }
@@ -808,7 +836,7 @@ impl Page {
         } else {
             // Pudełko przecięte między kolumny ma osobny prostokąt w każdej.
             let whole = || vec![[b.x, b.y, b.w, b.h]];
-            (tree.pieces.get(&id).map_or_else(whole, |p| p.iter().map(|p| [b.x + p.x, b.y + p.y, p.w, p.h]).collect()), list.clip_of(id))
+            (tree.pieces.get(&id).map_or_else(whole, |p| p.iter().map(|p| [b.x + p.x, b.y + p.y, p.w, p.h]).collect()), list.clip_of(tree, id))
         };
         let moves: Vec<_> = up
             .iter()
@@ -818,7 +846,7 @@ impl Page {
             })
             .collect();
         let t = list.clips[clip as usize].total;
-        let (by, still) = list.carried(holder);
+        let (by, still) = list.carried(tree, holder);
         let page = if still { (0.0, 0.0) } else { self.scroll };
         let (dx, dy) = (t.0 + by.0 - page.0, t.1 + by.1 - page.1);
         rects
@@ -1147,7 +1175,7 @@ impl Host for Stage {
             None if inline => (0.0, 0.0),
             None => p.inside(id),
         };
-        let stuck = if b.style.position == rf_css::style::Position::Sticky { list.glue(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(id))) } else { (0.0, 0.0) };
+        let stuck = if b.style.position == rf_css::style::Position::Sticky { list.glue(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(tree, id))) } else { (0.0, 0.0) };
         Some(Metrics { rect, stuck, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline, zoom: b.style.rare.zoomed })
     }
 
@@ -1344,20 +1372,24 @@ impl Host for Stage {
         })
     }
 
-    fn set_sheet(&mut self, owner: NodeId, css: String) {
+    fn set_sheet(&mut self, owner: NodeId, css: Option<String>) {
         let l = self.live_mut();
-        l.texts.insert(owner, css);
+        match css {
+            Some(css) => _ = l.texts.insert(owner, css),
+            None => _ = l.texts.remove(&owner),
+        }
         l.sheets = true;
     }
-    fn sheet(&self, owner: NodeId) -> Option<String> {
+    fn sheet(&self, owner: NodeId) -> Option<Option<String>> {
         let p = &self.0;
         if let Some(t) = self.live().texts.get(&owner) {
-            return Some(t.clone());
+            return Some(Some(t.clone()));
         }
         if p.doc.is_html(owner, "style") {
-            return Some(p.doc.text_content(owner));
+            return Some(Some(p.doc.text_content(owner)));
         }
-        p.slots.iter().rfind(|s| s.owner.0 == owner)?.text().map(str::to_owned)
+        let slot = p.slots.iter().rfind(|s| s.owner.0 == owner)?;
+        slot.text().map(|t| (!slot.foreign).then(|| t.to_owned()))
     }
     fn adopt(&mut self, scope: NodeId, css: String) {
         let l = self.live_mut();
@@ -1423,6 +1455,24 @@ impl Host for Stage {
     }
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
         self.0.unshared()
+    }
+    fn blob(&mut self, url: &str, content: Option<rf_net::Response>) {
+        let p = &mut self.0;
+        let Some(l) = &mut p.live else { return };
+        let loader = l.loader.clone();
+        let of = |j: &mut Job| matches!(j, Job::Sheet { url: u, .. } | Job::Image(u, _) | Job::Font(u, _) if u.to_string() == url);
+        let jobs: Vec<Job> = l.blobs.extract_if(.., of).collect();
+        for j in jobs {
+            loader.push(p.id, &p.sender(), &p.within(), Job::Given(Box::new(j), content.clone()));
+        }
+    }
+    fn selected_text(&mut self) -> Option<String> {
+        let p = &mut self.0;
+        p.fresh();
+        if p.marked.chosen.is_some() {
+            p.remark();
+        }
+        p.view.is_some().then(|| p.marked_text())
     }
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>) {
         let p = &mut self.0;
@@ -1604,7 +1654,15 @@ impl Host for Stage {
         self.0.styled()
     }
     fn settled(&mut self) -> bool {
-        self.0.loaded() || self.0.waiting == 0 && !self.0.behind() && self.0.kids_done() && !self.0.films_awaited()
+        if self.0.loaded() {
+            return true;
+        }
+        let ready = |p: &Page| !p.awaits() && !p.behind() && p.kids_done() && !p.films_awaited();
+        // Backgrounds are ordered together with the paint commands, and `load` waits for them too.
+        ready(&self.0) && {
+            self.0.completed();
+            ready(&self.0)
+        }
     }
 }
 

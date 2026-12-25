@@ -64,6 +64,36 @@ const PICK: &str = "<!doctype html><style>body { margin: 0; font: 20px monospace
    three</p><p id=c>four</p><script>let told = 0; document.addEventListener('selectionchange', () => told++);
 const ends = () => { const s = getSelection(); return [s.anchorNode?.data.trim(), s.anchorOffset, s.focusNode?.data.trim(), s.focusOffset, `${s}`.replace(/\\s+/g, ' ')].join('|') }</script>";
 
+/// A page whose goodbye never ends can still be left.
+#[test]
+fn an_endless_goodbye_keeps_nobody() {
+    let (mut d, base, _) = open("/busy");
+    js(&mut d, "byes = 0; onbeforeunload = () => { byes++; for (;;); }; 0");
+    run(&mut d, "click 5 600");
+    d.browser.meanwhile.desk = Some(Rc::new(|_, _| {}));
+    let start = Instant::now();
+    run(&mut d, "key Ctrl+r");
+    assert!(start.elapsed() > Duration::from_millis(50), "the page was asked");
+    run(&mut d, &format!("open {base}/dalej"));
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    d.browser.meanwhile.desk = None;
+}
+
+/// Everything that a page can make by itself and use through an address.
+const BLOBS: &str = "<!doctype html><style>body { margin: 0 } div { width: 100px; height: 100px }</style><div id=a></div><img id=b style='display:block'><canvas id=c width=100 height=100 hidden></canvas><script>
+const out = [], url = (s, type) => URL.createObjectURL(new Blob([s], { type })), load = (e) => new Promise((ok) => { e.onload = () => ok('loaded'); e.onerror = () => ok('failed'); });
+const x = c.getContext('2d'); x.fillStyle = '#0f0'; x.fillRect(0, 0, 100, 100);
+c.toBlob(async (png) => {
+  const u = URL.createObjectURL(png), l = document.createElement('link'), i = new Image, w = new Worker(url(`import('${url('export default 3', 'text/javascript')}').then((m) => postMessage(m.default), () => postMessage('failed'))`)), told = new Promise((ok) => { w.onmessage = (e) => ok(e.data); });
+  a.style.background = `url(${u})`; b.src = u; out.push(await load(b));
+  Object.assign(l, { rel: 'stylesheet', href: url('body { background: blue }', 'text/css') }); document.head.append(l); out.push(await load(l) + l.sheet.cssRules.length);
+  i.src = u; await i.decode(); x.clearRect(0, 0, 100, 100); x.drawImage(i, 0, 0); out.push(x.getImageData(5, 5, 1, 1).data.join());
+  const none = new Image; none.src = 'blob:null/none'; out.push(await load(none));
+  const f = document.createElement('iframe'); f.src = url('<p>framed', 'text/html'); document.body.append(f); out.push(await load(f), f.contentDocument.body.textContent);
+  out.push(await told); out.push((await import(url('export default 4', 'text/javascript'))).default);
+});</script>";
+
 /// A sticky header, a list with its own scrolling and places to go to.
 const PLACES: &str = "<!doctype html><style>html { scroll-padding-top: 60px } body { margin: 0; height: 9000px }
 #list { height: 200px; width: 300px; overflow: auto; margin-top: 1000px } #in { height: 40px; margin: 900px 0; width: 900px } #far { position: absolute; top: 5000px; scroll-margin-top: 15px }</style>
@@ -190,11 +220,14 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if path == "/line" {
                         return echo(r, &key, "");
                     }
-                    if path == "/wolna" {
+                    if path == "/wolna" || path.starts_with("/slow/") {
                         std::thread::sleep(Duration::from_millis(400));
                     }
                     let html: Vec<u8> = match path.as_str() {
                         p if p.starts_with("/obraz/") => picture(&p[7..]),
+                        p if p.starts_with("/slow/") => picture(&p[6..]),
+                        "/late" => late_picture("/slow/1", "/obraz/2").into(),
+                        "/late-drawing" => late_picture("/icons.svg", "/slow/2").into(),
                         "/galeria" => {
                             let list: String = (0..40).map(|i| format!("<img src=/obraz/{i} style='display:block;width:300px;height:300px;margin-bottom:200px'>")).collect();
                             format!("<!doctype html><title>Galeria</title><style>body{{margin:0}}</style>{list}<img src=/obraz/zly width=9 height=9>").into()
@@ -213,6 +246,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                             format!("<!doctype html><body style='margin:0;overflow:hidden'><div style='overflow:hidden'><div id=belt style='display:flex'>{list}</div></div><script></script>").into()
                         }
                         "/deep/base" => "<!doctype html><head><base href=/><script type=module src=named></script></head><body><script></script>".into(),
+                        "/sheet.css" => "body { color: rgb(1, 2, 3) } p { margin: 0 }".into(),
+                        "/sheets" => format!("<!doctype html><link rel=stylesheet href=/sheet.css><link rel=stylesheet href=//localhost:{port}/sheet.css><link rel=stylesheet crossorigin href=//localhost:{port}/sheet.css?2><script>1</script>").into(),
                         "/named" => "window.got = 'yes'".into(),
                         "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
@@ -228,6 +263,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
                         "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
+                        "/blobs" => BLOBS.into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/pliki" => FILES.into(),
@@ -280,6 +316,12 @@ fn echo(mut r: BufReader<std::net::TcpStream>, key: &str, more: &str) {
         data.iter_mut().zip(head[2..].iter().cycle()).for_each(|(b, m)| *b ^= m);
         let _ = r.get_mut().write_all(&[&[head[0], data.len() as u8], &data[..]].concat());
     }
+}
+
+/// A page that writes down the order in which a lazy picture, an ordinary one and the page itself have loaded.
+fn late_picture(lazy: &str, plain: &str) -> String {
+    format!("<!doctype html><script>const log = []; onload = () => log.push('page')</script>\
+        <img loading=lazy src={lazy} width=50 height=50 onload=\"log.push('lazy')\"><img src={plain} width=50 height=50 onload=\"log.push('plain')\">")
 }
 
 /// A PNG picture of 600 by 600 whose colour comes from its number. Any other name gives a file cut in half.
@@ -765,7 +807,8 @@ fn scripts_input() {
     run(&mut d, "click #stop\nclick #wyslij\nwait");
     assert_eq!(js(&mut d, "log.splice(0).join('|')"), "stop|submit q=a&p=on");
     assert_eq!(url(&d), format!("{base}/skrypty"));
-    run(&mut d, "wheel 50 #lista");
+    // The page hears about it right after the frame that shows it.
+    run(&mut d, "wheel 50 #lista\nwatch 0.05");
     assert_eq!(js(&mut d, "log.splice(0).join('|') + el('lista').scrollTop"), "scroll 5050");
     // When nobody stops it, the form is sent as usual.
     run(&mut d, "click #ptak\nclick #pole\nkey Enter\nwait");
@@ -944,6 +987,54 @@ fn writing_in_an_editable_element() {
     // Enter in an empty item leaves the list.
     run(&mut d, "js list.focus()\nkey End\nkey Enter\ntype b\nkey Enter\nkey Enter\ntype c");
     assert_eq!(html(&mut d, "list"), "<ul><li>a</li><li>b</li></ul><div>c</div> #text1");
+}
+
+/// Back and forth, and bold with its relatives, from keys and from `execCommand`.
+#[test]
+fn taking_changes_back_and_looks_of_text() {
+    let (mut d, _, _) = open("/editor");
+    let text = |d: &mut Driver, id: &str| run(d, &format!("js {id}.innerHTML"));
+    run(&mut d, "js plain.focus()\nkey Ctrl+z\ntype one \ntype two\nkey Enter\ntype x");
+    assert_eq!(text(&mut d, "plain"), "one two<div>x</div>");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "one two");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z\nkey Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "");
+    run(&mut d, "key Ctrl+y\nkey Ctrl+Shift+z\nkey Ctrl+y\nkey Ctrl+y\nkey Ctrl+y");
+    assert_eq!(text(&mut d, "plain"), "one two<div>x</div>");
+    // Something new after going back closes the way forth. What the page changed itself stays.
+    run(&mut d, "key Ctrl+z\ntype y\nkey Ctrl+y\njs plain.append(document.createElement('hr'))\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "one two<div><br></div><hr>");
+
+    // Bold over two paragraphs, a part of it back, and everything taken back.
+    let whole = "<p>one two</p><p>three <b>four</b></p>";
+    run(&mut d, "js rich.focus(); getSelection().setBaseAndExtent(rich.firstChild.firstChild, 4, rich.lastChild.firstChild, 5)\nkey Ctrl+b");
+    assert_eq!(text(&mut d, "rich"), "<p>one <b>two</b></p><p><b>three</b> <b>four</b></p>");
+    assert_eq!(run(&mut d, "js [getSelection() + '', document.queryCommandState('bold'), document.queryCommandState('italic')].join()"), "two\n\nthree,true,false");
+    run(&mut d, "js getSelection().setBaseAndExtent(rich.lastChild.lastChild.firstChild, 1, rich.lastChild.lastChild.firstChild, 3)\nkey Ctrl+b\nkey Ctrl+i\nkey Ctrl+u");
+    assert_eq!(text(&mut d, "rich"), "<p>one <b>two</b></p><p><b>three</b> <b>f</b><i><u>ou</u></i><b>r</b></p>");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z\nkey Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "rich"), whole);
+    // With nothing marked the next letters get the look. A button of the page works on the marked text too.
+    run(&mut d, "js rich.focus(); getSelection().collapse(rich.firstChild.firstChild, 7)\nkey Ctrl+b\ntype ab\nkey Ctrl+b\ntype c");
+    assert_eq!(text(&mut d, "rich"), "<p>one two<b>ab</b>c</p><p>three <b>four</b></p>");
+    assert_eq!(run(&mut d, "js getSelection().selectAllChildren(rich); rich.blur(); [document.execCommand('bold'), document.execCommand('bold'), rich.innerHTML, document.execCommand('undo'), document.execCommand('undo'), document.execCommand('undo'), rich.textContent].join()"),
+        "true,true,<p>one twoabc</p><p>three four</p>,true,true,true,one twothree four");
+}
+
+/// Pictures, sheets and modules from `blob:` addresses.
+#[test]
+fn what_a_page_made_itself_can_be_shown() {
+    let (mut d, _, _) = open("/blobs");
+    for _ in 0..100 {
+        run(&mut d, "wait 20");
+        if js(&mut d, "out.length") == "8" {
+            break;
+        }
+    }
+    assert_eq!(js(&mut d, "out.join(' ')"), "loaded loaded1 0,255,0,255 failed loaded framed 3 4");
+    let top = d.browser.top();
+    assert_eq!([50.0, 150.0, 250.0].map(|y| d.pixel((50.0, top + y))), [0x00FF00, 0x00FF00, 0x0000FF]);
 }
 
 /// Scripts read margins and padding as lengths, whatever the style says.
@@ -1338,7 +1429,7 @@ fn scripts_and_the_user_share_the_selection() {
     run(&mut d, &format!("click {at}"));
     assert_eq!(js(&mut d, "getSelection().type"), "Caret");
     run(&mut d, "key Ctrl+a");
-    assert_eq!(js(&mut d, "ends()"), "one|0|four|4| one two threefour");
+    assert_eq!(js(&mut d, "ends()"), "one|0|four|4|one two three four");
     assert!(js(&mut d, "told").parse::<u32>().unwrap() >= 2);
     js(&mut d, "getSelection().setBaseAndExtent(b.firstChild, 3, a.firstChild, 3)");
     run(&mut d, "wait 100");
@@ -1642,6 +1733,47 @@ fn icons_can_be_seen_on_the_bar() {
 }
 
 #[test]
+fn scripts_cant_read_sheets_from_another_server() {
+    let (mut d, ..) = open("/sheets");
+    let read = "js [...document.styleSheets].map(s => { try { return s.cssRules.length } catch (e) { return e.name } }).join()";
+    assert_eq!(run(&mut d, read), "2,SecurityError,0");
+    let color = "js getComputedStyle(document.body).color";
+    run(&mut d, "js document.styleSheets[0].disabled = true");
+    assert_eq!(run(&mut d, color), "rgb(1, 2, 3)", "it still works on the page");
+    run(&mut d, "js document.styleSheets[1].disabled = true");
+    assert_eq!(run(&mut d, color), "rgb(0, 0, 0)");
+    run(&mut d, "js document.styleSheets[1].disabled = false\nwait");
+    assert_eq!(run(&mut d, color), "rgb(1, 2, 3)");
+}
+
+#[test]
+fn a_scrolled_page_is_shown_before_it_hears_about_it() {
+    let (mut d, ..) = open("/layers");
+    run(&mut d, "js window.n = 0; addEventListener('scroll', () => n++); requestAnimationFrame(function f() { requestAnimationFrame(f) })\nwheel 50 100 100");
+    assert_eq!(run(&mut d, "js [scrollY > 0, n].join()"), "true,0");
+    run(&mut d, "watch 0.05");
+    assert_eq!(run(&mut d, "js n > 0"), "true");
+}
+
+#[test]
+fn scrolling_ends_once() {
+    let (mut d, ..) = open("/layers");
+    run(&mut d, "js window.ends = 0; window.moves = 0; addEventListener('scrollend', () => ends++); addEventListener('scroll', () => moves++)\nmove 100 100\nride 2 0.3");
+    assert_eq!(run(&mut d, "js [moves > 5, ends].join()"), "true,0");
+    run(&mut d, "watch 0.3");
+    assert_eq!(run(&mut d, "js ends"), "1");
+}
+
+#[test]
+fn load_waits_for_ordinary_pictures_only() {
+    for (path, order) in [("/late", "plain,page,lazy"), ("/late-drawing", "lazy,plain,page")] {
+        let (mut d, ..) = open(path);
+        run(&mut d, "watch 1");
+        assert_eq!(run(&mut d, "js log.join()"), order, "{path}");
+    }
+}
+
+#[test]
 fn a_known_site_is_completed() {
     let ((base, _), place) = (server(), Place::new("complete"));
     let mut d = place.driver();
@@ -1873,6 +2005,44 @@ fn a_script_waits_for_the_readers_answer() {
         b.answer_question("enough");
     });
     assert_eq!((out.as_str(), times.get()), ("false,false,false", 1));
+}
+
+/// A page with something unsaved may keep the reader, but only when the reader has done something there.
+#[test]
+fn leaving_a_page_with_something_unsaved() {
+    let (mut d, base, _) = open("/busy");
+    let times = Rc::new(Cell::new(0));
+    // The driver takes its own desk away after every wait, so ours is set before each step.
+    let answer = |d: &mut Driver, id: &'static str| {
+        let seen = times.clone();
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| if b.asks() { seen.set(seen.get() + 1); b.answer_question(id) }));
+    };
+    answer(&mut d, "no");
+    js(&mut d, "onbeforeunload = () => 'wait'; 0");
+    run(&mut d, &format!("open {base}/dalej\nopen {base}/busy"));
+    assert_eq!(times.get(), 0, "the reader did nothing there");
+    js(&mut d, "addEventListener('beforeunload', (e) => { e.returnValue = 'wait'; }); 0");
+    run(&mut d, "click 5 600");
+    for step in [&*format!("open {base}/dalej"), "key Ctrl+r", "key Alt+Left", "key Ctrl+q", "key Ctrl+w"] {
+        let before = times.get();
+        answer(&mut d, "no");
+        run(&mut d, step);
+        assert_eq!((times.get(), d.browser.quit), (before + 1, false), "{step}");
+        assert!(d.browser.tab().url().ends_with("/busy"), "{step}");
+    }
+    // Another tab can be closed, and this one asks also from the background.
+    answer(&mut d, "no");
+    run(&mut d, "key Ctrl+t\nkey Ctrl+w");
+    assert_eq!(times.get(), 5);
+    answer(&mut d, "no");
+    d.browser.new_tab(None, true);
+    d.browser.close_others(d.browser.tabs[1].id);
+    assert_eq!((d.browser.tabs.len(), d.browser.at, times.get()), (2, 0, 6), "the page that asks comes to the front");
+    answer(&mut d, "ok");
+    run(&mut d, &format!("open {base}/dalej"));
+    assert_eq!(times.get(), 7);
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    d.browser.meanwhile.desk = None;
 }
 
 #[test]
@@ -2179,4 +2349,49 @@ fn cookies_by_way_of_asking() {
     assert_eq!(with("/own-", false), "omit worker-omit");
     assert_eq!(with("/far-", true), "blind events-true img img-use include module-use script script-use worker-include xhr-true");
     assert_eq!(with("/far-", false), "default events-false img-anonymous module omit same-origin script-anonymous worker-omit worker-same-origin xhr-false");
+}
+
+#[test]
+fn hidden_pages_know_it_and_rest() {
+    let (mut d, _, _) = open("/dalej");
+    let page = "<!doctype html><title>a</title><iframe id=f srcdoc='<script>top.log = []; document.addEventListener(`visibilitychange`, () => top.log.push(`frame ` + document.visibilityState))</script>'></iframe><script>
+        var chain = 0, frames = 0, beats = [];
+        document.onvisibilitychange = () => log.push(document.visibilityState + document.hidden + document.hasFocus());
+        (function step() { chain++; setTimeout(step, 5); })();
+        (function draw() { frames++; requestAnimationFrame(draw); })();
+        setInterval(() => beats.push(performance.now()), 300);
+    </script>";
+    run(&mut d, &format!("open data:text/html,{}\nwait\nwatch 0.5", page.replace('\n', " ")));
+    assert_eq!(js(&mut d, "[document.hidden, document.visibilityState, log.length, chain > 9, frames > 9].join()"), "false,visible,0,true,true");
+    js(&mut d, "chain = frames = 0, beats = []");
+    run(&mut d, "cover on\nwatch 2.5");
+    let after = js(&mut d, "[log.join(), chain, frames < 2, beats.length].join('|')");
+    let parts: Vec<&str> = after.split('|').collect();
+    // Each timer runs once in every beat, and the next one of a chain waits for the beat after it.
+    assert_eq!((parts[0], parts[2]), ("hiddentruefalse,frame hidden", "true"), "{after}");
+    assert!((1..=5).contains(&parts[1].parse::<u32>().unwrap()) && (2..=3).contains(&parts[3].parse::<u32>().unwrap()), "{after}");
+    run(&mut d, "cover off\nwatch 0.3");
+    assert_eq!(js(&mut d, "log.slice(2).join() + (frames > 3)"), "visiblefalsetrue,frame visibletrue");
+    // The same for a tab in the background.
+    js(&mut d, "log.length = 0");
+    run(&mut d, "key Ctrl+t\nwatch 0.2\nkey Ctrl+Tab\nwatch 0.2");
+    assert_eq!(js(&mut d, "log.join()"), "hiddentruefalse,frame hidden,visiblefalsetrue,frame visible");
+}
+
+#[test]
+fn tabs_in_the_background_let_the_processor_sleep() {
+    let (mut d, base, _) = open("/dalej");
+    let wakes = |d: &mut Driver| {
+        let out = run(d, "watch 0.2\nwatch 2");
+        out.split(" frames/s, ").nth(1).and_then(|r| r.split(' ').next()).unwrap().parse::<u32>().unwrap()
+    };
+    // A blank one, one with busy scripts, and a quiet one in front.
+    run(&mut d, "key Ctrl+t\nwatch 0.1");
+    let busy = "data:text/html,<script>for (let i = 1; i < 9; i++) setInterval(() => {}, i * 9)</script>";
+    run(&mut d, &format!("key Ctrl+t\nopen {busy}\nwatch 0.1\nkey Ctrl+t\nopen {base}/dalej\nwatch 0.1"));
+    let n = wakes(&mut d);
+    assert!(n <= 4, "{n} times a second");
+    run(&mut d, "cover on");
+    let n = wakes(&mut d);
+    assert!(n <= 4, "{n} times a second under a cover");
 }

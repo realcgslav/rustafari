@@ -16,6 +16,7 @@ mod html;
 mod iface;
 mod lists;
 mod media;
+mod locks;
 mod messages;
 mod motion;
 mod mse;
@@ -42,6 +43,7 @@ pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Socket, Travel, find_frame, trustworthy};
 pub use rf_dom::NodeId;
 pub use scripts::preload;
+pub use timers::beat;
 pub use shelf::{forget_sites, forget_tab, keep_sites, site_changes, sites_changed, write_site};
 pub use worker::Net;
 
@@ -81,6 +83,8 @@ pub enum Question {
     Tell,
     Sure,
     Text(String),
+    /// Whether to leave a page that has something unsaved. The browser asks, not a script.
+    Leave,
 }
 
 type Ask = fn(&str, &Question) -> Option<String>;
@@ -124,6 +128,11 @@ pub struct Agent {
     console: bool,
     /// The longest pause for the garbage collector so far.
     pause: Cell<Duration>,
+    /// Nobody can see the page, and its timers rest: they run together, once a second.
+    hidden: Cell<bool>,
+    slow: Cell<bool>,
+    /// Pages of frames whose elements hear of their `load` right now, and whether the next one has to be kept from them.
+    loads: RefCell<Vec<((u64, usize), bool)>>,
 }
 
 impl Agent {
@@ -140,7 +149,15 @@ impl Agent {
         vm.set_memory_limit(MEMORY);
         vm.set_clone_error(messages::clone_error);
         scripts::setup(&mut vm);
-        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default() })
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default() })
+    }
+
+    /// Tells the pages of a tab whether the reader can see them. The timers of a hidden one rest, unless it plays a sound.
+    pub fn show(&self, visible: bool, sound: bool) {
+        self.slow.set(!visible && !sound);
+        if self.hidden.replace(!visible) == visible {
+            self.each().for_each(|w| w.timers.borrow_mut().shown());
+        }
     }
 
     /// Zakłada środowisko strony. Strona dostaje je przez [`Host::set_runtime`].
@@ -232,6 +249,7 @@ impl Runtime {
         // A worker can count as long as it likes: nobody waits for it.
         vm.set_deadline(w.worker.get().is_none().then_some(start + LIMIT));
         w.outer.set(true);
+        w.version.update(|v| v.wrapping_add(1));
         let out = vm.in_realm(w.realm, |vm| {
             vm.scope(|vm| {
                 let r = f(vm)?;
@@ -261,6 +279,10 @@ impl Runtime {
                 let t: Throw = t;
                 w.strikes.set(w.strikes.get() + 1);
                 w.dead.set(w.strikes.get() >= STRIKES);
+                if w.dead.get() {
+                    // Other pages must not wait for it.
+                    w.locks.take();
+                }
                 let info = vm.in_realm(w.realm, |vm| vm.describe(t));
                 w.print("error", &format!("{} after {} s or {} MB{}{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", scripts are off" } else { "" }, info.stack));
                 None
@@ -289,7 +311,8 @@ impl Runtime {
         let w = self.world()?;
         loop {
             if let Some(i) = w.mail() {
-                messages::sort(&w, i.take());
+                let done = messages::sort(&w, i.take());
+                done.into_iter().for_each(|(id, r)| w.timers.borrow_mut().reply(id, r));
             }
             let more = self.task(|vm| Ok(scripts::step(vm)? || timers::run_one(vm)?));
             if w.dead.get() {
@@ -314,12 +337,12 @@ impl Runtime {
         if w.mail().is_some_and(|i| !i.is_empty()) {
             return Some(Duration::ZERO);
         }
-        w.timers.borrow().wait(w.now())
+        w.timers.borrow().wait(&w)
     }
 
     /// Whether the page has workers that are still running.
     pub fn has_workers(&self) -> bool {
-        self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs))
+        self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs) || w.waiting.borrow().values().any(|x| matches!(x, net::Waiting::Work(_))))
     }
 
     /// Whether the page is still being read. One that a script opened and hasn't closed only waits for that script.
@@ -497,6 +520,7 @@ impl Runtime {
             w.timers.take();
             w.workers.take();
             messages::leave(&agent, &w);
+            w.locks.take();
             match agent.vm.try_borrow_mut() {
                 Ok(mut vm) => vm.release_realm(w.realm),
                 Err(_) => agent.left.borrow_mut().push(w.realm),

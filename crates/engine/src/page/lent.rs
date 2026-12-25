@@ -6,7 +6,7 @@
 
 use super::{Glide, Page, live::Stage};
 use rf_layout::Tree;
-use rf_render::List;
+use rf_render::{List, Rect};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -41,7 +41,9 @@ impl Page {
     pub(super) fn breathe(&self, tree: &mut Tree, list: &mut Option<List>, drift: &mut Option<Drift>) {
         let (lead, glide) = drift.as_ref().map_or((self.lead, self.glide), |d| (d.lead, d.glide));
         // Areas inside the page can't be moved, because the new layout has asked about their places already.
-        if list.is_none() || self.nested() || glide.is_some_and(|g| g.target.is_some()) {
+        // The commands can't be made in the middle of a layout, so a list that lacks them, or nearly ends here, isn't shown.
+        let window = Rect::new(self.scroll.0 + lead.0, self.scroll.1 + lead.1, self.size.0, self.size.1);
+        if list.as_ref().is_none_or(|l| !l.covers(&window)) || self.nested() || glide.is_some_and(|g| g.target.is_some()) {
             return;
         }
         let Some(frames) = self.still_frames() else { return };

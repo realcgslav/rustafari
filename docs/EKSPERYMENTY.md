@@ -2149,16 +2149,16 @@ Measured once each, with a load of about 11 from other work. Not compared with o
 | processor | 90 to 93% of a core | 47% |
 | frames a second | 32 to 45 | 58 to 59 |
 
-**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts:
+**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts and no network:
 
 | | instructions, million | memory, MB |
 |---|---|---|
 | a page of one paragraph | 29.0, now 29.1 | 25.0, now 25.5 |
 | Hacker News | 117.2, now 117.4 | 27.0, now 27.8 |
 | Wikipedia | 1892, now 1897 | 83.8, now 84.6 |
-| onet.pl | 6581, now 6768 | 114.7, now 117.5 |
+| onet.pl | 380 to 391, now 373 to 384 | 34.1 to 34.7, now 34.4 to 34.9 |
 
-The program grew by at least 0.3 MB, to 31.1 MB. Why onet.pl pays 3% was not looked into.
+The program grew by at least 0.3 MB, to 31.1 MB. At first onet.pl seemed to cost 2.8% more. The saved page fetches advertisements from the live network, and each run gets others: the same two programs then differed by 2% the other way. `unshare -rn` cuts the network off, and three rounds in turns gave the numbers above.
 
 **What did not work, and what was wrong at first.**
 
@@ -2236,7 +2236,7 @@ Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`
 - Short clips that play in a loop never rested, because every new start began the countdown again. That is the most common kind of silent film.
 - A covered window still painted every film frame, because each new picture marked the window as changed. Nothing is painted there now, and uncovering always paints once: otherwise a resting film would have waited for a frame that nobody asked for.
 
-Still open: a page in a hidden tab doesn't know that it is hidden (`document.hidden` is always false), so a script that asks for every picture of a film keeps the decoder busy there. After uncovering, the old picture stays for about 0.4 s until the decoder has started.
+What was still open here, hidden pages that don't know it and the old picture after uncovering, is in section 113.
 
 ## 109. Long stops: what stood in the reader's way for more than a tenth of a second
 
@@ -2337,6 +2337,149 @@ Our own streams gain only 6% of instructions (17,608 → 16,499 million for the 
 **What got worse.** Memory, where a script allocates faster than the collector marks: 97 → 135 MB for the buffers of 8 MB, 128 → 151 MB for the big `WeakMap`. wp.pl, gazeta.pl, a blank page and a small page with a script stay within the noise.
 
 **What is left.** `shift` on a long array moves all of it: 100,000 calls on 100,000 elements take 3.4 s. The last look at the entries of a weak map with unmarked keys happens in one go, so millions of them would still pass 5 ms.
+
+## 111. The display list: places first, paint only near the window, and a first picture from the start of the page
+
+After 103 the largest cost of a layout on long pages was the display list, built whole each time, also when a script only asked for a position.
+
+**What is there now:**
+
+- Building has two steps. After a layout only the geometry is found: areas, groups, the size of the page and how far each box paints. Paint commands and hit targets are made before a frame, before a search under the mouse, and before `load` is declared, because backgrounds are ordered there.
+- Commands exist only for boxes within four windows of the visible part. They are made again when less than two windows remain. Boxes that move by themselves (transforms, sticky, followers of anchors) are always in. Where a box is no longer comes from a search through the hit targets, but from the geometry.
+- A `data:` picture is no longer copied character by character when its address is parsed.
+- In pages with vertical text or `::first-line`, where trees can't be joined, new colours are put into the finished tree (`tint.rs`), also next to `::before` and `::after`.
+- A page of over 12,000 elements gets its first picture from its first 4,000. The whole layout follows right after that frame, and always before a script can ask for a position.
+
+**Medians of 3 live runs in turns, `pomiar`, before (103) → after (without the last merge of `main`):**
+
+| | layouts, ms | list, ms (places + commands) | PSS, MB |
+|---|---:|---:|---:|
+| wp.pl | 1443 → 1170 | 397 → 118 + 73 | 109.0 → 103.9 |
+| gazeta.pl | 1085 → 933 | 358 → 132 + 57 | 111.8 → 112.1 |
+| Wikipedia ("Polska") | 2758 → 1910 | 775 → 304 + 60 | 115.3 → 113.0 |
+
+"After" also has work merged from `main` in the meantime, so not every millisecond is from here. The split alone, without the limit to a few windows, gained nothing on Wikipedia: nearly every layout there is followed by a frame.
+
+**A colour under the mouse, no trees to join, `pomiar`:** on a page of 6,000 paragraphs with one vertical heading 366 to 429 → 24 to 30 ms. On Wikipedia with a `::first-line` rule added 589 to 1025 → 25 to 88 ms. What stays slow is an element whose `::before` and `::after` are both in the middle of an animation: Wikipedia has one, so with a vertical heading added a hover there still costs a whole layout.
+
+**First content / `load`, ms, medians of 5, `pomiar`, load average 8 to 20:**
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| Wikipedia | 1012 / 3349 | 518 / 2910 | 724 / 2042 |
+| gazeta.pl | 630 / 5099 | 476 / 5108 | 616 / 1246 |
+| wp.pl | 521 / 2266 | 396 / 2086 | 864 / 1829 |
+| GitHub | 929 / 2845 | 903 / 2609 | 1092 / 1790 |
+| MDN | 251 / 1042 | 235 / 1364 | 552 / 671 |
+
+The first content is ahead of Chromium on all five, `load` is behind on all five. On MDN it came later than before: in the one pair of traces compared, the live example's frame now starts and `load` waits for it. The first picture of Wikipedia, held still, differs from the finished page only in its scroll bars.
+
+**What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
+
+**Tests.** WPT CSS: nothing fixed and nothing broken at the end. After one merge eight tests were broken, all by commands that are made later than the layout: lines whose owner had changed, first lines, fonts of a clip, backgrounds of embedded pages. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes: nothing broken in the 13,113 tests of the first two groups; the third group didn't finish, so it says nothing. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
+
+**Together with 109.** During a layout the reader is shown the old page only when its paint commands are ready and reach two windows further. When a script asks for two layouts with nearly nothing between them, the second one has only places to show, and the reader waits for it.
+
+**A mistake on the way.** Making the commands moved the areas once more, and whatever followed a sticky box took that as a scroll and asked for a new layout, after every frame. The page never rested. The tests of anchors showed it by never ending, and a summary that counts only finished groups hid it: 13,113 tests instead of 24,466.
+
+**A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
+
+## 112. Everyday pages, second round: what the first one cost, and twelve new pages
+
+**The questions.** Did the first round (106) make gazeta.pl 8% dearer, as the live measurements said? And do its fixes hold on pages nobody had looked at?
+
+**gazeta.pl.** A saved copy, without a network, release against release:
+
+| Million instructions | before round 1 | with round 1 |
+|---|---:|---:|
+| without scripts | 735.5 | 737.4 |
+| with the page's own scripts | 1204 | 1230 |
+| the scripts alone | 184.8 | 184.5 |
+
+So neither the interpreter, nor storage, nor cloning had become dearer. The 2% came from one walk over the whole document before every script, to look for new sheets. Now the parser says when it added one: 400 empty scripts among 3,000 paragraphs went from 2339 to 516 million. An animation that changes nothing in the look also built the display list again in every frame (16 lists in 6 seconds, now 1 or 2).
+
+The rest of the live difference is not work we added. The consent script of that page goes ten times over some 700 vendors with a search inside a search, and does exactly the same ten passes in the browser from before round 1, in the one after it, and in Chrome. A pass takes about 250 ms here and 80 ms in Chrome. The profile of the loop is flat (47% interpreter, 16% searching, 9% calls back), so there was nothing cheap to win. The saved copy of onet.pl has the page's HTML, sheets and inline scripts, but no outside scripts, so it says nothing about those.
+
+**Twelve new pages:** meteo.pl, e-podroznik.pl, biedronka.pl, castorama.pl, mbank.pl, podatki.gov.pl, um.warszawa.pl, elektroda.pl, kwestiasmaku.com, geoportal.gov.pl, otomoto.pl, pepper.pl. What they showed:
+
+- *Hidden inputs were seen* when a page gives all inputs a `display`, as Bootstrap does: seven white squares above the search on e-podroznik.pl, a search form in pieces on um.warszawa.pl. The specification has `!important` there.
+- *The browser aborted* on meteo.pl, in one visit out of about twenty. `getElementById` followed a note about an element that was freed, whose place at the end of the document was gone.
+- *The scroll bar of a carousel lay over an open menu* (castorama.pl). It waited for the end of the whole stacking context, and now only for the last element of its own box.
+- geoportal.gov.pl stops at 40%, because its loader needs synchronous `XMLHttpRequest`.
+- pepper.pl asks both browsers for a proof of being human. elektroda.pl refused both. castorama.pl, um.warszawa.pl and otomoto.pl refused the Chromium used for comparison, so there our picture was judged alone.
+
+**Tried and dropped.** otomoto.pl asks for the places of its elements in every frame, and half of the time went into walks through the display list. An index of the list, made at the first question, took a page with 5,000 such questions from 6644 to 697 million instructions, and otomoto.pl from 33 to 43 ms of processor time a frame to 12. At the same time 111 made places come from the geometry, without the list. That is simpler, so the index went away at the merge.
+
+SVG pictures were also made before the frame's scripts instead of during the layout, in the hope of the numbers on meteo.pl described below. It changed nothing there, and a local page that draws such a picture in its first frame still drew nothing, so it was taken back.
+
+**What was wrong at first.**
+
+- onet.pl was said to cost 2.8% more. It was the advertisements (see 106).
+- The missing numbers under a chart on meteo.pl looked like an effect of our refusing the position. Chrome with the position refused draws them all the same.
+- The panic was first put down to a thread at the end of the program. Only the whole output, kept from twenty runs, showed the main thread.
+- `git checkout --theirs` takes the whole file and not only the places in conflict. It silently threw away earlier work in `page.rs`; comparing with `main` showed it.
+
+**What is left.** On meteo.pl the chance of rain is missing under the chart, and the map opens closer than in Chrome, without the weather on it. The numbers are SVG pictures drawn on a canvas by Chart.js. The data are there, and calling `draw()` on the finished chart shows them, so they were drawn before the pictures were ready and never again.
+
+## 113. Pages nobody sees
+
+**The question.** A page in a hidden tab was told that it is visible, and one in a covered window ran all its timers as if somebody watched. What does that cost, and what do pages do once they know?
+
+**What it is now.** `document.hidden`, `visibilityState`, `hasFocus()` and `visibilitychange` tell the truth, in frames too, for a tab in the background and for a window that is covered or minimised. No frame is drawn there, so neither `requestAnimationFrame` nor `requestVideoFrameCallback` runs. Timers rest on one beat, a second apart and common to all tabs, so ten pages wake the processor once and not ten times. Chrome's exceptions hold: a page that plays a sound keeps its full pace (994 ticks of a 50 ms timer in 50 s), and one with an open WebSocket runs once a second but isn't frozen (51 ticks). Any other page in a hidden tab is still frozen after 30 s. That is stricter than Chrome, which waits for minutes, and a page may notice it. There is no `AudioContext` in the engine yet, so there is nothing to make an exception for.
+
+One page in a covered window, seconds 2 to 17, on a computer that other work kept busy. The portals stood behind their questions about consent, which nobody answered, and each was measured once:
+
+| page | before: core | woke per second | after: core | woke per second |
+|---|---|---|---|---|
+| own page: ten intervals, a chain of 10 ms timers, a frame loop | 2.00% | 170 | 0.26% | 1 |
+| gazeta.pl | 0.47% | 13 | 0.19% | 1 |
+| wp.pl | 5.44% | 3 | 0.00% | 1 |
+| theguardian.com | 0.07% | 5 | 0.00% | 1 |
+
+**Ten portals in hidden tabs gained almost nothing.** They already ran at most once a second and froze after 30 s: 0.0 to 0.5% of a core after 45 s, before and after. The first 15 s say nothing, 0.2 to 28% before and 0.4 to 14% after, because that is the end of loading and the adverts are different each time. Our own busy page in ten tabs went from 1.59% to 1.50% in the first 15 s. Only one run in a few stood out, with a steady 1.2% that never ended, and its cause was a film.
+
+**A film played in the background.** An advert that was paused out of sight and that a script started later was never counted as unseen, so its decoder worked until the tab was closed. Now it rests like any other. A test sees 63 pictures become 88 without the change.
+
+**The old picture after uncovering.** Most of it is decoding from the last key picture up to now. On that way the decoder leaves out the pictures that no other one needs: 42% less processor time for our 720p file and 23% less for the 1080p60 one, measured with the `ffmpeg` program. On the clock it is much less certain. Medians of eight tries were 205 and 226 ms before, 203 and 144 ms after with the 720p file, and 174 and 237 against 220 and 178 ms with a key picture every two seconds, where there is little to leave out. The load of the computer moves these numbers more than the change does. Up to 0.7 s is still possible when the last key picture is far away.
+
+**What went wrong on the way.** The first version spun at 57 to 77% of a core as soon as a *blank* tab was in the background: it was given a time to wake at, and without a page nothing ever cleared it. All tests passed. Only the measurement of a covered window showed it, and now a test counts the wake-ups.
+
+**Three causes behind `document.open()`**, found with the same test pages:
+- `location = 'blob:...'` in a frame did nothing. It opens the blob now, but only for the same origin.
+- A frame written in its own `load` was told of a second one, which could go on for ever. The next `load` is kept from it, as the specification asks.
+- A page didn't always wait for a frame that `document.open()` had started anew, because it could look before the frame's turn to notice. One such test passed 9 times out of 24, now 24 out of 24.
+
+## 114. Scrolling before scripts, and what made onet.pl late
+
+**A scrolled page is painted before it hears about it.** wp.pl's scripts work through nearly all of a scroll. When a movement came between two of their tasks, our frame first gave the page another task and its frame callbacks, and only then painted: 7 ms at the median. Now the picture comes first and the page gets its turn right after it.
+
+wp.pl, `ride 15 10` with the consent dialog and its blur removed, four pairs in turns, `pomiar`, load average 11 to 25:
+
+| | before | after |
+|---|---:|---:|
+| frames over 20 ms | 145, 136, 149, 134 | 116, 103, 76, 103 |
+| frames shown in 10 s | about 530 | 597 |
+| median wait for a movement, ms | 18.6, 9.9, 10.6, 11.4 | 10.4, 8.5, 7.9, 8.3 |
+| start of a frame between tasks to its painting, median ms | 7.3 | 0.1 |
+| processor time per frame shown, ms | 22.2 to 25.6 | 22.9 to 24.3 |
+
+The price: what a page changes on `scroll` is one frame late. On gazeta.pl, onet.pl and wp.pl the headers are held by CSS, so they don't jump. A frame later came onet's switch to a smaller header and 4 px of gazeta's at the first step.
+
+**`scrollend` came with every `scroll`.** Some visits to wp.pl get a script that sends a report on `scrollend`, and it sent hundreds. Now the event comes once, after 100 ms without movement. Fingers that rest on the touchpad for longer than that end the scroll too early.
+
+**onet.pl: `load` waits for JavaScript.** Tasks fill 77 to 90 % of the time before it. In three of six runs on a loaded machine one task of 2.9 to 5.9 s stood out: Sentry's session replay, which the site starts for some visitors and which copies the document with its style sheets. The same call takes Chromium about 0.1 s. Found there:
+
+- Scripts could read the rules of sheets from other servers. Chromium answers with a `SecurityError`, so it has far less to copy. Now we do too, and `<link crossorigin>` asks the server for its consent.
+- A rule's declarations were parsed anew at every access. Reading all properties of 3,000 rules didn't end in 25 s; now it takes 0.27 s (Chromium 0.21 s).
+- `document.styleSheets` searched the whole document at every index and every `length`.
+
+The same call, started by hand after `load` with a transport that sends nothing: 4.0 to 4.6 s before, 0.7 to 0.9 s now, Chromium 0.09 to 0.22 s. What is left has no single large piece: the interpreter, a layout for the first position it asks for (19 % of the samples), compiling.
+
+**Pictures with `loading=lazy`** don't hold up `load` any more; a reader who scrolled kept putting it off.
+
+**Late pictures on onet.pl** come from long stops of the scripts, not from a slow server or our queue: scrolled at 2,500 px/s on a loaded machine, most of the missing ones had been ordered about 50 ms before they came into view and took 50 to 250 ms. After a stop the page moves by more than a window at once, which `approach` takes for a jump. Ordering four windows ahead then was tried and didn't help: 65 pictures still waiting in six runs against 70 in six without it. It's out again. `load` in the same runs came after 8 to 16 s with both programs, so on a loaded machine the changes above don't show in it. Chromium in eight earlier runs with less load: pictures were missing at five looks of 338, `load` 1.4 to 3.1 s after the scrolling began.
+
+**MDN's `load`** isn't later than before after all: 998 ms before, 928 ms now, Chromium 1371 (medians of 7). The spread is large, 0.8 to 2.6 s, because the page's live example is a frame that sometimes starts before `load` and then holds it up, as the rules say. In five runs of Chromium it always started after.
 
 ## Do zbadania
 

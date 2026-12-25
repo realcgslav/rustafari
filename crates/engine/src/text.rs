@@ -175,9 +175,9 @@ impl Page {
     }
 
     /// Miejsce w tekście najbliższe punktowi okna.
-    pub(crate) fn pos_at(&self, at: (f32, f32)) -> Option<Pos> {
-        let (tree, list) = self.view.as_ref()?;
-        let hit = list.hit(tree, at, self.scroll);
+    pub(crate) fn pos_at(&mut self, at: (f32, f32)) -> Option<Pos> {
+        let hit = self.hit(at);
+        let (tree, _) = self.view.as_ref()?;
         let (start, (x, y)) = hit.map_or((tree.root, (at.0 + self.scroll.0, at.1 + self.scroll.1)), |h| (h.lines.unwrap_or(h.id), h.at));
         self.nearest_text(start, (x, y)).map(|b| b.1)
     }
@@ -265,6 +265,11 @@ impl Page {
             let secret = self.state.focus.is_some_and(|n| self.doc.control(n) == Some(Control::Password));
             return if secret { String::new() } else { e.selected().to_owned() };
         }
+        self.marked_text()
+    }
+
+    /// The marked text of the page itself, without its fields and frames.
+    pub(crate) fn marked_text(&self) -> String {
         let Some((tree, _)) = &self.view else { return String::new() };
         let picked: HashMap<Id, Range<usize>> = self.selection.map(|s| self.between(s)).into_iter().flatten().collect();
         if picked.is_empty() {
@@ -352,7 +357,7 @@ impl Page {
         let text = text_of(tree, texts[i]);
         let to = if rows != 0 {
             let (r, container) = self.spot(texts[i], end.at as u32)?;
-            let t = list.clips[list.clip_of_lines(container) as usize].total;
+            let t = list.clips[list.clip_of_lines(tree, container) as usize].total;
             let flow = tree.flow_of(container);
             let step = |line: f32| flow.point((0.0, rows as f32 * line));
             let (x, y) = if flow.swap { ((r.x0 + r.x1) / 2.0 + step(r.w()).0, r.y0) } else { (r.x0, (r.y0 + r.y1) / 2.0 + step(r.h()).1) };
@@ -384,7 +389,7 @@ impl Page {
         let (tree, list) = self.view.as_ref()?;
         let has = |f: &Frag| matches!(f, Frag::Text { owner, runs, .. } if tree.boxes[*owner].node == Some(p.node) && clusters(runs).is_some_and(|c| (c.0..=c.1 + 1).contains(&p.at)));
         let (id, l) = tree.boxes.iter().enumerate().find_map(|(id, b)| b.lines.iter().find(|l| l.frags.iter().any(has)).map(|l| (id, l)))?;
-        (tree.turn(id) == Default::default()).then(|| (l.y + list.clips[list.clip_of_lines(id) as usize].total.1, l.h))
+        (tree.turn(id) == Default::default()).then(|| (l.y + list.clips[list.clip_of_lines(tree, id) as usize].total.1, l.h))
     }
 
     /// The rectangle of an element in the coordinates of the layout, and the scrolling area it lies in.
@@ -400,7 +405,7 @@ impl Page {
         let id = nodes.chain(self.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n))?;
         let b = &tree.boxes[id];
         if !matches!(b.kind, Kind::Inline | Kind::Break) {
-            return Some((Rect::new(b.x, b.y, b.w, b.h), list.clip_of(id), id));
+            return Some((Rect::new(b.x, b.y, b.w, b.h), list.clip_of(tree, id), id));
         }
         let mut inside = vec![id];
         let mut i = 0;
@@ -415,7 +420,7 @@ impl Page {
             _ => None,
         });
         let (r, c) = found.reduce(|(a, c), (b, _)| (Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }, c))?;
-        Some((r, list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(c)), c))
+        Some((r, list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(tree, c)), c))
     }
 
     /// Prostokąt elementu w oknie strony, z uwzględnieniem przewinięcia.
@@ -428,8 +433,8 @@ impl Page {
 
     /// Przewija stronę i pudełka na niej tak, by element albo kursor w nim był widoczny.
     pub(crate) fn show(&mut self, n: NodeId, fonts: &Fonts) {
-        if let (Some((id, r)), Some((_, list))) = (self.caret(fonts), &self.view) {
-            let clip = list.clip_of_lines(id);
+        if let (Some((id, r)), Some((tree, list))) = (self.caret(fonts), &self.view) {
+            let clip = list.clip_of_lines(tree, id);
             self.bring(id, clip, r, [Fit::Near(0.0), Fit::Near(if self.edit.is_some() { 0.0 } else { 12.0 })]);
         }
         // What one writes in may be longer than the window; there the place of the caret decides.
@@ -478,8 +483,8 @@ impl Page {
             }
             clip = parent;
         }
-        let (by, still) = list.carried(id);
-        let goes = if still { list.follows_page(id) } else { (true, true) };
+        let (by, still) = list.carried(tree, id);
+        let goes = if still { list.follows_page(tree, id) } else { (true, true) };
         if goes == (false, false) {
             return self.settle();
         }

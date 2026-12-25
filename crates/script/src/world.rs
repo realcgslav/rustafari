@@ -4,6 +4,7 @@ use crate::{
     Agent,
     host::{Change, Note, Shared},
     iface,
+    locks::Holder,
     messages::{self, Inbox},
     mutate::{Observers, Reactions},
     scripts::Scripts,
@@ -16,11 +17,13 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, mpsc::Sender},
     time::Instant,
 };
 
 pub(crate) type R<T = Value> = JsResult<T>;
+/// Something for the background thread of a page.
+pub(crate) type Job = Box<dyn FnOnce() + Send>;
 
 /// Rodzaje obiektów `Kind::Foreign`, które oznaczają węzeł DOM. `NAMED` ma też dostęp przez nazwę lub indeks.
 const NODE: u32 = 1;
@@ -53,6 +56,8 @@ pub(crate) struct Keys {
     pub listeners: PropKey,
     pub nodes: PropKey,
     pub style: PropKey,
+    /// The timer that ends the scrolling of an object.
+    pub scrolled: PropKey,
     pub parts: PropKey,
     /// Where an event goes from an object that is not a node.
     pub outside: PropKey,
@@ -111,8 +116,12 @@ pub struct World {
     pub(crate) pictures: Cell<bool>,
     /// Open objects `BroadcastChannel` by their numbers.
     pub(crate) channels: RefCell<Vec<(u32, ObjId)>>,
+    /// Locks held here or waited for, since the first one.
+    pub(crate) locks: RefCell<Option<Holder>>,
     /// Mail from other threads, once something can send it.
     inbox: OnceCell<Arc<Inbox>>,
+    /// The thread for long calculations, once there has been one.
+    pub(crate) bench: OnceCell<Sender<Job>>,
     /// What only a worker has.
     pub(crate) worker: OnceCell<Inside>,
     /// Workers started here, by the numbers of their ports.
@@ -170,6 +179,8 @@ pub struct World {
     pub(crate) moving: Cell<bool>,
     /// Arkusze zmienione przez CSSOM czekają na złożenie.
     pub(crate) unsaved: Cell<bool>,
+    /// Grows with every change of the document and every task. As long as it's the same, so is what was found in the document.
+    pub(crate) version: Cell<u32>,
     pub(crate) resized: Cell<bool>,
     /// Właściwości okna, które już powstały.
     pub(crate) made: RefCell<HashSet<PropKey>>,
@@ -199,6 +210,7 @@ impl World {
             listeners: vm.private_key("listeners"),
             nodes: vm.private_key("nodes"),
             style: vm.private_key("style"),
+            scrolled: vm.private_key("scrolled"),
             parts: vm.private_key("parts"),
             outside: vm.private_key("outside"),
             iterator: vm.well_known("iterator"),
@@ -217,6 +229,7 @@ impl World {
             films: Cell::new(false),
             pictures: Cell::new(false),
             channels: RefCell::default(),
+            locks: RefCell::default(),
             inbox: OnceCell::new(),
             worker: OnceCell::new(),
             workers: RefCell::default(),
@@ -248,12 +261,14 @@ impl World {
             next_id: Cell::new(0),
             strikes: Cell::new(0),
             waiting: RefCell::default(),
+            bench: OnceCell::new(),
             files: RefCell::default(),
             clicking: RefCell::default(),
             watching: Cell::new(false),
             look: Cell::new(false),
             moving: Cell::new(false),
             unsaved: Cell::new(false),
+            version: Cell::new(0),
             resized: Cell::new(false),
             made: RefCell::default(),
             later: RefCell::default(),
@@ -287,6 +302,7 @@ impl World {
     }
 
     pub(crate) fn edit<T>(&self, f: impl FnOnce(&mut Document) -> T) -> T {
+        self.version.update(|v| v.wrapping_add(1));
         f(self.host.borrow_mut().doc_mut())
     }
 
@@ -418,6 +434,7 @@ impl Embedder for World {
         self.reactions.borrow().values().into_iter().for_each(|v| m.value(v));
         m.value(self.event.get());
         self.channels.borrow().iter().for_each(|c| m.obj(c.1));
+        self.locks.borrow().iter().for_each(|h| h.trace(|o| m.obj(o)));
         if let Some(agent) = self.agent.upgrade() {
             agent.ports.borrow().values().filter(|p| std::ptr::eq(p.world.as_ptr(), self) && messages::expects(&agent, p)).for_each(|p| m.obj(p.object));
         }

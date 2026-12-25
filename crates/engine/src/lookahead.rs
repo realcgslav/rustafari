@@ -31,13 +31,12 @@ pub(crate) fn link<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> Option<(&'a st
         return None;
     }
     let want = if has("stylesheet") && !has("alternate") && attr("disabled").is_none() {
-        (href, Credentials::of(None), Rank::Now)
+        (href, consent, Rank::Now)
     } else if has("modulepreload") {
         (href, module, Rank::Soon)
     } else if has("preload") && media.is_empty() {
         match &*get("as").to_ascii_lowercase() {
-            // Sheets are never asked for with CORS, so neither is their preload.
-            "style" => (href, Credentials::of(None), Rank::Now),
+            "style" => (href, consent, Rank::Now),
             "font" if matches!(&*get("type").to_ascii_lowercase(), "" | "font/woff2" | "font/woff" | "font/ttf" | "font/otf") => (href, (true, Credentials::Same), Rank::Soon),
             "script" | "fetch" => (href, consent, Rank::Soon),
             "image" if attr("imagesrcset").is_none() => (href, consent, Rank::Late),

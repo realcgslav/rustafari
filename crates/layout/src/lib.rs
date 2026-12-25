@@ -19,6 +19,7 @@ mod quotes;
 mod reuse;
 mod size;
 mod table;
+mod tint;
 mod tree;
 mod trim;
 mod turn;
@@ -124,10 +125,21 @@ pub type Rest<'a> = &'a mut dyn FnMut(&mut Tree);
 /// Whatever is equal in the `old` tree keeps its boxes and finished layout, so the result is the same as without it, only sooner.
 /// With the changes since then even the boxes of the rest are not built. When just the look of some boxes changed, `Tree::painted` lists them.
 pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<Old>) -> Option<Tree> {
+    layout_start(doc, cascade, state, fonts, natural, outline, scrolled, old, usize::MAX)
+}
+
+/// [`layout`] of only the first `most` elements, as if the rest of the document were still on its way.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_start(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<Old>, most: usize) -> Option<Tree> {
     let viewport = cascade.viewport;
     // In text written downwards the layout rebuilds the tree, and first lines have styles of their own.
     let joins = |t: &Tree| !t.vertical && t.leads.is_empty();
     let Old { mut tree, mut changes, void, rest } = old.unwrap_or_default();
+    if let Some(c) = changes.filter(|c| c.looks && !void && !joins(&tree) && tree.viewport == viewport && tree.given.is_empty())
+        && tint::tint(&mut tree, doc, cascade, state, c)
+    {
+        return Some(tree);
+    }
     let mut aside = None;
     if void || !joins(&tree) || changes.is_none() && tree.annotated {
         (aside, changes) = (Some(std::mem::take(&mut tree)), None);
@@ -137,9 +149,9 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     for (id, style) in tree.given.drain() {
         tree.boxes[id].style = style;
     }
-    tree::build(&mut tree, doc, cascade, state, natural, changes, rest, &mut aside)?;
+    tree::build(&mut tree, doc, cascade, state, natural, changes, most, rest, &mut aside)?;
     drop(aside);
-    let anew = |cascade: &mut Cascade| layout(doc, cascade, state, fonts, natural, outline, scrolled, None);
+    let anew = |cascade: &mut Cascade| layout_start(doc, cascade, state, fonts, natural, outline, scrolled, None, most);
     if start > 0 && !joins(&tree) {
         return anew(cascade);
     }

@@ -10,6 +10,7 @@ use crate::{
     messages::{self, End, Hub, Inbox, Mail, Parcel, SharedBlob, lock},
     net, window,
     world::{R, World, arg_text, dom_err, world},
+    shelf::{self, Shelves},
 };
 use rf_dom::{Document, NodeId};
 use rf_js::{Args, Value, Vm};
@@ -124,6 +125,9 @@ struct Start {
     name: String,
     module: bool,
     origin: String,
+    /// Where the site keeps its data, and the shelves with it.
+    site: Option<String>,
+    shelves: Arc<Shelves>,
     /// Whether the page that starts it is a secure context: a worker is one exactly then.
     secure: bool,
     net: Arc<dyn Net>,
@@ -158,8 +162,9 @@ pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
         let control = Arc::new(Control { stop: AtomicBool::new(false), interrupt: OnceLock::new(), inbox });
         // A worker from `data:` belongs to no server.
         let origin = if url.scheme == "data" { url.origin() } else { mine.to_string() };
+        let site = w.host.borrow().place().filter(|_| url.scheme != "data");
         let secure = w.host.borrow().secure();
-        let s = Start { url, source, name, module, origin, secure, net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
+        let s = Start { url, source, name, module, origin, secure, site, shelves: shelf::mine(), net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
         let Some(seat) = Seat::take(&agent.hub) else { return false };
         let made = std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
             // Until the last word is said, the worker counts as running.
@@ -203,6 +208,7 @@ pub(crate) fn terminate(vm: &mut Vm, a: Args) -> R {
 
 /// Runs a worker to its end and says how large its heap was then.
 fn run(s: Start) -> usize {
+    shelf::share(s.shelves);
     let pool = s.hub.pool.clone();
     let agent = Agent::beside(s.hub, s.console);
     agent.vm.borrow_mut().join_pool(pool);
@@ -211,7 +217,7 @@ fn run(s: Start) -> usize {
     if s.control.stopped() {
         return 0;
     }
-    let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), secure: s.secure, net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
+    let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), secure: s.secure, site: s.site, net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
     let host: Shared = Rc::new(RefCell::new(place));
     let (end, control, module, name) = (s.end, s.control.clone(), s.module, s.name);
     let w = agent.vm.borrow_mut().scope(|vm| {
@@ -274,7 +280,7 @@ fn run(s: Start) -> usize {
             Some(true) => {}
             Some(false) => {
                 agent.vm.borrow_mut().tell_pool();
-                let time = w.timers.borrow().wait(w.now());
+                let time = w.timers.borrow().wait(&w);
                 inside.control.inbox.wait(time, || inside.control.stopped());
             }
         }
@@ -287,6 +293,7 @@ fn run(s: Start) -> usize {
     // Its workers stop with it, and the page sees that nothing more will come.
     w.workers.take();
     messages::leave(&agent, &w);
+    w.locks.take();
     agent.heap_bytes()
 }
 
@@ -437,7 +444,8 @@ DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix pe
 ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest \
 WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy \
 TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto CryptoKey MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch WebSocket EventSource XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
-TextEncoder TextDecoder ImageData Worker";
+TextEncoder TextDecoder ImageData Worker Lock LockManager \
+indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory IDBVersionChangeEvent";
 
 /// Names of the global object that differ from those of a window, or `None` when it has no such name.
 pub(crate) fn names(worker: bool, name: &str) -> Option<(&'static [Attr], &'static [Method])> {
@@ -454,6 +462,7 @@ struct Place {
     doc: Document,
     url: Url,
     origin: Rc<str>,
+    site: Option<String>,
     secure: bool,
     net: Arc<dyn Net>,
     inbox: Arc<Inbox>,
@@ -464,6 +473,9 @@ struct Place {
 impl Host for Place {
     fn origin(&self) -> Rc<str> {
         self.origin.clone()
+    }
+    fn place(&self) -> Option<String> {
+        self.site.clone()
     }
     fn secure(&self) -> bool {
         self.secure
@@ -548,8 +560,8 @@ impl Host for Place {
     fn image(&self, _: NodeId) -> Option<(f32, f32)> {
         None
     }
-    fn set_sheet(&mut self, _: NodeId, _: String) {}
-    fn sheet(&self, _: NodeId) -> Option<String> {
+    fn set_sheet(&mut self, _: NodeId, _: Option<String>) {}
+    fn sheet(&self, _: NodeId) -> Option<Option<String>> {
         None
     }
     fn adopt(&mut self, _: NodeId, _: String) {}

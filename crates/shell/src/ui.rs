@@ -570,11 +570,16 @@ pub fn question(host: &str, text: &str, q: &Question, again: bool) -> String {
         #all {{ padding: 15px 19px 15px }} #who {{ font-size: 12px; line-height: 16px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }}
         #text {{ margin: 6px 0 16px; line-height: 20px; max-height: 45vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere }} #query {{ display: block; box-sizing: border-box; width: 100%; margin-bottom: 16px }}
         #foot {{ display: flex; gap: 8px; justify-content: flex-end }} #enough {{ margin: 0 auto 0 -12px; color: var(--dim) }}
-        </style><body><div id=all><div id=who>{}</div><div id=text>{}</div>{field}<div id=foot>{}{}<button class=plain id=ok>OK</button></div></div>",
+        </style><body><div id=all><div id=who>{}</div><div id=text>{}</div>{field}<div id=foot>{}{}<button class=plain id=ok>{}</button></div></div>",
         if host.is_empty() { "This page".into() } else { escape(host) },
         escape(text),
         button(again, "<button id=enough>Stop asking</button>"),
-        button(*q != Question::Tell, "<button id=no>Cancel</button>"),
+        match q {
+            Question::Tell => "",
+            Question::Leave => "<button id=no>Stay</button>",
+            _ => "<button id=no>Cancel</button>",
+        },
+        if *q == Question::Leave { "Leave" } else { "OK" },
     )
 }
 

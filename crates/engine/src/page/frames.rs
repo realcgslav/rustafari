@@ -218,7 +218,7 @@ enum Past {
 /// Drzewo ramek karty.
 pub(super) struct Nest {
     pub loader: Loader,
-    agent: OnceCell<Rc<Agent>>,
+    pub(super) agent: OnceCell<Rc<Agent>>,
     /// Ramki od najstarszej, więc strona nadrzędna jest zawsze przed swoimi ramkami.
     nooks: RefCell<Vec<Weak<Nook>>>,
     acts: RefCell<Vec<Act>>,
@@ -545,7 +545,7 @@ impl Nook {
             return self.told.set(true);
         }
         let r = match r {
-            Ok(r) if !self.embeds(&r) => Err(format!("Serwer {} nie zgadza się na osadzanie tej strony.", r.url.host)),
+            Ok(r) if !self.embeds(&r) => Err(format!("{} doesn't allow this page to be embedded.", r.url.host)),
             r => r,
         };
         let read = Read::from(r, &asked.url);
@@ -645,7 +645,7 @@ impl Nook {
             let heir = self.peek(Page::heir);
             self.navigate(Source::Net(Request::from(url).into()), heir, true);
         }
-        // `document.open()` zaczyna stronę od nowa.
+        // `document.open()` starts the page anew.
         if self.told.get() && self.peek(Page::scripts_loading) {
             self.told.set(false);
         }
@@ -655,6 +655,8 @@ impl Nook {
             // Obrazy strony poznajemy z układu, więc przed `load` powstaje choć raz, nawet poza oknem.
             if !self.told.get() && p.live.is_none() && p.styled() && p.behind() && self.drawn() {
                 p.relayout(size, fonts, Some(&nest.loader));
+                // Backgrounds are known only from the paint commands.
+                p.complete(fonts, Some(&nest.loader));
                 self.awake.set(true);
             }
             if let Some((s, to)) = p.refresh.take() {
@@ -817,7 +819,7 @@ impl Page {
     /// Whether the point lies in an embedded frame that scrolls on its own there.
     pub(super) fn frame_scrolls(&self, at: (f32, f32)) -> bool {
         let Some((tree, _)) = &self.view else { return false };
-        self.hit(at).and_then(|h| Some((h.at, &tree.boxes[h.id], self.kid(tree.boxes[h.id].node?)?))).is_some_and(|(p, b, k)| {
+        self.hit_ready(at).and_then(|h| Some((h.at, &tree.boxes[h.id], self.kid(tree.boxes[h.id].node?)?))).is_some_and(|(p, b, k)| {
             let at = (p.0 - b.x - b.border.left - b.padding.left, p.1 - b.y - b.border.top - b.padding.top);
             k.peek(|p| p.reader_room().into_iter().any(wide) || !p.is_bare(at))
         })
@@ -855,7 +857,7 @@ impl Page {
     }
 
     /// Odkłada stronę do jej komórki na czas `f`, bo skrypty i ramki będą po nią sięgać.
-    pub(super) fn lend<T>(&mut self, f: impl FnOnce() -> T) -> T {
+    pub fn lend<T>(&mut self, f: impl FnOnce() -> T) -> T {
         let Some(cell) = self.cell() else { return f() };
         std::mem::swap(self, &mut cell.borrow_mut().0);
         let out = f();
@@ -978,7 +980,7 @@ impl Page {
         let attr = |a: &str| self.doc.attr(n, a);
         let net = |href: &str| match self.base().join(href) {
             Some(u) if u.scheme == "about" => Some(Source::Blank),
-            Some(u) if self.allowed(&u) => Some(Source::Net(Request::from(u).into())),
+            Some(u) if u.scheme != "blob" && self.allowed(&u) => Some(Source::Net(Request::from(u).into())),
             _ => None,
         };
         match self.doc.tag(n)? {
@@ -1127,9 +1129,12 @@ impl Page {
         self.nook().is_some_and(|n| n.told.get())
     }
 
-    /// Czy ramki, na które czeka `load` strony, są gotowe.
+    /// Whether the frames that the `load` of the page waits for are done.
     pub(super) fn kids_done(&self) -> bool {
-        self.nook().is_none_or(|n| n.kids.borrow().iter().all(|(_, k)| k.told.get() || k.aside.get()))
+        // One that `document.open()` has started anew loads again, even before its turn to notice it. One whose script is
+        // running right now can't be asked, and isn't done.
+        let again = |k: &Nook| k.page.borrow().try_borrow().map_or(true, |p| p.0.scripts_loading());
+        self.nook().is_none_or(|n| n.kids.borrow().iter().all(|(_, k)| k.told.get() && !again(k) || k.aside.get()))
     }
 
     // --- Praca ---
@@ -1229,8 +1234,8 @@ impl Page {
     }
 
     pub(super) fn corner(&self, n: NodeId) -> Option<(f32, f32)> {
-        let ((id, r), (_, list)) = (self.hole(n)?, self.view.as_ref()?);
-        let t = list.clips[list.clip_of(id) as usize].total;
+        let ((id, r), (tree, list)) = (self.hole(n)?, self.view.as_ref()?);
+        let t = list.clips[list.clip_of(tree, id) as usize].total;
         Some((r.x0 + t.0 - self.scroll.0, r.y0 + t.1 - self.scroll.1))
     }
 
@@ -1334,7 +1339,7 @@ impl Page {
     // --- Wejście ---
 
     /// Ramka pod punktem okna i ten punkt w jej oknie.
-    fn under(&self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
+    fn under(&mut self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
         if self.still || !self.has_kids() || self.on_bar(at) {
             return None;
         }
@@ -1441,8 +1446,9 @@ impl Page {
         Some(self.frames()?.over.as_ref().filter(|k| !k.closed.get())?.peek(f))
     }
 
-    pub(crate) fn cursor_kid(&self) -> Option<Cursor> {
-        self.over_peek(Page::cursor)
+    pub(crate) fn cursor_kid(&mut self) -> Option<Cursor> {
+        let k = self.frames()?.over.clone().filter(|k| !k.closed.get())?;
+        self.into(&k, Page::cursor)
     }
 
     /// Numer strony, do której trafia klawiatura: tej albo ramki w niej.

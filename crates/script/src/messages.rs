@@ -10,6 +10,7 @@ use crate::{
     Agent, call_export, canvas, chunks, events,
     frames::{frame, shown, window_of},
     host::{Frame, Reply},
+    locks::News,
     worker,
     world::{R, World, dom_err, world},
 };
@@ -451,6 +452,8 @@ pub(crate) enum Mail {
     Channel(u32, Load, Arc<str>),
     /// An answer from the network.
     Reply(u64, Reply),
+    /// Something happened with the lock with this number.
+    Lock(u32, News, Box<str>),
     /// The answer to the request with this number began, or more of its content came.
     Flow(u64),
 }
@@ -688,6 +691,7 @@ pub(crate) fn sort(w: &World, mail: Vec<Mail>) -> Vec<(u64, Reply)> {
             Mail::Port(_) => {}
             Mail::Channel(n, load, origin) => w.timers.borrow_mut().cast(n, load, origin),
             Mail::Reply(id, r) => replies.push((id, r)),
+            Mail::Lock(id, news, note) => w.timers.borrow_mut().lock(id, news, note),
             Mail::Flow(id) => w.timers.borrow_mut().flow(id),
         }
     }
