@@ -1107,6 +1107,28 @@ pub(crate) fn describe(vm: &mut Vm, t: Throw) -> Failure {
     Failure { message: format!("Uncaught {}", info.message), file: file.to_owned(), line: info.line, column: info.column, shown: format!("Uncaught {shown}") }
 }
 
+/// How long nothing may move before a scroll counts as finished, in milliseconds.
+const SCROLLED: f64 = 100.0;
+
+/// Orders `scrollend` for when `target` comes to rest: every further movement puts it off.
+fn end_scroll_later(vm: &mut Vm, target: Value) {
+    let (w, Some(o)) = (world(vm), target.as_obj()) else { return };
+    let old = vm.hidden(o, w.keys.scrolled).as_int();
+    let f = vm.native_fn_with("", 0, end_scroll, vec![]).into();
+    let mut t = w.timers.borrow_mut();
+    old.into_iter().for_each(|id| t.stop(id as u32));
+    let id = t.later(w.now(), SCROLLED, f, target);
+    drop(t);
+    vm.set_hidden(o, w.keys.scrolled, Value::int(id as i32));
+}
+
+fn end_scroll(vm: &mut Vm, a: Args) -> R {
+    let target = a.at(vm, 0);
+    let page = as_node(vm, target) == Some(NodeId::ROOT);
+    fire_simple(vm, target, "scrollend", page)?;
+    Ok(Value::UNDEFINED)
+}
+
 /// Rozsyła zdarzenia, które strona wywołała sama. Środek skryptu widzi od razu tylko zmianę fokusu, reszta czeka na koniec zadania.
 pub(crate) fn notes(vm: &mut Vm) -> R<()> {
     let w = world(vm);
@@ -1125,7 +1147,7 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                 Note::Scroll(n) => {
                     let target = wrap(vm, n.unwrap_or(NodeId::ROOT));
                     fire_simple(vm, target, "scroll", n.is_none())?;
-                    fire_simple(vm, target, "scrollend", n.is_none())?;
+                    end_scroll_later(vm, target);
                 }
                 Note::Resource { node, ok } => crate::scripts::resource(vm, node, ok)?,
                 Note::Blob(url) => {

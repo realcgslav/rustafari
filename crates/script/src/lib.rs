@@ -262,6 +262,7 @@ impl Runtime {
         // A worker can count as long as it likes: nobody waits for it.
         vm.set_deadline(w.worker.get().is_none().then_some(start + LIMIT));
         w.outer.set(true);
+        w.version.update(|v| v.wrapping_add(1));
         let out = vm.in_realm(w.realm, |vm| {
             vm.scope(|vm| {
                 let r = f(vm)?;

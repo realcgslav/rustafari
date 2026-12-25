@@ -1372,20 +1372,24 @@ impl Host for Stage {
         })
     }
 
-    fn set_sheet(&mut self, owner: NodeId, css: String) {
+    fn set_sheet(&mut self, owner: NodeId, css: Option<String>) {
         let l = self.live_mut();
-        l.texts.insert(owner, css);
+        match css {
+            Some(css) => _ = l.texts.insert(owner, css),
+            None => _ = l.texts.remove(&owner),
+        }
         l.sheets = true;
     }
-    fn sheet(&self, owner: NodeId) -> Option<String> {
+    fn sheet(&self, owner: NodeId) -> Option<Option<String>> {
         let p = &self.0;
         if let Some(t) = self.live().texts.get(&owner) {
-            return Some(t.clone());
+            return Some(Some(t.clone()));
         }
         if p.doc.is_html(owner, "style") {
-            return Some(p.doc.text_content(owner));
+            return Some(Some(p.doc.text_content(owner)));
         }
-        p.slots.iter().rfind(|s| s.owner.0 == owner)?.text().map(str::to_owned)
+        let slot = p.slots.iter().rfind(|s| s.owner.0 == owner)?;
+        slot.text().map(|t| (!slot.foreign).then(|| t.to_owned()))
     }
     fn adopt(&mut self, scope: NodeId, css: String) {
         let l = self.live_mut();

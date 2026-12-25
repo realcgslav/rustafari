@@ -87,7 +87,7 @@ const x = c.getContext('2d'); x.fillStyle = '#0f0'; x.fillRect(0, 0, 100, 100);
 c.toBlob(async (png) => {
   const u = URL.createObjectURL(png), l = document.createElement('link'), i = new Image, w = new Worker(url(`import('${url('export default 3', 'text/javascript')}').then((m) => postMessage(m.default), () => postMessage('failed'))`)), told = new Promise((ok) => { w.onmessage = (e) => ok(e.data); });
   a.style.background = `url(${u})`; b.src = u; out.push(await load(b));
-  Object.assign(l, { rel: 'stylesheet', href: url('body { background: blue }', 'text/css') }); document.head.append(l); out.push(await load(l));
+  Object.assign(l, { rel: 'stylesheet', href: url('body { background: blue }', 'text/css') }); document.head.append(l); out.push(await load(l) + l.sheet.cssRules.length);
   i.src = u; await i.decode(); x.clearRect(0, 0, 100, 100); x.drawImage(i, 0, 0); out.push(x.getImageData(5, 5, 1, 1).data.join());
   const none = new Image; none.src = 'blob:null/none'; out.push(await load(none));
   const f = document.createElement('iframe'); f.src = url('<p>framed', 'text/html'); document.body.append(f); out.push(await load(f), f.contentDocument.body.textContent);
@@ -246,6 +246,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                             format!("<!doctype html><body style='margin:0;overflow:hidden'><div style='overflow:hidden'><div id=belt style='display:flex'>{list}</div></div><script></script>").into()
                         }
                         "/deep/base" => "<!doctype html><head><base href=/><script type=module src=named></script></head><body><script></script>".into(),
+                        "/sheet.css" => "body { color: rgb(1, 2, 3) } p { margin: 0 }".into(),
+                        "/sheets" => format!("<!doctype html><link rel=stylesheet href=/sheet.css><link rel=stylesheet href=//localhost:{port}/sheet.css><link rel=stylesheet crossorigin href=//localhost:{port}/sheet.css?2><script>1</script>").into(),
                         "/named" => "window.got = 'yes'".into(),
                         "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
@@ -890,7 +892,8 @@ fn scripts_input() {
     run(&mut d, "click #stop\nclick #wyslij\nwait");
     assert_eq!(js(&mut d, "log.splice(0).join('|')"), "stop|submit q=a&p=on");
     assert_eq!(url(&d), format!("{base}/skrypty"));
-    run(&mut d, "wheel 50 #lista");
+    // The page hears about it right after the frame that shows it.
+    run(&mut d, "wheel 50 #lista\nwatch 0.05");
     assert_eq!(js(&mut d, "log.splice(0).join('|') + el('lista').scrollTop"), "scroll 5050");
     // When nobody stops it, the form is sent as usual.
     run(&mut d, "click #ptak\nclick #pole\nkey Enter\nwait");
@@ -1114,7 +1117,7 @@ fn what_a_page_made_itself_can_be_shown() {
             break;
         }
     }
-    assert_eq!(js(&mut d, "out.join(' ')"), "loaded loaded 0,255,0,255 failed loaded framed 3 4");
+    assert_eq!(js(&mut d, "out.join(' ')"), "loaded loaded1 0,255,0,255 failed loaded framed 3 4");
     let top = d.browser.top();
     assert_eq!([50.0, 150.0, 250.0].map(|y| d.pixel((50.0, top + y))), [0x00FF00, 0x00FF00, 0x0000FF]);
 }
@@ -1812,6 +1815,38 @@ fn icons_can_be_seen_on_the_bar() {
     assert!(!ui::lost(&black, &fonts));
     assert!(ui::lost(&svg("<circle cx='8' cy='8' r='7' fill='#fff'/>"), &fonts));
     assert!(!ui::lost(&svg("<rect width='16' height='16' fill='#fff'/><circle cx='8' cy='8' r='5' fill='#f60'/>"), &fonts));
+}
+
+#[test]
+fn scripts_cant_read_sheets_from_another_server() {
+    let (mut d, ..) = open("/sheets");
+    let read = "js [...document.styleSheets].map(s => { try { return s.cssRules.length } catch (e) { return e.name } }).join()";
+    assert_eq!(run(&mut d, read), "2,SecurityError,0");
+    let color = "js getComputedStyle(document.body).color";
+    run(&mut d, "js document.styleSheets[0].disabled = true");
+    assert_eq!(run(&mut d, color), "rgb(1, 2, 3)", "it still works on the page");
+    run(&mut d, "js document.styleSheets[1].disabled = true");
+    assert_eq!(run(&mut d, color), "rgb(0, 0, 0)");
+    run(&mut d, "js document.styleSheets[1].disabled = false\nwait");
+    assert_eq!(run(&mut d, color), "rgb(1, 2, 3)");
+}
+
+#[test]
+fn a_scrolled_page_is_shown_before_it_hears_about_it() {
+    let (mut d, ..) = open("/layers");
+    run(&mut d, "js window.n = 0; addEventListener('scroll', () => n++); requestAnimationFrame(function f() { requestAnimationFrame(f) })\nwheel 50 100 100");
+    assert_eq!(run(&mut d, "js [scrollY > 0, n].join()"), "true,0");
+    run(&mut d, "watch 0.05");
+    assert_eq!(run(&mut d, "js n > 0"), "true");
+}
+
+#[test]
+fn scrolling_ends_once() {
+    let (mut d, ..) = open("/layers");
+    run(&mut d, "js window.ends = 0; window.moves = 0; addEventListener('scrollend', () => ends++); addEventListener('scroll', () => moves++)\nmove 100 100\nride 2 0.3");
+    assert_eq!(run(&mut d, "js [moves > 5, ends].join()"), "true,0");
+    run(&mut d, "watch 0.3");
+    assert_eq!(run(&mut d, "js ends"), "1");
 }
 
 #[test]

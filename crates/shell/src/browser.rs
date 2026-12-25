@@ -270,6 +270,10 @@ pub struct Browser {
     touchpad: Touchpad,
     /// Whether the last touchpad movement moved the page, so that it may roll on.
     slid: bool,
+    /// The page was scrolled and no frame has shown it yet.
+    scrolled: bool,
+    /// The page's part of the last frame waits until that frame is on the screen.
+    owed: bool,
     /// When what lies under the still mouse is looked up again. While the page moves under it, nothing lights up.
     rest: Option<Instant>,
     /// When a page zoomed with the touchpad gets its new layout, if the fingers don't move before.
@@ -437,6 +441,8 @@ impl Browser {
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
+            scrolled: false,
+            owed: false,
             rest: None,
             pinched: None,
             swipe: Swipe::Unknown(0.0, 0.0),
@@ -2058,6 +2064,7 @@ impl Browser {
         if idle {
             self.frame = Instant::now();
         }
+        self.scrolled |= l == Layer::Page;
         self.mark(l);
         self.refresh_status();
     }
@@ -2495,6 +2502,9 @@ impl Browser {
         if ready || t.page.as_ref().is_some_and(Page::rested) {
             system::trim_memory();
         }
+        if self.owed && !self.scrolled && !self.in_script() {
+            self.page_frame();
+        }
         self.run_scripts(now);
         if self.pinched.is_some_and(|p| p <= now) {
             self.unpinch();
@@ -2596,10 +2606,14 @@ impl Browser {
         if self.in_script() {
             return;
         }
-        // What a click has just asked for, such as a followed link, doesn't wait for the next tick either.
-        self.run_scripts(Instant::now());
-        if self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
-            self.stale[0] |= self.busy(self.at, |p, _| p.frame()).unwrap_or(false);
+        // The reader sees a scrolled page before the page hears about it. Its scripts would hold back every single picture,
+        // and what they change comes with the next one.
+        if self.scrolled {
+            self.owed = true;
+        } else {
+            // What a click has just asked for, such as a followed link, doesn't wait for the next tick either.
+            self.run_scripts(Instant::now());
+            self.page_frame();
         }
         // Laid out here and not while drawing, because here the reader may go on scrolling.
         if self.page().is_some_and(|p| p.ready() && p.outdated()) {
@@ -2609,12 +2623,21 @@ impl Browser {
         }
     }
 
+    /// The page's own part of a frame: its callbacks, events and animations.
+    fn page_frame(&mut self) {
+        self.owed = false;
+        if self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
+            self.stale[0] |= self.busy(self.at, |p, _| p.frame()).unwrap_or(false);
+        }
+    }
+
     /// Draws the window into a buffer of `pixels()` size. Computes only what has changed.
     pub fn draw(&mut self, out: &mut [u32], age: u8) -> Option<Vec<Patch>> {
         let now = Instant::now();
         let dt = (now - self.frame).as_secs_f32().clamp(0.001, 0.05);
         self.frame = now;
         self.advance(dt);
+        self.scrolled = false;
         let (w, h) = self.pixels();
         let k = self.scale;
         let top = ((self.top() * k).round() as usize).min(h);
