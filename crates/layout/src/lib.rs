@@ -109,6 +109,12 @@ pub fn difference(a: &Tree, b: &Tree) -> Option<String> {
 /// Whatever is equal in the `old` tree keeps its boxes and finished layout, so the result is the same as without it, only sooner.
 /// With the changes since then even the boxes of the rest are not built. When just the look of some boxes changed, `Tree::painted` lists them.
 pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<(Tree, Option<&Changes>)>) -> Option<Tree> {
+    layout_start(doc, cascade, state, fonts, natural, outline, scrolled, old, usize::MAX)
+}
+
+/// [`layout`] of only the first `most` elements, as if the rest of the document were still on its way.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_start(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<(Tree, Option<&Changes>)>, most: usize) -> Option<Tree> {
     let viewport = cascade.viewport;
     // In text written downwards the layout rebuilds the tree, and first lines have styles of their own.
     let joins = |t: &Tree| !t.vertical && t.leads.is_empty();
@@ -127,8 +133,8 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     for (id, style) in tree.given.drain() {
         tree.boxes[id].style = style;
     }
-    tree::build(&mut tree, doc, cascade, state, natural, changes)?;
-    let anew = |cascade: &mut Cascade| layout(doc, cascade, state, fonts, natural, outline, scrolled, None);
+    tree::build(&mut tree, doc, cascade, state, natural, changes, most)?;
+    let anew = |cascade: &mut Cascade| layout_start(doc, cascade, state, fonts, natural, outline, scrolled, None, most);
     if start > 0 && !joins(&tree) {
         return anew(cascade);
     }

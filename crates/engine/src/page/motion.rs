@@ -418,6 +418,31 @@ mod tests {
         }
     }
 
+    /// The first picture of a long page comes from its start, and nobody but the reader notices.
+    #[test]
+    fn the_start_of_a_long_page_comes_first() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let html = format!("<!doctype html><style>p:last-child {{ color: red }}</style><body>{}<script></script>", "<p>one <b>two</b></p>".repeat(9000));
+        let mut p = scripted(&html, &loader);
+        while p.scripts_loading() {
+            p.work(SIZE, &fonts);
+        }
+        // `load` has asked for a layout, which in the window comes after the first picture.
+        (p.view, p.dirty) = (None, true);
+        p.update(SIZE, &fonts, Some(&loader));
+        assert!(p.is_early() && p.outdated());
+        let part = p.height();
+        let start = whole(&mut p, &fonts, false);
+        // A script asks about the whole page.
+        let asked: f32 = p.eval("document.body.offsetHeight + ''").unwrap().parse().unwrap();
+        assert!(asked > 3.0 * part && !p.is_early(), "{asked} {part}");
+        p.update(SIZE, &fonts, Some(&loader));
+        assert!(!p.outdated());
+        assert_eq!(differing(&start, &whole(&mut p, &fonts, false)), 0);
+        p.dirty = true;
+        assert_eq!(p.eval("document.body.offsetHeight + ''").unwrap().parse::<f32>().unwrap(), asked);
+    }
+
     /// Rules with every reach that a change can have.
     const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
             p:last-child > * { border-top: 3px solid } .d:not(.a .d) { padding-right: 4px } :not(.b) > .a { margin-left: 5px } .a:not(:empty) .c { margin-top: 6px } [data-x] .b, .c[data-x='1'] { padding-bottom: 7px }

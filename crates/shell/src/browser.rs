@@ -2524,7 +2524,7 @@ impl Browser {
                 // In the middle of a script only the finished layout can be shown.
                 if held { p.look_ahead(&self.loader) } else { p.update(view, &self.fonts, Some(&self.loader)) }
                 // After a change of the layout, another element may lie under the still mouse.
-                if moved && self.rest.is_none() && p.moved_again() {
+                if moved && !p.is_early() && self.rest.is_none() && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));

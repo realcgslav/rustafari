@@ -53,7 +53,18 @@ struct Hold {
 const NEAR: f32 = 1250.0;
 /// How many frames of movement at the current speed are added to that: half a second.
 const AHEAD: f32 = 30.0;
+/// How many elements the first picture of a long page is made of. They fill a few windows of nearly any page.
+const START: usize = 4000;
 const SETTLE: Duration = Duration::from_secs(3);
+
+/// The first picture of a long page shows only its start.
+#[derive(Clone, Copy, PartialEq)]
+enum Early {
+    No,
+    Making,
+    /// The rest of the page waits for the next layout.
+    Shown,
+}
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
 struct Slot {
@@ -151,6 +162,7 @@ pub struct Page {
     dirty: bool,
     /// The whole page has to be laid out again, but the known styles still hold.
     reflow: bool,
+    early: Early,
     /// The list of sheets changed, or what is in them.
     resheet: bool,
     /// There may be other fonts in the sheets.
@@ -292,7 +304,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), media: None, live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), media: None, live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -789,12 +801,20 @@ impl Page {
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
     fn behind(&self) -> bool {
-        self.dirty || self.resheet || self.reflow || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
+        self.dirty || self.resheet || self.reflow || self.early == Early::Shown || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
     }
 
     /// Przelicza stronę i ramki, które widać.
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         self.resize(viewport);
+        if self.is_long(loader) {
+            // The reader sees the start of the page at once, and all of it a moment later.
+            self.early = Early::Making;
+            self.relayout(viewport, fonts, loader);
+            if self.early == Early::Shown && self.height() > 1.5 * viewport.1 {
+                return self.complete(fonts, loader);
+            }
+        }
         self.relayout(viewport, fonts, loader);
         // The place from the address may come with a later part of the page or from a script. Whoever scrolls first gives up on it.
         if self.heading.take() == Some(self.scroll) {
@@ -811,6 +831,18 @@ impl Page {
         self.tend(fonts, loader);
     }
 
+    /// Whether the first picture is worth making from the start of the page alone.
+    fn is_long(&self, loader: Option<&Loader>) -> bool {
+        let start = self.scroll == (0.0, 0.0) && self.url.fragment.is_none();
+        let first = !self.shown && self.view.is_none() && loader.is_some() && !self.nested();
+        first && start && self.doc.descendants(NodeId::ROOT).filter(|&n| self.doc.element_name(n).is_some()).nth(3 * START).is_some()
+    }
+
+    /// Whether the layout has only the start of the page, for the first picture.
+    pub fn is_early(&self) -> bool {
+        self.early == Early::Shown
+    }
+
     /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
     fn relayout(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         if viewport != self.size {
@@ -823,6 +855,7 @@ impl Page {
         let touched = self.motion.borrow_mut().take_touched();
         touched.into_iter().filter(|&n| n != NodeId::ROOT).for_each(|n| self.redo(n));
         self.prepare();
+        let making = self.early == Early::Making;
         let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
             let start = Instant::now();
@@ -833,7 +866,10 @@ impl Page {
                 format!("layout{}, height {}: {}", if self.nested() { " of a frame" } else { "" }, self.height(), why.join(", "))
             });
         }
-        if marks {
+        if making {
+            // Nobody but the reader learns about this layout.
+            self.settle();
+        } else if marks {
             let fonts = &*self.own(fonts);
             self.move_rows(fonts);
             if let Some(n) = self.reveal.take() {
@@ -911,7 +947,7 @@ impl Page {
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();
         let measures = self.font_version != own.version();
-        let whole = self.view.is_none() || self.dirty || self.reflow;
+        let whole = self.view.is_none() || self.dirty || self.reflow || self.early != Early::No;
         let old = self.view.take().filter(|_| !measures);
         self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
@@ -1002,8 +1038,9 @@ impl Page {
         let pick = |l: &[NodeId]| l.iter().copied().filter(|&n| !drawn(n)).collect::<HashSet<_>>();
         let changes = Changes { nodes: pick(&[&self.restyle[..], &self.stale].concat()), deep: pick(&deep), looks: self.stale.is_empty() };
         let (old, mut kept) = old.unzip();
+        let most = if self.early == Early::Making { START } else { usize::MAX };
         let still = !whole && changes.nodes.is_empty() && changes.deep.is_empty();
-        let mut tree = if still { old } else { rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old.map(|t| (t, Some(&changes).filter(|_| !whole)))) };
+        let mut tree = if still { old } else { rf_layout::layout_start(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old.map(|t| (t, Some(&changes).filter(|_| !whole))), most) };
         // The finished list stays as long as nothing but colours changes in the tree.
         let painted = tree.as_mut().and_then(|t| if still { Some(vec![]) } else { t.painted.take() });
         if let (Some(tree), Some(list)) = (&tree, &mut kept) {
@@ -1085,6 +1122,7 @@ impl Page {
         }
         self.lazy = self.lazy.take().filter(|_| settled);
         (self.dirty, self.reflow, self.repaint) = (false, false, false);
+        self.early = if self.early == Early::Making { Early::Shown } else { Early::No };
         self.restyle.clear();
         self.stale.clear();
         self.forget.clear();

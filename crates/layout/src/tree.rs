@@ -486,6 +486,8 @@ pub struct Builder<'a> {
     item: bool,
     odd: Odd,
     kept: Option<Kept<'a>>,
+    /// How many elements to take, from the start of the document.
+    most: usize,
     /// Whether the current element may use old boxes of its children.
     grafts: bool,
 }
@@ -548,11 +550,11 @@ impl Kept<'_> {
 }
 
 /// Builds the boxes of the page behind those already in the tree. With `changes` it uses the old boxes of whatever stayed the same.
-pub(crate) fn build(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, changes: Option<&Changes>) -> Option<()> {
+pub(crate) fn build(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, changes: Option<&Changes>, most: usize) -> Option<()> {
     let html = doc.children(NodeId::ROOT).find(|&n| doc.element_name(n).is_some())?;
     let kept = changes.map(|c| Kept::new(doc, tree, c));
     let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
-    let mut b = Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept };
+    let mut b = Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most };
     let mut out = Vec::new();
     b.child(html, None, &mut out);
     (tree.boxes, tree.counts, tree.odd, tree.leads, tree.vertical, tree.annotated) = (b.boxes, b.counts, b.odd, b.leads, b.vertical, b.annotated);
@@ -655,6 +657,9 @@ impl Builder<'_> {
         } else {
             let doc = self.doc;
             for c in doc.flat_children(n) {
+                if self.elements >= self.most {
+                    break;
+                }
                 match self.doc.data(c) {
                     NodeData::Text(_) => {
                         let id = self.text(Some(c), style, self.doc.text(c).unwrap());
