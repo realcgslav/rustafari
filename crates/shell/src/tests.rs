@@ -64,6 +64,22 @@ const PICK: &str = "<!doctype html><style>body { margin: 0; font: 20px monospace
    three</p><p id=c>four</p><script>let told = 0; document.addEventListener('selectionchange', () => told++);
 const ends = () => { const s = getSelection(); return [s.anchorNode?.data.trim(), s.anchorOffset, s.focusNode?.data.trim(), s.focusOffset, `${s}`.replace(/\\s+/g, ' ')].join('|') }</script>";
 
+/// A page whose goodbye never ends can still be left.
+#[test]
+fn an_endless_goodbye_keeps_nobody() {
+    let (mut d, base, _) = open("/busy");
+    js(&mut d, "byes = 0; onbeforeunload = () => { byes++; for (;;); }; 0");
+    run(&mut d, "click 5 600");
+    d.browser.meanwhile.desk = Some(Rc::new(|_, _| {}));
+    let start = Instant::now();
+    run(&mut d, "key Ctrl+r");
+    assert!(start.elapsed() > Duration::from_millis(50), "the page was asked");
+    run(&mut d, &format!("open {base}/dalej"));
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    d.browser.meanwhile.desk = None;
+}
+
 /// Everything that a page can make by itself and use through an address.
 const BLOBS: &str = "<!doctype html><style>body { margin: 0 } div { width: 100px; height: 100px }</style><div id=a></div><img id=b style='display:block'><canvas id=c width=100 height=100 hidden></canvas><script>
 const out = [], url = (s, type) => URL.createObjectURL(new Blob([s], { type })), load = (e) => new Promise((ok) => { e.onload = () => ok('loaded'); e.onerror = () => ok('failed'); });
