@@ -518,10 +518,15 @@ fn go(vm: &mut Vm, a: Args) -> R {
     } else if let Some(url) = rf_net::Url::parse(&s).filter(|u| match &*u.scheme {
         "http" | "https" => true,
         "file" => world(vm).host.borrow().url().scheme == "file",
-        "data" | "about" => frames::embedded(&world(vm)),
+        "data" | "about" | "blob" => frames::embedded(&world(vm)),
         _ => false,
-    }) && !frames::sent(vm, &url, replace)?
-    {
+    }) {
+        if url.scheme == "blob" {
+            return frames::go_blob(vm, url).map(|_| Value::UNDEFINED);
+        }
+        if frames::sent(vm, &url, replace)? {
+            return Ok(Value::UNDEFINED);
+        }
         world(vm).host.borrow_mut().travel(Travel::Go { url, replace });
     }
     Ok(Value::UNDEFINED)
