@@ -285,5 +285,50 @@
     s.film = null;
     tell(b, 'sourceclose');
   };
-  return { MediaSource, SourceBuffer, SourceBufferList, mediaSource };
+
+  // --- What plays here, and how well ---
+  const bad = (why) => { throw new TypeError(`Failed to execute 'decodingInfo' on 'MediaCapabilities': ${why}`); };
+  const positive = (v, name) => { v = Number(v); if (!Number.isFinite(v) || v < 0) bad(`The provided value for '${name}' is not valid.`); return v; };
+  /** One track of the question. Its type may say one codec and nothing else. */
+  const track = (t, kind, needed) => {
+    for (const k of needed) if (t[k] === undefined) bad(`Failed to read the '${k}' property: Required member is undefined.`);
+    const type = String(t.contentType), rest = type.split(';').slice(1);
+    const strange = /codecs\s*=\s*"?(opus|vorbis|flac|mp4a|mp3|ac-3|ec-3)/i.test(type) !== (kind === 'audio');
+    // Only these files hold one kind of sound, so they need not name it.
+    if (rest.length ? strange : !/^\s*audio\/(mpeg|mp3|aac|flac|wav)\s*$/i.test(type)) bad(`The provided contentType does not name one ${kind} codec.`);
+    if (!new RegExp(`^\\s*(${kind}|application)/[\\w.+-]+\\s*(;|$)`, 'i').test(type) || rest.length > 1 || rest.some((r) => !/^\s*codecs\s*=\s*("[^",]+"|[^",\s]+)\s*$/i.test(r))) bad(`The provided contentType is not a valid ${kind} type with one codec.`);
+    return type;
+  };
+  class MediaCapabilities {
+    constructor(key) { if (key !== $) throw new TypeError('Illegal constructor'); }
+    async decodingInfo(q) {
+      if (q === null || typeof q !== 'object') bad('The provided value is not of type \'MediaDecodingConfiguration\'.');
+      const { type, video, audio } = q;
+      if (!['file', 'media-source', 'webrtc'].includes(type)) bad(`The provided value '${type}' is not a valid enum value of type MediaDecodingType.`);
+      if (video === undefined && audio === undefined) bad('The configuration dictionary has neither |video| nor |audio| specified and needs at least one of them.');
+      const types = [];
+      let pixels = 0, plain = true;
+      if (video !== undefined) {
+        types.push(track(video, 'video', ['contentType', 'width', 'height', 'bitrate', 'framerate']));
+        // Nothing here turns high dynamic range into the colours of the screen, so it is not promised.
+        for (const [k, ...known] of [['transferFunction', 'srgb', 'pq', 'hlg'], ['colorGamut', 'srgb', 'p3', 'rec2020'], ['hdrMetadataType', '', 'smpteSt2086', 'smpteSt2094-10', 'smpteSt2094-40']]) {
+          const v = video[k];
+          if (v !== undefined && (v === '' || !known.includes(String(v)))) bad(`The provided value '${v}' is not a valid enum value of '${k}'.`);
+          plain &&= v === undefined || v === 'srgb';
+        }
+        positive(video.bitrate, 'bitrate');
+        const rate = positive(video.framerate, 'framerate');
+        if (rate === 0) bad('The provided framerate is not valid.');
+        pixels = positive(video.width, 'width') * positive(video.height, 'height') * rate;
+      }
+      if (audio !== undefined) types.push(track(audio, 'audio', ['contentType']));
+      if (q.keySystemConfiguration !== undefined && type === 'webrtc') bad('Keys do not go with webrtc.');
+      const plays = type === 'media-source' ? sure : (t) => $.canPlay(t) !== '';
+      const supported = type !== 'webrtc' && q.keySystemConfiguration === undefined && plain && types.every(plays);
+      // The processor decodes: 1080p at 60 frames is what it was measured to keep up with, and past 720p at 30 it is not cheap.
+      return { supported, smooth: supported && pixels <= 1920 * 1088 * 60, powerEfficient: supported && pixels <= 1280 * 720 * 30, keySystemAccess: null, configuration: q };
+    }
+    async encodingInfo(q) { return { supported: false, smooth: false, powerEfficient: false, configuration: q }; }
+  }
+  return { MediaSource, SourceBuffer, SourceBufferList, mediaSource, MediaCapabilities, mediaCapabilities: new MediaCapabilities($) };
 })

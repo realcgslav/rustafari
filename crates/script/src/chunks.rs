@@ -27,7 +27,7 @@ static CHUNKS: &[Chunk] = &[
         "TimeRanges MediaError TextTrack TextTrackList",
         "mediaRanges mediaError mediaTracks mediaTrackOf mediaAddTrack mediaPlay mediaEvent mediaQuality mediaWatch mediaUnwatch mediaFrames requestFullscreen exitFullscreen"
     ),
-    chunk!("mse.js", "MediaSource SourceBuffer SourceBufferList", "mediaSource"),
+    chunk!("mse.js", "MediaSource SourceBuffer SourceBufferList MediaCapabilities", "mediaSource mediaCapabilities"),
     chunk!("core.js", "DOMException QuotaExceededError AbortController AbortSignal MutationRecord MutationObserver customElements CustomElementRegistry ElementInternals", "attachInternals parseJSON"),
     chunk!(
         "geometry.js",
