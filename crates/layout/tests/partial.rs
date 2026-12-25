@@ -264,3 +264,13 @@ fn letters_alignment_and_baselines() {
         hover(css, &body);
     }
 }
+
+/// A part of a table or a line that is an item of a grid is a block, however its style puts it.
+#[test]
+fn items_are_blocks_whatever_they_were() {
+    for part in ["table-cell", "table-row", "table-row-group", "table-column", "table-caption", "inline", "inline-block"] {
+        for inside in ["", "text", "<p>a</p>", "a<p>b</p>", "<s></s>a"] {
+            hover(&format!("div{{display:grid}} #x{{display:{part}}} #x:hover{{display:block}} s{{display:table-cell}}"), &format!("<div><b id=x>{inside}</b></div>"));
+        }
+    }
+}

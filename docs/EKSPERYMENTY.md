@@ -2854,6 +2854,8 @@ The pixels gave a fifth, a fault of the full drawing that main has too: the shar
 
 The sixth was no difference but a layout that never ended, on main too, and a page of four lines is enough: columns in columns, with more forced breaks around them than there are columns. The outer container raises its columns for as long as something in them asks for more room, and the inner one always asked, although its height was its own choice and not the lack of room outside. Now it asks only if it ran out of columns there or had to break in a bad place. The height is Chromium's. The search had just stood still at that seed without a word, so it now has a time limit.
 
+A seventh came with this work: a `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
+
 The pixel test used to compare the list only after a change inside an element. Now it does so after changes of colours alone too, and that showed a fault that main has too: a `<body>` that got its first background between the plan of the list and its commands left the page white.
 
 **The first whole layout** of the same article (saved without scripts and pictures, loaded four times): 12.71 to 12.84 billion instructions before, 11.13 to 11.14 after, for the whole program, so 12.5 % fewer.

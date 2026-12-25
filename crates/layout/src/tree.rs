@@ -792,7 +792,7 @@ impl Builder<'_> {
             return None;
         }
         let style = self.fitted(n, style.clone());
-        let style = if self.item { with_display(&style, blockify(style.display)) } else { style };
+        let style = self.placed(&style);
         (Rc::ptr_eq(&style, &b.style) || style == b.style).then_some(id)
     }
 
@@ -909,7 +909,7 @@ impl Builder<'_> {
             });
         }
         let first = out.len();
-        self.container(None, style.clone(), children, out);
+        self.container(None, self.placed(&style), children, out);
         if let (Some(m), Some(&id)) = (marker, out.get(first)) {
             self.mark(id, Some(m), &style);
         }
@@ -1028,7 +1028,7 @@ impl Builder<'_> {
             out.push(id);
         }
         let first = out.len();
-        self.container(Some(n), style.clone(), children, out);
+        self.container(Some(n), self.placed(&style), children, out);
         let Some(&id) = out.get(first) else { return };
         self.mark(id, marker, &style);
         self.boxes[id].widget = self.widget(n, tag);
@@ -1425,6 +1425,11 @@ impl Builder<'_> {
         s.into()
     }
 
+    /// The style with `display` as the place allows it: an item of a flex or grid container is a block, not a part of a table or a line.
+    fn placed(&self, style: &Rc<Style>) -> Rc<Style> {
+        if self.item { with_display(style, blockify(style.display)) } else { style.clone() }
+    }
+
     /// Tworzy pudełko o rodzaju wynikającym z `display` i porządkuje jego dzieci.
     fn container(&mut self, node: Option<NodeId>, style: Rc<Style>, children: Vec<Id>, out: &mut Vec<Id>) {
         let span = |a| node.and_then(|n| self.doc.attr(n, a)).and_then(|v| v.trim().parse().ok()).unwrap_or(1usize).clamp(1, 1000);
@@ -1716,7 +1721,6 @@ impl Builder<'_> {
                 if b.kind == Kind::Inline {
                     b.kind = Kind::Lines;
                 }
-                self.unpart(c);
                 if self.boxes[c].captioned {
                     // Kontener rozciąga i dzieli całe pudełko, a tabela je wypełnia.
                     let table = self.boxes[c].children.iter().copied().find(|&t| self.boxes[t].kind == Kind::Table);
@@ -1730,26 +1734,6 @@ impl Builder<'_> {
             }
         }
         out
-    }
-
-    /// Wiersz albo grupa wierszy jako element flex lub grid przestaje być częścią tabeli, a z nią pudełka, które ją uzupełniały.
-    fn unpart(&mut self, id: Id) {
-        if !matches!(self.boxes[id].kind, Kind::Row | Kind::RowGroup) {
-            return;
-        }
-        self.boxes[id].kind = Kind::Block;
-        let kids = std::mem::take(&mut self.boxes[id].children);
-        for &k in &kids {
-            if self.boxes[k].node.is_none() && self.boxes[k].style.content.is_none() {
-                self.unpart(k);
-                if matches!(self.boxes[k].kind, Kind::Cell { .. }) {
-                    self.boxes[k].kind = Kind::Block;
-                }
-                self.boxes[k].style = with_display(&self.boxes[k].style, Display::Block);
-            }
-        }
-        let style = self.boxes[id].style.clone();
-        self.boxes[id].children = self.adopt_stray(&style, kids);
     }
 
     /// Uzupełnia brakujące poziomy tabeli, np. komórkę bez wiersza.
