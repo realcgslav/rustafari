@@ -225,17 +225,29 @@
   }
 
   // --- Windows ---
-  /** What a page gets for a window opened in another tab. It can't reach the other page. When it gave no address, it may still give one, once. */
-  const opened = (open, begun) => {
-    const go = (url) => { if (!begun) { begun = true; open(url); } };
-    const location = { assign: go, replace: go, get href() { return 'about:blank'; }, set href(url) { go(url); }, toString: () => 'about:blank' };
-    const nothing = () => {};
-    return { closed: false, opener: null, close() { this.closed = true; }, focus: nothing, blur: nothing, postMessage: nothing, addEventListener: nothing, removeEventListener: nothing, get location() { return location; }, set location(url) { go(url); } };
+  const windows = new Map(), nothing = () => {};
+  /** Another tab, seen by a page that opened it or was opened by it. Its page can't be reached, only told something. */
+  const windowOf = (id) => {
+    if (windows.has(id)) return windows.get(id);
+    const go = (url) => $.farDo(id, 'go', `${url}`);
+    const at = () => $.farURL(id) ?? (() => { throw err('SecurityError', `Blocked a frame with origin "${window.origin}" from accessing a cross-origin frame.`); })();
+    const location = { assign: go, replace: go, reload() { at(); $.farDo(id, 'reload'); }, get href() { return at(); }, set href(url) { go(url); }, toString: at };
+    for (const part of ['origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) Object.defineProperty(location, part, { get: () => new ($.use('URL'))(at())[part], enumerable: true });
+    const w = {
+      get closed() { return !$.farOpen(id); }, get opener() { return null; }, set opener(v) { if (v === null) $.farCut(id); }, length: 0,
+      close() { $.farDo(id, 'close'); }, focus() { $.farDo(id, 'focus'); }, blur: nothing, addEventListener: nothing, removeEventListener: nothing,
+      postMessage(...args) { if (!args.length) throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present."); $.farPost(id, ...args); },
+      get location() { return location; }, set location(url) { go(url); },
+      get document() { const url = at(); return { URL: url, documentURI: url, location, domain: location.hostname }; },
+    };
+    w.window = w.self = w.top = w.parent = w.frames = w;
+    windows.set(id, w);
+    return w;
   };
 
   $.brand(DataTransferItem, DataTransferItemList, DataTransfer, ClipboardItem, Clipboard, GeolocationPositionError, GeolocationPosition, GeolocationCoordinates, Geolocation, MediaDevices, PermissionStatus, Permissions, StorageManager, UserActivation, Lock, LockManager, Scheduler);
   return {
     DataTransferItem, DataTransferItemList, DataTransfer, ClipboardItem, Clipboard, GeolocationPositionError, GeolocationPosition, GeolocationCoordinates, Geolocation, MediaDevices, PermissionStatus, Permissions, StorageManager, UserActivation, Lock, LockManager, Scheduler, scheduler: new Scheduler($),
-    clipboard: new Clipboard($), geolocation: new Geolocation($), mediaDevices: new MediaDevices($), permissions: new Permissions($), storage: new StorageManager($), userActivation: new UserActivation($), locks: new LockManager($), opened
+    clipboard: new Clipboard($), geolocation: new Geolocation($), mediaDevices: new MediaDevices($), permissions: new Permissions($), storage: new StorageManager($), userActivation: new UserActivation($), locks: new LockManager($), windowOf
   };
 })

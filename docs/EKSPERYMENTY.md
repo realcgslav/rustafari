@@ -2400,6 +2400,18 @@ So neither the interpreter, nor storage, nor cloning had become dearer. The 2% c
 
 The rest of the live difference is not work we added. The consent script of that page goes ten times over some 700 vendors with a search inside a search, and does exactly the same ten passes in the browser from before round 1, in the one after it, and in Chrome. A pass takes about 250 ms here and 80 ms in Chrome. The profile of the loop is flat (47% interpreter, 16% searching, 9% calls back), so there was nothing cheap to win. The saved copy of onet.pl has the page's HTML, sheets and inline scripts, but no outside scripts, so it says nothing about those.
 
+At the end of the second round, with everything merged from others, release builds on the same saved copies (million instructions, best of 5):
+
+| | before round 1 | with round 1 | now |
+|---|---:|---:|---:|
+| gazeta.pl without scripts | 759 | 735 | 710 |
+| gazeta.pl with its own scripts | 1200 | 1226 | 1093 |
+| onet.pl | 340 | 338 | 336 |
+| program size, bytes | 30,810,136 | 31,134,808 | 32,010,656 |
+| memory of an empty window, MB (PSS, middle of 3) | 21.9 | 21.9 | 23.2 |
+
+The first number moved by 3% against the table above although the program is the same, so differences of that size say nothing here. The size and the memory grew with the work of everybody, not of this round alone.
+
 **Twelve new pages:** meteo.pl, e-podroznik.pl, biedronka.pl, castorama.pl, mbank.pl, podatki.gov.pl, um.warszawa.pl, elektroda.pl, kwestiasmaku.com, geoportal.gov.pl, otomoto.pl, pepper.pl. What they showed:
 
 - *Hidden inputs were seen* when a page gives all inputs a `display`, as Bootstrap does: seven white squares above the search on e-podroznik.pl, a search form in pieces on um.warszawa.pl. The specification has `!important` there.
@@ -2527,6 +2539,41 @@ The `findIndex` loop took 432 to 458 ms in five runs, against 771 to 871 before,
 - `shift` that moves the start of the array was not built. An array is a plain `Vec` in 57 places, and a type of our own would add a check to every access. A pair of `push` and `shift` costs 0.9 µs with 1,000 elements and 4.7 µs with 10,000 (node `--jitless`: 0.6 and 0.35). With 100,000 it is 60 µs, and node needs 57.
 
 **What is left.** Against node `--jitless` we still need 6.5 times the instructions for `Array.from` of a string, 4 times for a spread call and `for-in`, 3 times for `split('')`, `freeze` and `concat`. On wp.pl an advert sorts elements with `getComputedStyle` in the comparator, about 80 ms.
+
+## 116. Signing in
+
+**The question.** Everybody signs in somewhere every day, and nobody had tested it. No real site was used: a local server plays a site (`localhost`) and an identity provider (`127.0.0.1` on another port, so another site). The same clicks and keys go to our browser and to Chrome 159, and both the pages and the log of requests are compared.
+
+**What already worked like in Chrome:** a form with a hidden token, a refusal with 422, a redirect with 303 and 307, cookies with `SameSite`, `Secure`, `HttpOnly`, `__Host-` and `__Secure-`, a session that lasts after the program is closed and one that must not, a token kept by a script with a rotated refresh cookie, sign-in through another site with a code and PKCE, the same with the answer sent by a form (`form_post`), a dialog, `XMLHttpRequest` with a token from a cookie.
+
+**What didn't:**
+
+| Pattern | Before | Now |
+|---|---|---|
+| "Show password" and back | the caret jumped to the start, so `sec` + `ret` became `retsec` | the caret stays |
+| `autofocus`, two-step forms | no focus, typed text was lost | like Chrome |
+| Sign-in in a small window (`window.open`, `opener`, `postMessage`, `close`) | the window opened, but the two never heard of each other | works, 1 click = 1 window |
+| `BroadcastChannel` and `storage` events between tabs | only inside one tab, `storage` never | works |
+| `Clear-Site-Data` on signing out | ignored | removes the cookies of the site |
+| A form sent to a named window, as payments do | opened in the same tab | goes to that window |
+
+**How windows talk.** Tabs don't share a JavaScript engine, so a page never gets the other window, only an object that can send a message, go to an address, close, and say whether it is closed. The address of the other page can be read from the same origin only. `Cross-Origin-Opener-Policy` and `noopener` cut the tie. A new window starts with a copy of `sessionStorage`, because the page that comes back with the code looks for its verifier there. A tab that waits for a window it opened doesn't go to sleep.
+
+Channels between tabs made one new leak possible: a foreign frame could have recognised itself on two sites. Channels are therefore kept apart by the site on top, like storage.
+
+**What the first version got wrong.** A tab stood there for all the pages in it, and a review found two faults with that one cause:
+
+- An advertisement in a frame could call `open('https://false', 'login')`, or send a form with `target=login`, and so lead the sign-in window of the page around it to a false address. Now a window remembers the origin that opened it. Only a page of that origin in that tab finds it by its name, leads it or closes it. An opaque origin has a number of its own, so it equals only itself.
+- When a frame opened the window, as embedded sign-in buttons do, `opener` was the page around the frame, and the answer went there. Now it is the frame: its inbox, its origin, its address, and `null` once the frame is gone. Another page in the same frame leaves the tie, but gets no power over the window if its origin differs.
+
+A frame can also be led by the window it opened, if both are of one origin. That order goes to the frame by mail, because sending it to the tab would have moved the whole page.
+
+**On purpose different from Chrome:**
+
+- Cookies of a foreign site in a frame are not sent, so signing in silently in a hidden frame answers "login required", as in Safari. Sites then use a redirect.
+- A window can't lead its opener to another address, unless they are of one origin. Chrome allows it, and it is used for phishing.
+
+**What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic, which routers use, only shows the page of the refusal. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
 
 ## Do zbadania
 

@@ -5,6 +5,7 @@ use crate::{
     messages::{self, lock},
     iface::{self, Attr, Method},
     shelf::{self, Place},
+    windows,
     world::{R, arg_text, dom_err, world},
 };
 use rf_js::{Args, HostClass, ObjId, PropKey, Value, Vm};
@@ -15,7 +16,8 @@ const QUOTA: usize = 5 << 20;
 /// The same for `IndexedDB`, which stays in memory while its site is open.
 const DB_QUOTA: usize = 64 << 20;
 
-struct Data(Place);
+/// The place and whether it lasts only as long as the tab.
+struct Data(Place, bool);
 
 struct Storage;
 
@@ -30,16 +32,32 @@ fn text(b: Option<&[u8]>) -> Option<String> {
     b.map(|b| String::from_utf8_lossy(b).into_owned())
 }
 
+/// Changes one value, or removes it, and tells the other pages.
+fn change(vm: &mut Vm, o: Value, k: &str, v: Option<String>) -> R<()> {
+    let m = map(vm, o)?;
+    let old = {
+        let mut m = lock(&m);
+        let old = text(m.get(k.as_bytes()));
+        m.put(k.as_bytes(), v.clone().map(String::into_bytes));
+        old
+    };
+    if old != v {
+        let session = vm.host_data::<Data>(o).is_some_and(|d| d.1);
+        windows::stored(vm, session, Some(k), old, v);
+    }
+    Ok(())
+}
+
 fn put(vm: &mut Vm, o: Value, k: String, v: String) -> R<()> {
     let m = map(vm, o)?;
-    let mut m = lock(&m);
+    let m = lock(&m);
     let old = m.get(k.as_bytes()).map_or(0, |v| k.len() + v.len());
     if m.used() - old + k.len() + v.len() > QUOTA {
         drop(m);
         return Err(dom_err(vm, "QuotaExceededError", &format!("Failed to execute 'setItem' on 'Storage': Setting the value of '{k}' exceeded the quota.")));
     }
-    m.put(k.as_bytes(), Some(v.into_bytes()));
-    Ok(())
+    drop(m);
+    change(vm, o, &k, Some(v))
 }
 
 impl HostClass for Storage {
@@ -69,7 +87,10 @@ impl HostClass for Storage {
             return Ok(None);
         }
         let k = vm.key_text(key);
-        Ok(lock(&*map(vm, this.into())?).put(k.as_bytes(), None).map(|_| true))
+        if lock(&*map(vm, this.into())?).get(k.as_bytes()).is_none() {
+            return Ok(None);
+        }
+        change(vm, this.into(), &k, None).map(|_| Some(true))
     }
     fn keys(&self, vm: &mut Vm, this: ObjId) -> R<Vec<PropKey>> {
         let names: Vec<String> = lock(&*map(vm, this.into())?).keys().filter_map(|k| text(Some(k))).collect();
@@ -101,16 +122,19 @@ fn set_item(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 fn remove_item(vm: &mut Vm, a: Args) -> R {
-    let m = map(vm, a.this)?;
+    map(vm, a.this)?;
     let k = arg_text(vm, &a, 0, "removeItem' on 'Storage")?;
-    lock(&m).put(k.as_bytes(), None);
+    change(vm, a.this, &k, None)?;
     Ok(Value::UNDEFINED)
 }
 fn clear(vm: &mut Vm, a: Args) -> R {
     let m = map(vm, a.this)?;
-    let mut m = lock(&m);
-    let all: Vec<Vec<u8>> = m.keys().cloned().collect();
-    all.iter().for_each(|k| _ = m.put(k, None));
+    let all: Vec<Vec<u8>> = lock(&m).keys().cloned().collect();
+    all.iter().for_each(|k| _ = lock(&m).put(k, None));
+    if !all.is_empty() {
+        let session = vm.host_data::<Data>(a.this).is_some_and(|d| d.1);
+        windows::stored(vm, session, None, None, None);
+    }
     Ok(Value::UNDEFINED)
 }
 
@@ -130,7 +154,7 @@ pub(crate) fn open(vm: &mut Vm, session: bool) -> R {
     };
     let m = shelf::open(origin, tab);
     let proto = iface::proto(vm, "Storage");
-    Ok(vm.new_host_object(Rc::new(Storage), proto, Box::new(Data(m))).into())
+    Ok(vm.new_host_object(Rc::new(Storage), proto, Box::new(Data(m, session))).into())
 }
 
 // --- For `idb.js` ---

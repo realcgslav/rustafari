@@ -78,6 +78,8 @@ pub(crate) struct Live {
     value: Option<String>,
     checked: Option<bool>,
     files: Vec<Picked>,
+    /// What was selected when the field lost the focus, in bytes, from the fixed end to the caret.
+    chosen: (usize, usize),
 }
 
 impl Document {
@@ -132,6 +134,17 @@ impl Document {
 
     pub fn set_value(&mut self, n: NodeId, value: String) {
         self.live.entry(n).or_default().value = Some(value);
+    }
+
+    /// Where the caret of a field nobody writes in will be when it gets the focus again. The text may have changed since.
+    pub fn chosen(&self, n: NodeId) -> (usize, usize) {
+        self.live.get(&n).map_or((0, 0), |l| l.chosen)
+    }
+
+    pub fn choose(&mut self, n: NodeId, from: usize, to: usize) {
+        if self.chosen(n) != (from, to) {
+            self.live.entry(n).or_default().chosen = (from, to);
+        }
     }
 
     /// Pliki wybrane w polu `<input type=file>`.
