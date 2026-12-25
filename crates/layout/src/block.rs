@@ -7,6 +7,7 @@ use crate::{
     grid::justified,
     inline::{Frag, Line, Pieces, spec},
     reuse::{Origins, hash},
+    size::percent,
     tree::{Edges, Id, Kind, Tree, Widget},
     turn::{Recast, Space, Turn},
 };
@@ -81,6 +82,7 @@ pub struct Layout<'a> {
     /// Pierwsze pudełka, które nie zmieściły się obok elementu pływającego albo zeszły pod niego przez `clear`.
     /// Ich górny margines nie należy do rodzica. Wiadomo to dopiero po ułożeniu, więc rodzic układa się wtedy jeszcze raz.
     apart: HashSet<Id>,
+    pub(crate) struts: RefCell<Struts>,
     /// Czy od ostatniego sprawdzenia przybyło czegoś w `apart`.
     parted: bool,
     /// Counts how many times `apart` mattered. The key of a box doesn't tell about it.
@@ -148,7 +150,7 @@ pub(crate) fn packs(kind: &Kind) -> bool {
 
 impl<'a> Layout<'a> {
     pub(crate) fn new(tree: Tree, doc: &'a Document, fonts: &'a Fonts, outline: OutlineOf<'a>, viewport: (f32, f32)) -> Self {
-        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, letters: RefCell::default(), gaps: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), waiting: HashSet::new(), paths: Paths::default(), heights: Default::default(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, apart: HashSet::new(), parted: false, parts: 0, clamp: None, memo: Memo::default(), origins: Origins::default() }
+        Layout { tree, fonts, outline, viewport, pieces: HashMap::new(), lead_pieces: HashMap::new(), doc, letters: RefCell::default(), gaps: RefCell::default(), merged: HashMap::new(), rules: HashMap::new(), flows: Default::default(), fixed: None, around: (viewport.0, Some(viewport.1), false), turned: Recast::default(), space: None, grids: Default::default(), scrolled: &|_| (0.0, 0.0), later: Vec::new(), waiting: HashSet::new(), paths: Paths::default(), heights: Default::default(), trim: false, broken: (Id::MAX, 0.0), from_end: false, packed: false, apart: HashSet::new(), struts: RefCell::default(), parted: false, parts: 0, clamp: None, memo: Memo::default(), origins: Origins::default() }
     }
 }
 
@@ -298,6 +300,27 @@ pub(crate) struct Strut {
     pos: f32,
     neg: f32,
 }
+
+/// Margins that meet, already worked out for boxes with children. Without this each depth of a page would go through
+/// everything under it once more, and thousands of nested boxes would stop the browser.
+#[derive(Default)]
+pub(crate) struct Struts {
+    /// What is above a box, and the width it was worked out for when it depends on that.
+    top: FastMap<Id, (Sight, Option<u32>, (Strut, bool))>,
+    /// What the children of a laid out box leave under it, and whether they are all flat.
+    bottom: FastMap<Id, (Sight, Strut)>,
+    flat: FastMap<Id, (u32, bool)>,
+    /// The number of the present content of `apart`: 0 when it is empty.
+    apart: u32,
+    numbers: u32,
+    /// Grows when laid out boxes change in another way than by a new layout.
+    pub age: u32,
+    /// How many boxes were looked at.
+    pub steps: Cell<usize>,
+}
+
+/// What margins depend on besides the boxes: `apart` or the age, and the elements across all columns.
+type Sight = (u32, bool, usize);
 
 impl Strut {
     fn of(m: f32) -> Self {
@@ -498,6 +521,7 @@ impl Layout<'_> {
 
     fn lay(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
         self.tree.laid += 1;
+        self.forget_struts(id);
         self.tree.boxes[id].placed = false;
         let trim = std::mem::take(&mut self.trim);
         self.set_edges(id, base_w);
@@ -950,37 +974,76 @@ impl Layout<'_> {
         out
     }
 
-    /// Marginesy, które łączą się z górnym marginesem pudełka, i czy pudełko jest puste, czyli przepuszcza je dalej w dół.
-    /// Własnego dolnego marginesu pustego pudełka tu nie ma.
+    /// The margins that join the top margin of a box, and whether the box is empty, so that it lets them through downwards.
+    /// The bottom margin of an empty box itself is not in it.
     pub(crate) fn top_strut(&self, id: Id, base: f32) -> (Strut, bool) {
+        self.strut_above(id, base).0
+    }
+
+    /// `top_strut`, and whether it depends on `base`.
+    fn strut_above(&self, id: Id, base: f32) -> ((Strut, bool), bool) {
+        let sight = {
+            let known = self.struts.borrow();
+            known.steps.set(known.steps.get() + 1);
+            let sight = self.sight(known.apart);
+            if let Some(&(_, room, got)) = known.top.get(&id).filter(|k| k.0 == sight && k.1.is_none_or(|w| w == base.to_bits())) {
+                return (got, room.is_some());
+            }
+            sight
+        };
         let (border, padding, margin) = self.edges(id, base);
         let mut strut = Strut::of(margin.top);
         let b = &self.tree.boxes[id];
+        let s = &b.style;
+        let mut scaled = percent(&s.margin_top) || s.padding_top.has_percent();
         if border.top + padding.top > 0.0 || self.isolates(id) {
-            return (strut, false);
+            return ((strut, false), scaled);
         }
-        let spanner = |c: Id| self.spanner(c) && !b.style.anchors_fixed();
-        // Procentowe marginesy dzieci liczą się od szerokości tego pudełka.
-        let given = |z: &Size| self.border_size(id, z, Some(base), false).map(|w| w - self.extra(id).0);
-        let room = given(&b.style.width).unwrap_or(base - margin.h() - border.h() - padding.h());
-        let base = given(&b.style.max_width).map_or(room, |max| room.min(max));
+        scaled |= s.padding_bottom.has_percent();
+        let spanner = |c: Id| self.spanner(c) && !s.anchors_fixed();
+        // Percentages in the margins of children count from the width of this box, worked out as the layout will do it.
+        let sides = border.h() + padding.h();
+        let given = |z: &Size| if let Size::Len(l) = z { l.resolve_opt(Some(base)).map(|v| if s.border_box { v - sides } else { v }) } else { None };
+        let room = given(&s.width).unwrap_or_else(|| (base - margin.h()).max(0.0) - border.h() - padding.h());
+        let room = given(&s.max_width).map_or(room, |max| room.min(max));
+        let room = given(&s.min_width).map_or(room, |min| room.max(min)).max(0.0);
+        let mut inside = None;
         for &c in b.children.iter().filter(|_| b.kind == Kind::Block) {
             if self.tree.is_out_of_flow(c) || self.tree.is_float(c) {
                 continue;
             }
             if self.apart.contains(&c) || spanner(c) {
-                return (strut, false);
+                inside = Some(false);
+                break;
             }
-            let (inner, empty) = self.top_strut(c, base);
+            let ((inner, empty), deep) = self.strut_above(c, room);
             strut = strut.join(inner);
+            scaled |= deep;
+            inside = Some(empty);
             if !empty {
-                return (strut, false);
+                break;
             }
-            strut = strut.join(Strut::of(self.edges(c, base).2.bottom));
+            scaled |= percent(&self.tree.boxes[c].style.margin_bottom);
+            strut = strut.join(Strut::of(self.edges(c, room).2.bottom));
         }
         let flat = |s: &Size| matches!(s, Size::Auto) || *s == Size::Len(rf_css::Len::ZERO);
-        let empty = border.bottom + padding.bottom == 0.0 && b.marker.is_none() && flat(&b.style.height) && flat(&b.style.min_height);
-        (strut, empty && b.style.aspect_ratio.is_none() && (b.kind == Kind::Block || self.hollow(id)))
+        let empty = || border.bottom + padding.bottom == 0.0 && b.marker.is_none() && flat(&s.height) && flat(&s.min_height) && s.aspect_ratio.is_none();
+        let got = (strut, inside != Some(false) && empty() && (b.kind == Kind::Block || self.hollow(id)));
+        if inside.is_some() {
+            self.struts.borrow_mut().top.insert(id, (sight, scaled.then_some(base.to_bits()), got));
+        }
+        (got, scaled)
+    }
+
+    fn sight(&self, number: u32) -> Sight {
+        (number, self.flows.span.is_some(), self.flows.spanners.len())
+    }
+
+    /// The content of a box is about to change, so what its children leave under it no longer holds.
+    pub(crate) fn forget_struts(&mut self, id: Id) {
+        let known = self.struts.get_mut();
+        known.bottom.remove(&id);
+        known.flat.remove(&id);
     }
 
     /// Czy treść śródliniowa nie utworzy żadnego wiersza.
@@ -1009,27 +1072,55 @@ impl Layout<'_> {
         self.bottom_strut(id).value()
     }
 
-    /// Czy ułożone pudełko jest puste, więc jego marginesy łączą się ze sobą i z sąsiadami.
+    /// Whether a laid out box is empty, so its margins join each other and those next to it.
     fn flat(&self, id: Id) -> bool {
         let b = &self.tree.boxes[id];
-        // Niskie pudełko może mieć w środku wiersz albo osobny kontekst, które tylko z niego wystają.
+        if b.h != 0.0 || self.isolates(id) || !b.lines.is_empty() || b.kind != Kind::Block || b.children.is_empty() {
+            return b.h == 0.0 && !self.isolates(id) && b.lines.is_empty();
+        }
+        let age = {
+            let known = self.struts.borrow();
+            known.steps.set(known.steps.get() + 1);
+            if let Some(k) = known.flat.get(&id).filter(|k| k.0 == known.age) {
+                return k.1;
+            }
+            known.age
+        };
+        // A low box can have a line in it, or a context of its own, which only stick out of it.
         let inner = |&&c: &&Id| !self.tree.is_out_of_flow(c) && !self.tree.is_float(c) && !self.tree.boxes[c].clamped;
-        b.h == 0.0 && !self.isolates(id) && b.lines.is_empty() && (b.kind != Kind::Block || b.children.iter().filter(inner).all(|&c| self.flat(c)))
+        let flat = b.children.iter().filter(inner).all(|&c| self.flat(c));
+        self.struts.borrow_mut().flat.insert(id, (age, flat));
+        flat
     }
 
     /// Pierwsze pudełko `id` ma mieć margines osobny od marginesu rodzica.
     fn part(&mut self, id: Id) {
-        self.parted |= self.apart.insert(id);
+        if self.apart.insert(id) {
+            self.parted = true;
+            let known = self.struts.get_mut();
+            known.numbers += 1;
+            known.apart = known.numbers;
+        }
         self.parts += 1;
     }
 
-    /// Marginesy, które łączą się z dolnym marginesem ułożonego pudełka.
+    /// The margins that join the bottom margin of a laid out box.
     pub(crate) fn bottom_strut(&self, id: Id) -> Strut {
         let b = &self.tree.boxes[id];
-        let mut strut = Strut::of(b.margin.bottom);
-        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || b.closed {
-            return strut;
+        let own = Strut::of(b.margin.bottom);
+        if b.border.bottom + b.padding.bottom > 0.0 || self.isolates(id) || b.kind != Kind::Block || b.closed || b.children.is_empty() {
+            return own;
         }
+        let sight = {
+            let known = self.struts.borrow();
+            known.steps.set(known.steps.get() + 1);
+            let sight = self.sight(known.age);
+            if let Some(k) = known.bottom.get(&id).filter(|k| k.0 == sight) {
+                return own.join(k.1);
+            }
+            sight
+        };
+        let mut strut = Strut::default();
         for &c in b.children.iter().rev() {
             if self.tree.is_out_of_flow(c) || self.tree.is_float(c) || self.tree.boxes[c].clamped {
                 continue;
@@ -1039,7 +1130,8 @@ impl Layout<'_> {
             }
             let empty = self.flat(c);
             if empty && self.tree.boxes[c].cleared {
-                return Strut::of(b.margin.bottom);
+                strut = Strut::default();
+                break;
             }
             strut = strut.join(self.bottom_strut(c));
             if !empty {
@@ -1047,7 +1139,8 @@ impl Layout<'_> {
             }
             strut = strut.join(Strut::of(self.tree.boxes[c].margin.top));
         }
-        strut
+        self.struts.borrow_mut().bottom.insert(id, (sight, strut));
+        own.join(strut)
     }
 
     /// Układa dzieci blokowe jedno pod drugim. Zwraca wysokość treści.
@@ -1168,7 +1261,7 @@ impl Layout<'_> {
             let sides = (origin.0 + margin.left, origin.0 + width - margin.right);
             let mark = floats.len();
             // Ustalenia z poprzedniego układu, np. przy innej szerokości, już nie obowiązują.
-            let known = if first && top_collapses { None } else { Some((std::mem::take(&mut self.apart), self.parts)) };
+            let known = if first && top_collapses { None } else { Some((std::mem::take(&mut self.apart), self.parts, std::mem::take(&mut self.struts.get_mut().apart))) };
             let mut strut = pending.join(self.top_strut(c, width).0);
             // Miejsce i wysokość, na której musi się zmieścić, ustalone w poprzedniej próbie.
             let (mut from, mut tall) = (f32::NEG_INFINITY, 1.0f32);
@@ -1256,7 +1349,7 @@ impl Layout<'_> {
                 break (top, joined);
             };
             if let Some(known) = known {
-                (self.apart, self.parts) = known;
+                (self.apart, self.parts, self.struts.get_mut().apart) = known;
             }
             let bottom = self.bottom_strut(c);
             if self.flat(c) {

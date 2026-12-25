@@ -214,6 +214,7 @@ pub fn layout_start(doc: &Document, cascade: &mut Cascade, state: &State, fonts:
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);
     l.finish_all(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1), false);
     l.restore();
+    l.tree.margins = l.struts.get_mut().steps.get();
     l.settle_left();
     Some(l.tree)
 }

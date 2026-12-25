@@ -99,6 +99,9 @@ pub struct Fetch {
     pub body: Vec<u8>,
     /// Czy odpowiedź z innego serwera wymaga jego zgody (CORS).
     pub cors: bool,
+    /// The mode `same-origin`, see `Request`.
+    pub own: bool,
+    pub dest: &'static str,
     pub credentials: Credentials,
     /// Whether another server has to agree in advance to what forms can't send.
     pub asks: bool,
@@ -112,8 +115,8 @@ pub struct Fetch {
 impl Fetch {
     /// The request of the page at `from`, embedded in the pages `within`.
     pub fn request(self, from: &Url, within: Arc<[Url]>) -> Request {
-        let Fetch { method, headers, body, cors, credentials, asks, redirects, urgent, .. } = self;
-        Request { method, headers, body: body.into(), cors, credentials, asks, redirects, awaited: urgent, within, ..Request::part(self.url, from) }
+        let Fetch { method, headers, body, cors, own, dest, credentials, asks, redirects, urgent, .. } = self;
+        Request { method, headers, body: body.into(), cors, own, dest, credentials, asks, redirects, awaited: urgent, within, ..Request::part(self.url, from) }
     }
 }
 
@@ -391,6 +394,10 @@ pub trait Host {
         Film::default()
     }
     fn film_ask(&mut self, _: NodeId, _: Play) {}
+    /// The picture a film shows now, for drawing it `on` so many pixels, its own size, and whether the page may read it.
+    fn film_picture(&mut self, _: NodeId, _on: Option<(f32, f32)>) -> Option<(Arc<rf_render::Pixels>, (f32, f32), bool)> {
+        None
+    }
     /// The source a script has put behind the film.
     fn film_source(&self, _: NodeId) -> Option<Arc<rf_media::mse::Feed>> {
         None

@@ -727,8 +727,10 @@ fn the_reader_scrolls_while_a_script_runs() {
         }
     }));
     d.browser.wheel(0.0, 100.0, true);
+    assert_eq!((d.browser.page().unwrap().scroll_y(), shown.get()), (470.0, 0.0), "the page moves before anybody asks it");
+    d.browser.tick(Instant::now());
     d.browser.meanwhile.desk = None;
-    assert_eq!(shown.get(), 570.0, "the second movement is on the screen while the page thinks about the first");
+    assert_eq!(shown.get(), 670.0, "the second movement is on the screen while the page thinks about the first");
     assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,2", "and it hears about the second one too");
 }
 
@@ -961,6 +963,190 @@ fn the_reader_scrolls_during_a_layout() {
     }
 }
 
+/// The reader doesn't wait for the second of two layouts either, nor for a chain of short ones.
+#[test]
+fn layouts_in_a_row_let_the_reader_in() {
+    let (mut d, ..) = open("/busy");
+    js(&mut d, "b.insertAdjacentHTML('afterend', '<p>word <b>bold</b>'.repeat(3000)); let n = 0; const small = () => { b.style.height = 100 + ++n % 7 + 'px'; return b.offsetHeight }; 1");
+    run(&mut d, "wait");
+    // How many times somebody asked during a layout and between two layouts.
+    let count = |d: &mut Driver, code: &str| {
+        let seen = Rc::new(Cell::new((0, 0)));
+        let (out, waiting) = (seen.clone(), d.browser.meanwhile.waiting.clone());
+        waiting.store(true, Ordering::Relaxed);
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+            let (within, between) = out.get();
+            out.set(if b.glancing() { (within + 1, between) } else { (within, between + 1) });
+        }));
+        js(d, code);
+        d.browser.meanwhile.desk = None;
+        seen.get()
+    };
+    // The first layout makes no commands, because nobody paints it, and the second one computes all styles.
+    let (within, _) = count(&mut d, "small(); document.head.insertAdjacentHTML('beforeend', '<style>p { color: red }</style>'); b.offsetHeight");
+    assert!(within > 50, "{within}");
+    let (_, between) = count(&mut d, "for (let i = 0; i < 30; i++) small(); 1");
+    assert!(between >= 25, "{between}");
+}
+
+/// A frame or an area that comes under the mouse doesn't take the wheel away from a page that is already scrolling.
+#[test]
+fn the_wheel_stays_with_the_page() {
+    for smooth in [true, false] {
+        let (mut d, base, _) = open("/busy");
+        let area = "<div id=box style='position:absolute;left:600px;top:200px;width:200px;height:400px;overflow:auto'><p style='height:3000px'>in</div>";
+        js(&mut d, &format!("b.insertAdjacentHTML('afterend', `{area}<iframe id=f src={base}/dluga style='position:absolute;left:300px;top:200px;width:200px;height:400px;border:0'></iframe>`); 1"));
+        run(&mut d, "wait");
+        for (x, inside) in [(400.0, "f.contentWindow.scrollY"), (700.0, "box.scrollTop")] {
+            js(&mut d, "scrollTo(0, 0)");
+            let wheel = |d: &mut Driver, dy: f32| {
+                d.browser.wheel(0.0, dy, smooth);
+                run(d, "watch 0.02");
+            };
+            run(&mut d, &format!("move {x} 100"));
+            for _ in 0..5 {
+                wheel(&mut d, 60.0);
+            }
+            run(&mut d, "watch 0.3");
+            assert_eq!((js(&mut d, "scrollY"), js(&mut d, inside)), ("300".into(), "0".into()), "{smooth} {inside}");
+            // The mouse has moved, so what is under it now gets the next one.
+            run(&mut d, &format!("move {x} 101"));
+            wheel(&mut d, 60.0);
+            run(&mut d, "watch 0.3");
+            assert_eq!((js(&mut d, "scrollY"), js(&mut d, inside)), ("300".into(), "60".into()), "{smooth} {inside}");
+        }
+    }
+}
+
+/// Whoever draws holds the window, so a script that runs then must not lead back to it.
+#[test]
+fn drawing_never_serves_the_window() {
+    let (mut d, ..) = open("/busy");
+    js(&mut d, "let heard = 0; b.style.cssText = 'position:absolute;top:600px;height:300px;width:400px'; addEventListener('mousemove', () => { heard++; long(20) }); addEventListener('mouseover', () => { heard++; long(20) }); document.body.insertAdjacentHTML('beforeend', '<p style=\"margin:0\">' + 'text '.repeat(150) + '<p style=\"margin:0\">more'.repeat(300)); 1");
+    run(&mut d, "move 300 300");
+    let drawing = Rc::new(Cell::new(false));
+    let (held, waiting) = (drawing.clone(), d.browser.meanwhile.waiting.clone());
+    let served = Rc::new(Cell::new(0));
+    let count = served.clone();
+    d.browser.meanwhile.desk = Some(Rc::new(move |_, _| {
+        assert!(!held.get(), "a script runs while the window is being drawn");
+        count.set(count.get() + 1);
+    }));
+    waiting.store(true, Ordering::Relaxed);
+    let js_heard = |d: &mut Driver| d.browser.page_mut().unwrap().eval("heard").unwrap();
+    let frames = |d: &mut Driver, n: usize| {
+        for _ in 0..n {
+            d.browser.tick(Instant::now());
+            d.browser.animate();
+            let (w, h) = d.browser.pixels();
+            let mut px = vec![0; w * h];
+            drawing.set(true);
+            let before = js_heard(d);
+            d.browser.draw(&mut px, 0);
+            assert_eq!(js_heard(d), before, "a script runs in the middle of drawing");
+            drawing.set(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // The button comes under the still mouse when the glide of the key ends.
+    let before = js(&mut d, "heard");
+    for _ in 0..8 {
+        d.browser.key(rf_engine::Key::Down);
+    }
+    frames(&mut d, 90);
+    assert_ne!(js(&mut d, "heard"), before, "the page hears what lies under the mouse now");
+    // A selection pulled below the window scrolls the page in every frame.
+    d.browser.moved((600.0, 400.0));
+    d.browser.press(false);
+    d.browser.moved((600.0, 720.0));
+    let from = d.browser.page().unwrap().scroll_y();
+    frames(&mut d, 20);
+    d.browser.release(false);
+    d.browser.meanwhile.desk = None;
+    assert!(d.browser.page().unwrap().scroll_y() > from, "the selection pulls the page");
+    assert!(served.get() > 0);
+}
+
+/// A page that nests anything thousands of times gets an error or nothing at all. It must not run out of stack, because that
+/// ends the program with all its tabs.
+#[test]
+fn nothing_a_page_nests_ends_the_program() {
+    let (mut d, ..) = open("/busy");
+    js(&mut d, "const style = (s) => { const e = document.createElement('style'); e.textContent = s; document.head.append(e); return b.offsetWidth }; 1");
+    for code in [
+        "style('a{'.repeat(20000))",
+        "style('@media all{'.repeat(20000) + '#b{width:9px}')",
+        "style('#b{height:' + 'calc('.repeat(20000) + '1px')",
+        "style('#b{height:calc(' + '('.repeat(20000) + '1px')",
+        "style('#b{height:' + 'min(1px,'.repeat(20000) + '1px')",
+        "style('#b{height:' + 'var(--a,'.repeat(3000) + '1px')",
+        "style('#b{color:' + 'color-mix(in srgb,red,'.repeat(20000))",
+        "style(':is('.repeat(20000) + 'a' + ')'.repeat(20000) + '{color:red}')",
+        "try { b.matches(':not('.repeat(20000) + 'a') } catch (e) { e.name }",
+        "CSS.supports('('.repeat(20000) + 'color:red')",
+        "CSS.supports('not ('.repeat(20000) + 'color:red')",
+        "matchMedia('('.repeat(20000) + 'width>0').matches",
+    ] {
+        js(&mut d, &format!("{code}; 1"));
+    }
+    assert_eq!(js(&mut d, "style('#b{height:' + 'calc('.repeat(50) + '77px' + ')'.repeat(50) + ' !important}'); b.offsetHeight"), "77", "what is only deep still works");
+    // Frames in frames, from a function that calls itself, and side by side.
+    js(&mut d, "let made = 0; const deeper = (w) => { const f = w.document.createElement('iframe'); w.document.body.append(f); if (f.contentWindow) { made++; deeper(f.contentWindow) } }; deeper(window)");
+    assert_eq!(js(&mut d, "made"), "64");
+    js(&mut d, "const beside = () => { document.body.append(document.createElement('iframe')); beside() }; try { beside() } catch {} 1");
+    run(&mut d, "wait");
+    assert_eq!(js(&mut d, "1 + 1"), "2");
+}
+
+/// The page answers slower than the reader acts. Its answers must follow one another and not nest, or the stack runs out.
+#[test]
+fn answers_to_the_reader_do_not_nest() {
+    type Act = fn(&mut Browser);
+    const COUNT: usize = 120;
+    let acts: [(&str, Act); 7] = [
+        ("wheel", |b| b.wheel(0.0, 3.0, true)),
+        ("smooth wheel", |b| b.wheel(0.0, 3.0, false)),
+        ("scrolling key", |b| b.key(rf_engine::Key::Down)),
+        ("letter", |b| b.key(rf_engine::Key::Text("a".into()))),
+        ("released key", |b| b.key_up(&rf_engine::Key::Down)),
+        ("mouse", |b| b.moved((300.0 + b.mouse.0 % 7.0 + 1.0, 300.0))),
+        ("click", |b| {
+            b.press(false);
+            b.release(false);
+        }),
+    ];
+    for (name, act) in acts {
+        let (mut d, ..) = open("/busy");
+        run(&mut d, "move 300 300");
+        js(&mut d, "for (const k of ['wheel', 'scroll', 'keydown', 'keyup', 'mousemove', 'mousedown', 'mouseup', 'click']) addEventListener(k, () => long(3), { passive: true }); 1");
+        let waiting = d.browser.meanwhile.waiting.clone();
+        waiting.store(true, Ordering::Relaxed);
+        // How deep the stack is at each action, from the first one.
+        let seen = Rc::new(RefCell::new(Vec::<usize>::new()));
+        let out = seen.clone();
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+            let mark = 0u8;
+            if out.borrow().len() < COUNT && !b.glancing() {
+                out.borrow_mut().push(&raw const mark as usize);
+                act(b);
+            }
+        }));
+        act(&mut d.browser);
+        for _ in 0..4 * COUNT {
+            if seen.borrow().len() >= COUNT {
+                break;
+            }
+            d.browser.tick(Instant::now());
+            d.draw();
+        }
+        d.browser.meanwhile.desk = None;
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), COUNT, "{name}");
+        let deep = seen.iter().max().unwrap() - seen.iter().min().unwrap();
+        assert!(deep < 200_000, "{name}: the stack grew by {deep} bytes in {COUNT} actions");
+    }
+}
+
 /// A key that scrolls does it at once, unless the page has kept it for itself before.
 #[test]
 fn keys_scroll_while_a_script_runs() {
@@ -1009,6 +1195,9 @@ fn the_page_hears_about_the_wheel_afterwards() {
     };
     assert_eq!(turn(&mut d), "150,150");
     js(&mut d, "keep = true");
+    d.browser.wheel(0.0, 10.0, true);
+    assert_eq!(js(&mut d, "scrollY"), "160", "as in Chrome, a page can't stop a movement that it let begin");
+    run(&mut d, "move 401 400");
     d.browser.wheel(0.0, 10.0, true);
     assert_eq!(turn(&mut d), "0,150");
 }
@@ -1671,6 +1860,63 @@ fn settings_work_at_once_and_next_time() {
     run(&mut d, "key Ctrl+,\nclick #start0");
     d.browser.finish();
     assert_eq!(std::fs::read_to_string(place.0.join("dane/tabs")).unwrap(), "");
+}
+
+/// Session cookies last as long as the tabs do.
+#[test]
+fn a_session_comes_back_with_its_tabs() {
+    let ((base, _), place) = (server(), Place::new("session"));
+    let file = place.0.join("dane/cookies-session");
+    let cookie = |d: &Driver| d.browser.loader.client().cookies(&rf_net::Url::parse(&base).unwrap());
+    let set = |d: &mut Driver, on: bool| run(d, &format!("key Ctrl+,\nclick #start{}\nkey Escape", u8::from(on)));
+    let start = || {
+        let mut d = place.driver();
+        d.browser.restore();
+        d
+    };
+    // Waits for the save in the background, as nothing here may depend on a tidy end.
+    let until = |d: &mut Driver, there: bool| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while file.exists() != there && Instant::now() < end {
+            run(d, "watch 0.05");
+        }
+        assert_eq!(file.exists(), there);
+    };
+    let mut d = start();
+    run(&mut d, &format!("open {base}/ciastka"));
+    set(&mut d, true);
+    until(&mut d, true);
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    d.browser.finish();
+    let mut d = start();
+    assert_eq!(cookie(&d), "trwale=1; sesja=1");
+    // Another window that turns it off speaks for this one too, whatever this one saves later.
+    let mut other = start();
+    set(&mut other, false);
+    until(&mut other, false);
+    other.browser.finish();
+    d.browser.loader.client().set_cookie(&rf_net::Url::parse(&base).unwrap(), "more=1");
+    d.browser.finish();
+    assert!(!file.exists());
+    assert_eq!(cookie(&start()), "trwale=1");
+    // Deleting takes them as well.
+    let mut d = start();
+    set(&mut d, true);
+    run(&mut d, &format!("open {base}/ciastka"));
+    d.browser.finish();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("sesja"));
+    let mut d = start();
+    d.browser.clear("cookies");
+    d.browser.finish();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+    assert_eq!(cookie(&start()), "");
+    // What was left by a run that ended badly goes away at the next start, before any page.
+    std::fs::write(&file, "secret").unwrap();
+    std::fs::write(file.with_extension("new"), "secret").unwrap();
+    std::fs::write(place.0.join("dane/settings"), "").unwrap();
+    drop(place.driver());
+    assert!(!file.exists() && !file.with_extension("new").exists());
 }
 
 #[test]
@@ -2965,4 +3211,136 @@ fn signing_in_to_a_router() {
     let mut d = place.driver();
     run(&mut d, &format!("open {a}/again\nwait"));
     assert_eq!(got(&seen, "/again").as_deref(), Some("-"));
+}
+
+/// A server that notes what `Sec-Fetch-*` say about every request, and empties what a site keeps when asked for `/clear`.
+fn curious() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let lines: Vec<String> = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let Some(path) = lines.first().and_then(|l| l.split(' ').nth(1)) else { return };
+                let told = |n: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("Sec-Fetch-{n}: "))).unwrap_or("-");
+                log.lock().unwrap().push(format!("{path} {} {} {} {}", told("Site"), told("Mode"), told("Dest"), told("User")));
+                let (name, rest) = path.split_once('?').unwrap_or((path, ""));
+                let (head, body) = match name {
+                    "/parts" => ("", format!("<!doctype html><title>parts</title><link rel=stylesheet href=/css><style>@font-face {{ font-family: f; src: url(/font) }} p {{ font-family: f }}</style><p>x<img src=/img><img src='{rest}/far'>\
+                        <svg><use href='/svg#a' /></svg><iframe src=/frame></iframe><iframe sandbox srcdoc='<img src=/alone>'></iframe><iframe sandbox src=/box></iframe><script src=/js></script><script type=module src=/mod></script>\
+                        <script>fetch('/fetch'); new Worker('/worker'); setTimeout(() => location.href = '/moved', 300)</script>")),
+                    "/worker" => ("Content-Type: text/javascript\r\n", "importScripts('/imported'); fetch('/from-worker'); import('/late-mod')".into()),
+                    "/js" | "/mod" | "/imported" | "/late-mod" => ("Content-Type: text/javascript\r\n", String::new()),
+                    "/hop" => {
+                        _ = write!(s, "HTTP/1.1 302 x\r\nConnection: close\r\nContent-Length: 0\r\nLocation: {rest}\r\n\r\n");
+                        return;
+                    }
+                    "/links" => ("", format!("<!doctype html><title>links</title><a id=own href=/own>own</a> <a id=round href='{rest}'>round</a> <a id=file href=/file download>file</a> <button id=again onclick='location.reload()'>again</button>")),
+                    // The picture is found ahead, while the rest of the page is still coming.
+                    "/box" => ("", format!("<!doctype html><img src=/boxed>{}", " ".repeat(100_000))),
+                    "/still" => ("", "<!doctype html><title>still</title><a id=on href=/on>on</a>".into()),
+                    "/clear" => ("Clear-Site-Data: \"storage\"\r\n", "<!doctype html><title>clear</title><script>1</script>".into()),
+                    _ => ("", "<!doctype html><title>page</title><script>1</script>".into()),
+                };
+                _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n{head}Content-Length: {}\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn servers_learn_who_asks_and_what_for() {
+    let place = Place::new("asks");
+    let ((a, seen), (b, other)) = (curious(), curious());
+    let b = b.replace("127.0.0.1", "localhost");
+    let mut d = place.driver();
+    // The last request for the path, which has to come.
+    let got = |log: &Arc<Mutex<Vec<String>>>, path: &str| {
+        let find = || log.lock().unwrap().iter().rev().find_map(|l| l.strip_prefix(&format!("{path} ")).map(str::to_owned));
+        let end = Instant::now() + Duration::from_secs(10);
+        while find().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        find().unwrap_or_else(|| panic!("{path} was not asked for"))
+    };
+    let near = |log: &Arc<Mutex<Vec<String>>>, path: &str, want: &str| assert_eq!(got(log, path), want, "{path}");
+    run(&mut d, &format!("open {a}/parts?{b}\nwait\nwatch 1.5"));
+    near(&seen, &format!("/parts?{b}"), "none navigate document ?1");
+    for (path, want) in [
+        ("/css", "same-origin no-cors style -"),
+        ("/font", "same-origin cors font -"),
+        ("/img", "same-origin no-cors image -"),
+        ("/svg", "same-origin same-origin image -"),
+        ("/frame", "same-origin navigate iframe -"),
+        ("/alone", "cross-site no-cors image -"),
+        ("/js", "same-origin no-cors script -"),
+        ("/mod", "same-origin cors script -"),
+        ("/fetch", "same-origin cors empty -"),
+        ("/worker", "same-origin same-origin worker -"),
+        ("/imported", "same-origin no-cors script -"),
+        ("/from-worker", "same-origin cors empty -"),
+        ("/late-mod", "same-origin cors script -"),
+        // The page went there by itself.
+        ("/moved", "same-origin navigate document -"),
+    ] {
+        near(&seen, path, want);
+    }
+    let boxed: Vec<String> = seen.lock().unwrap().iter().filter(|l| l.starts_with("/boxed ")).cloned().collect();
+    assert!(!boxed.is_empty() && boxed.iter().all(|l| l == "/boxed cross-site no-cors image -"), "{boxed:?}");
+    near(&other, "/far", "cross-site no-cors image -");
+    // A link the reader follows, and one that leads back through a foreign server.
+    let links = format!("{a}/links?{b}/hop?{a}/back");
+    run(&mut d, &format!("open {links}\nwait\nclick #own\nwait"));
+    near(&seen, "/own", "same-origin navigate document ?1");
+    run(&mut d, &format!("open {links}\nwait\nclick #round\nwait"));
+    near(&seen, "/back", "cross-site navigate document ?1");
+    run(&mut d, &format!("open {a}/still\nwait\nclick #on\nwait"));
+    near(&seen, "/on", "same-origin navigate document ?1");
+    run(&mut d, &format!("open {links}\nwait\nclick #round\nwait"));
+    // Loading again keeps the page the step came from, but doesn't go round once more.
+    seen.lock().unwrap().clear();
+    run(&mut d, "key F5\nwait");
+    near(&seen, "/back", "same-origin navigate document ?1");
+    run(&mut d, &format!("open {links}\nwait\nclick #file\nwatch 0.3"));
+    near(&seen, "/file", "same-origin navigate empty -");
+    seen.lock().unwrap().clear();
+    run(&mut d, "click #again\nwait\nwatch 0.3");
+    near(&seen, links.strip_prefix(&a).unwrap(), "same-origin navigate document ?1");
+    // So does a link opened with the middle button.
+    seen.lock().unwrap().clear();
+    run(&mut d, "middle #own\nwatch 0.5");
+    near(&seen, "/own", "same-origin navigate document ?1");
+}
+
+#[test]
+fn a_server_empties_what_its_site_keeps() {
+    let place = Place::new("clear");
+    let (a, _) = curious();
+    let b = a.replace("127.0.0.1", "localhost");
+    let mut d = place.driver();
+    let count = |d: &mut Driver| js(d, "[localStorage.length, sessionStorage.length].join()");
+    for base in [&a, &b] {
+        run(&mut d, &format!("open {base}/x\nwait"));
+        js(&mut d, "localStorage.a = 1; sessionStorage.a = 1");
+        assert_eq!(count(&mut d), "1,1");
+    }
+    run(&mut d, &format!("open {a}/clear\nwait"));
+    assert_eq!(count(&mut d), "0,0");
+    // It stays empty after the program, and nobody else lost anything. A new thread has only what is on the disk.
+    d.browser.finish();
+    let mut later = |base: &str| {
+        std::thread::scope(|s| {
+            let run_again = || {
+                let mut d = place.driver();
+                run(&mut d, &format!("open {base}/x\nwait"));
+                count(&mut d)
+            };
+            s.spawn(run_again).join().unwrap()
+        })
+    };
+    assert_eq!((later(&a), later(&b)), ("0,0".into(), "1,0".into()));
 }

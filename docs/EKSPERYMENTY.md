@@ -2683,7 +2683,9 @@ Worth another look when 4K films or a laptop on battery matter. Power was not me
 
 **Two older faults found on the way.**
 - *A jump to a place that hadn't come yet lost a picture.* Moving a silent film before playing it could hang for ever at "seeking", or show a later key picture: a jump to 3 s led to the picture of 4 s. The sign that tells a waiting reader to give up also hit the first read at the new place, and that read was the picture all others build on. With sound it was often a packet of sound that got lost, so nobody noticed.
-- *A looping film in a covered window sometimes woke its decoder for a second*, about 16 pictures nobody saw. The jump back to the start came while the clock was telling the page of the end, and the clock took it for a need of the decoder. Two tests had failed once on a busy computer. One was caught at it, and for the other it is the likely reason. They now ask whether the decoder rests instead of waiting a fixed time.
+- *A looping film in a covered window sometimes woke its decoder for a second*, about 16 pictures nobody saw. The jump back to the start came while the clock was telling the page of the end, and the clock took it for a need of the decoder. A test caught it on a busy computer. It now asks whether the decoder rests instead of waiting a fixed time.
+- *A resting film counted one picture too many.* `a_film_played_in_the_background_rests` went on failing, about once in many full runs, and the reason first given here for it was wrong. Nothing woke the decoder. Between the moment it is sent away and the moment its line is cut, a little later, a picture could still come in. It lay there until the film reached its end, where the clock stops dozing until the page jumps back, and was then shown. The test looked for 1.5 s and the end came after 1.96 s, so it failed only when the computer stretched the wait. 60 runs under load on purpose never showed it. With the gap widened to 50 ms and a look of 2.5 s, 60 of 60 runs failed, and none of 60 after the repair: a decoder that is sent away ends its turn, so whatever it still says is old. The test looks for 2.5 s now, and another one hands over a late picture directly.
+- *The bar went on saying "loading" when a film was the last thing a page waited for.* The red line and the ✕ in place of the reload button stayed until something else changed the bar: every time on a page with a film and no scripts, now and then on others. Events of films don't repaint the bar, which was done here to save work, and one of them ends the waiting. It showed as a test that failed once on a busy computer, with different pixels in the toolbar (`a_film_that_skips_the_page_looks_the_same`). The test was right.
 
 ## 119. Synchronous requests, frames that keep their page, and `arguments` without an object
 
@@ -2875,7 +2877,170 @@ So registers, five times faster than running the bytes here, although Wizard sho
 
 *What it won't give.* Google Earth and large games will be too slow to use, and Earth needs WebGL too. The gain is for small modules: passwords, compression, pictures, documents.
 
-## 123. Changes that can't get out of their element
+## 123. Films on a canvas, sound without a container, shadows, and the three browsers next to each other
+
+**`drawImage` and `createImageBitmap` take a film.** Pages make previews and thumbnails this way, often from a film that is never on the page. Ours makes no pixels for a film nobody sees, so the script now asks for them: the player remembers the size for two seconds, and a paused film decodes its picture once more. The first call waits for that, at most 300 ms, and draws nothing when that is too short. A film drawn small is halved step by step first, like photos, so it doesn't flicker with single pixels.
+
+**What another server sent stays secret.** A canvas with such a film can't be read, unless the server agrees (`crossorigin`). An address that leads to another server and back counts as foreign too, because the other server chose where it ends. Pictures had this gap before: `<img>` looked only at the last address. The request now carries a mark that `Client` sets.
+
+**MP3 and AAC without a container in `SourceBuffer`.** Such frames say nothing about time, so they are heard in the order in which they come, and `mode` can't be `segments`. ID3 tags, the frame that only describes the file, and up to 128 kB of rubbish are skipped. 40,000 damaged files ended without a crash.
+
+**`mediasource-duration.html` passed 3 or 4 times out of 12, now 11 of 12.** After a shorter `duration` the page asked whether the film stands beyond the new end, but the player had sometimes moved it there already. Now it asks first. The one failure left was not looked into.
+
+**Shadows of boxes.** Each pixel of a blurred shadow was counted anew in every frame that touched it. Now it is counted once. How dark a pixel is depends only on the distance from the edges, so the four corners with one row and one column between them are enough for a box of any size, and boxes with the same corners and blur share them. One byte per pixel will do, because painting rounds to 1/255 anyway. At most 512 kB is kept for one shadow and 4 MB for all, and only while the last frame uses them. Larger ones are counted each time.
+
+A page with nine cards of 380x180 px, corners of 12 px and a blur of 40 px, all of it painted again in each frame, millions of instructions per frame without the 2.8 for the rest of the page:
+
+| | |
+|---|---:|
+| before | 270 |
+| kept, pixel by pixel | 39 |
+| kept, a stretch at a time | 9.5 |
+| kept, a true blur | 9.2 |
+
+The memory of that page went from 29.4 to between 29.7 and 30.0 MB.
+
+*First with the same pixels, then with better ones.* The first version gave exactly the old pixels: 0 of 3.8 million were different. Only then did a look at the picture show that the old ones were wrong. The distance from a round corner was a rough one, and it jumped where the corner begins, so large shadows had square seams at their corners. Now the shadow is what the specification asks for, a box under a Gaussian blur: exact along the rows, and down the columns a sum of strips that are thinnest at the tip of a corner. Six kinds of boxes are within 1.5 of 255 of a slow reference from a blur of 5 px up. Against Chrome, on a page with seven kinds of shadows:
+
+| | before | now |
+|---|---:|---:|
+| mean difference of 255 | 1.92 | 0.65 |
+| pixels more than 8 apart | 7.06% | 0.06% |
+
+What is left are single pixels on round edges.
+
+*What didn't work.* Adding the width of a pixel to the blur made straight edges worse, 8 of 255 instead of 4 at a blur of 2 px, because they lie on whole pixels already.
+
+**Next to the others again.** The same way of measuring as in section 101: local pages, no windows, no graphics card, no sound, whole process trees, release build, the three browsers in turn. The computer was busy (load 21 to 30), the same for all. The middle one of three runs:
+
+| | Rustafari | Chromium | Firefox |
+|---|---:|---:|---:|
+| 720p30 H.264, part of a core | 24% | 23% | 106% |
+| 1080p60 H.264 | 105% | 88% | 161% |
+| 720p30 drawn on a 640 px canvas | 54% | 54% | 119% |
+| Memory (PSS), 720p30 | 106 MB | 390 MB | 703 MB |
+| Memory (PSS), 1080p60 | 169 MB | 444 MB | 696 MB |
+| Memory (PSS), canvas | 94 MB | 844 MB | 668 MB |
+| Dropped of 480, 1080p60, three runs | 0, 0, 0 | 12, 1, 2 | 20, 15, 20 |
+| First counted picture after `play()`, 720p30 | 52 ms | 6 ms | 156 ms |
+
+In section 101 it was 45% against 20% at 720p, and 164% against 82% at 1080p60. Now 720p costs the same as in Chromium with about a quarter of the memory, and 1080p60 still a fifth more. The first picture comes 30 to 50 ms later than in Chromium, because our decoder starts only when somebody wants to see the film.
+
+This doesn't say how it is in a window. There the others decode and compose with the graphics card, and all three also pay for showing the picture. Browsers in windows were not compared.
+
+## 124. Who asks and what for, and a server that empties its data
+
+**`Sec-Fetch-*`.** Servers use these four headers to refuse requests forged by another site. We sent none. The reference was Chrome 159 with a local server on three origins (own, same site, foreign): 145 kinds of requests, with redirects between the origins, links, forms, scripts with and without a click, loading again and going back, frames, sandboxes and workers.
+
+| Compared kinds | Count |
+|---|---|
+| different before | 126 of 128 |
+| different now | 12 of 145 |
+
+The twelve that are left:
+
+| Kind | Ours | Chrome |
+|---|---|---|
+| WebSocket (2) | `websocket`, `empty`, as the specification says | nothing |
+| `<object>` and `<embed>` with a page (2) | first tried as a picture, then asked for as a page, so the server gets two requests | one request |
+| `SharedWorker`, `<track>`, the manifest (3) | not asked for at all | asked for |
+| the site icon after loading again (5) | kept | asked for again |
+
+- A redirect is remembered: own → foreign → own is `cross-site`. The page that typed the address is `none`, also after a redirect.
+- `Sec-Fetch-User` needs the reader's click within the last five seconds, or the reader's own act in our interface. It isn't sent when a page moves by itself.
+- They go only over connections nobody can listen to (HTTPS and the own computer), as the specification says. A page on a router gets none.
+- Our cache takes `Vary: Sec-Fetch-Dest` seriously, so things fetched ahead carry the same words as the later real request.
+- Three faults came out of the comparison. The parts of a sandboxed page were fetched ahead in the name of its server, with its cookies, and then once more without them. `location.reload()` repeated the request of whoever had led to the page. An outside drawing in `<use>` followed redirects to foreign servers.
+
+**`Clear-Site-Data`** emptied only cookies and logins. Now `"storage"` empties `localStorage`, `IndexedDB` and `sessionStorage` of all tabs, `"cache"` the cached answers, and `"*"` everything. It happens before anybody gets the answer, so the next script sees the empty storage. A server shown inside a page of another site can empty only what it keeps there. Requests without credentials change nothing. Thirteen steps on two origins gave the same results as Chrome. `"executionContexts"` and `"clientHints"` are ignored.
+
+**The two unknown causes from section 120** are both outside the browser:
+
+- *The row of the clinic.* The page chooses its layout by `screen.availWidth`, and Chrome without a window says 800 px, so it was Chrome that got the layout for phones. Read from the page's code and the numbers both browsers gave. A second run with a real screen got an empty page, so there is no direct proof. Comparisons now give Chrome a screen of 1920x1080.
+- *The shop's `undefined (reading 'prototype')`.* The page reads `window.HIncludeElement.prototype`, which nothing on it defines in the scripts we could read, catches the error itself and prints it. Any browser would.
+
+## 125. Session cookies last as long as the tabs
+
+A site that signs in with a cookie without a date forgot the reader at every start, even when the browser brought the last tabs back. Chrome and Firefox keep such cookies then. Now we do too, only with the setting "Last tabs".
+
+- They have a file of their own, `cookies-session`, with the same rules as the other: readable by the owner only, replaced whole, shared by several windows under a lock. Turning the setting off is then the removal of one file, and the start doesn't have to read anything to know that nothing was left.
+- *The setting on the disk decides at every save.* A window that still remembers "on" would otherwise bring the file back after another window has turned it off.
+- With the setting off nothing is noted or written. A file left by a run that ended badly goes away at the start, before any page.
+- "Cookies and site data", `Clear-Site-Data` and a server that takes a cookie back empty both files. Logins of HTTP Basic stay in memory only.
+- *What it costs the reader:* with "Last tabs" on, "until the browser closes" no longer means that. A site's own sign-out still works, and so does deleting cookies.
+
+## 126. The longest wait, and whatever can nest
+
+**Question.** The median wait for the wheel on wp.pl was fine, and yet once in every ride the page stood still for 0.1 to 0.9 s. What runs then? And after a page had nested the postponed wheel until the program died (section 117), what else can a page nest?
+
+**The longest wait on wp.pl** had four causes, each found from a trace of what was refused to the reader and why:
+
+- *The finished picture had lost its commands.* While a layout builds its boxes, the reader moves the picture of the layout before it (section 114). When a script asks for two layouts in a row, nobody has painted the first one, so it has no commands yet, and the whole second layout, 110 to 210 ms with all styles, passed with nothing to show. A background in SVG that had just arrived emptied the list too, at the very beginning of the layout. Now the commands are made before a layout that is going to be long, about 2 ms.
+- *A script was asked for a pause after a hundred native calls*, however long they took. A chain of small layouts of 5 to 10 ms each let nobody in for up to 0.4 s. A layout now tells the engine to ask at the next occasion.
+- *A frame under the mouse took the wheel over.* The wheel over a frame that scrolls has to wait for the end of a layout, and advertisements pass under the mouse all the time. As in Chrome, a gesture that scrolls the page goes on scrolling it until the fingers lift, the mouse moves or half a second passes. This also is what the reader expects.
+- *The wheel waited for what had been put off before it.* `catch_up` and the page's own listener came before the movement. A page that is already scrolling now moves first and hears about it afterwards. It can't stop a movement that it has let begin, as in Chrome.
+
+12 rounds by turns, `--drive`, consent dialog removed by a local script, load 14 to 22, ms:
+
+| | median wait | 95% | longest wait: median of rounds | highest |
+|---|---|---|---|---|
+| `ride 15 10` before | 13.7 | 28.2 | 252 | 616 |
+| now | 12.6 | 21.6 | 45 | 91 |
+| `ride 60 4` before | 11.0 | 27.9 | 64 | 250 |
+| now | 10.4 | 24.0 | 42 | 72 |
+
+What remains are 50 ms at the beginning of a layout with new sheets, before it builds its first box, and the first picture with new fonts.
+
+**What a page can nest.** 40 pages that call themselves through the browser's own code: clicks, events, focus, custom elements, frames, `document.write`, getters, sorting with a function that sorts, and so on. Scripts stop at the engine's own limit everywhere. Four things ended the whole program with a stack overflow: about 400 frames made by a function that calls itself for each of them, and 20,000 nested rules, `calc()` or `:not()` in CSS. Frames now go 64 deep, brackets in CSS 200. Conditions of `@supports` have the same limit. The page's scripts no longer run in the middle of drawing either: at the end of a glide, while a selection pulls the page, and when the window changes its size. A script that measured something there led back to the window that was being drawn, and that is a panic.
+
+Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s. (The first is mended in section 127.)
+
+**Ten minutes in a hidden window** on each page: fingers, held arrows, letters in the address bar and Home, 25 rounds. No crash and no panic in any of them.
+
+| | memory (PSS), start to end, MB | gap between pictures, fingers: median / 95% / worst, ms | held arrow | letter to picture |
+|---|---|---|---|---|
+| wp.pl | 114 → 175, still growing | 20.5 / 38.6 / 200 | 20.7 / 35.5 / 279 | 9.9 / 21.4 / 52 |
+| wp.pl, with the leak below closed | 111 → 150, still growing | 21.1 / 40.3 / 307 | 19.7 / 37.0 / 256 | 10.1 / 26.2 / 249 |
+| gazeta.pl | 178 → 479, level after about 4 minutes | 25.1 / 51.6 / 246 | 20.3 / 43.8 / 393 | 26.2 / 58.4 / 282 |
+| onet.pl | 208 → 389, level after about 5 minutes | 18.9 / 33.5 / 183 | 17.0 / 28.0 / 275 | 10.4 / 25.0 / 59 |
+| Wikipedia | 111 → 134, level after about 3 minutes | 16.8 / 35.6 / 244 | 12.4 / 47.2 / 247 | 13.7 / 119.8 / 292 |
+
+One run each at a load of 18 to 39, so the worst gaps are partly the machine's, and the two rows of wp.pl aren't a clean comparison. Gaps of 0.2 to 0.4 s are still there on every page.
+
+**In a hidden window**, `tools/window.py --ride`, six rides of 8 s by turns, machine with no idle time (load 28 to 40), medians of rounds, ms:
+
+| | gap: median / 95% / worst | wait: median / 95% / worst | highest wait |
+|---|---|---|---|
+| wp.pl before | 23.5 / 37.5 / 66.8 | 11.6 / 27.6 / 58.2 | 131 |
+| now | 19.5 / 31.5 / 50.2 | 9.9 / 24.2 / 44.0 | 74 |
+| onet.pl before | 21.6 / 40.0 / 70.3 | 10.6 / 29.0 / 60.1 | 88 |
+| now | 21.2 / 39.5 / 78.7 | 10.9 / 28.4 / 70.0 | 102 |
+
+wp.pl gains, onet.pl doesn't: its worst waits are, if anything, longer, within the spread of six rides. An empty window starts as before: first frame after 44 ms, 27.1 MB.
+
+**A leak of styles.** The cascade keeps computed styles for elements with the same rules and parent, and throws away those nobody uses. The key holds the parent's style, so one pass let go only of the innermost styles of an old branch. The limit then was set to twice of what was left and grew with every pass. An animated element makes a new branch in every frame. The cleaning now goes on until nothing more can go. The test holds more than 200 styles without it. On wp.pl it is only a small part of the growth: 136 MB after 15 rounds of arrows against 137. The heap of scripts isn't the rest: with a full collection every 5 s its live part stays at 15 to 16 MB, without one it swings between 18 and 33 MB, and memory grows in both cases (102 to 121 MB and 102 to 136 MB in 12 rounds). What the rest of the growth is, is still open.
+
+**Measurements that were wrong at first.**
+
+- *The traces themselves stopped the program.* They went to a file on a busy disk, and one write took up to 0.4 s, seemingly inside painting. They now go to a file in memory.
+- *Nobody saw programs die*, because their messages went to `/dev/null`. `tools/window.py` now says so and ends with an error.
+- *`ride` counts a movement as shown only by a picture after the whole wheel was handled*, also when an earlier one may already have had it. Part of the longest waits in the old version may be that, so the rides in the window below count more.
+
+## 127. Hangs, a crash and wrong places that random changes found
+
+A search over random documents, each changed step by step, compares the layout and the picture after every change with those made from the start. It was written for another work, but these faults were on main as well. Each has a test of its own that fails without the fix.
+
+- **A page of four lines hung the browser**: columns in columns, with forced breaks around them. The outer columns were made higher and higher for content that no height could help. A row now knows when it is bound by a forced break. The heights are the same as Chromium's.
+- **Three containers of columns in each other hung it too**, without any forced breaks. At some height nothing got to the last row of the innermost one, and that row was made higher for ever. The height is now Chromium's, but the innermost columns still start one column later than there, and spill over at the end.
+- **Thousands of nested `<div>` hung it**: more than 25 s for 5,000. Which margins meet was worked out again at every depth, for everything below. Now it is remembered for boxes with children, and forgotten when their content changes. The test counts boxes looked at: twice the depth is twice the work, in nine kinds of nesting.
+- **A crash**: `transform` on an inline element in columns, with something positioned in it.
+- Columns in a button made the columns around the button lose their list of columns.
+- A box with a `column-span: all` inside kept a width measured with other columns. The first fix for it was wrong the other way round: a width measured without columns stayed when they came. The search found that as well.
+- A list marker hidden by `line-clamp` came back, and `top: 10%` spoiled the last baseline of what the box is in.
+- Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
+- A `<body>` that got its first background from a change of colours alone left the page white.
+
+## 128. Changes that can't get out of their element
 
 A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although the field is a fixed box and nothing around it can tell what is written there. A script that moved a hidden element of its own (`div.imeselector`, several times per letter) cost as much.
 
@@ -2911,17 +3076,9 @@ A search on other seeds, run before the merge, still found two differences, so 3
 
 While these were checked, a third one turned up, once in about 10,000 documents: an element whose `::after` appeared was taken for one that already had it, because a child with `display: contents` had the same one, and what such a child generates lies in the parent's box.
 
-A fourth, on main too, came about 8,000 documents into the next search: the width of a box with `column-span: all` goes past the boxes around it to the container of the columns. Such a box in between remembered its own width but not the one passed on, so whoever measured the container again lost it. Now it isn't remembered there, and the special care that joining two trees took of such boxes is gone.
+Wider and wider searches followed, with tens of thousands of documents. Most of what they found was on main too, and section 127 lists it. Two more came with this work. A `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
 
-The pixels gave a fifth, a fault of the full drawing that main has too: the shared borders of a table were painted again over a box with `position: absolute` standing in one of its rows. In Chromium the box covers them, and now here too. The mended list was the one that had it right.
-
-The sixth was no difference but a layout that never ended, on main too, and a page of four lines is enough: columns in columns, with more forced breaks around them than there are columns. The outer container raises its columns for as long as something in them asks for more room, and the inner one always asked, although its height was its own choice and not the lack of room outside. Now it asks only if it ran out of columns there or had to break in a bad place. The height is Chromium's. The search had just stood still at that seed without a word, so it now has a time limit.
-
-A seventh came with this work: a `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
-
-Two more, both on main too: a list marker inside a box hidden by `line-clamp` came back when that box was laid out after being hidden, and a box moved by `top: 10%` spoiled the last baseline of what it is in, because the way back from its place counted the percentage from an unknown height. The shift is now noted, only for boxes moved by a percentage.
-
-And two in columns, on main too. A button with columns of its own, inside other columns, made the lists of columns next to it lose theirs. And `transform` on an inline element in columns with something positioned in it ended the program.
+The other was a `<body>` with `position: absolute`. It counted as an element that nothing around can look into, but the page takes its background and scrolling from it, so a new background stayed inside. Now `<html>` and `<body>` are never such elements.
 
 The pixel test used to compare the list only after a change inside an element. Now it does so after changes of colours alone too, and that showed a fault that main has too: a `<body>` that got its first background between the plan of the list and its commands left the page white.
 

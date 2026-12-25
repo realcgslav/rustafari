@@ -40,8 +40,6 @@ impl Credentials {
 pub enum Redirects {
     #[default]
     Follow,
-    /// Only the server asked may answer: a redirect to another one is an error, and that one learns nothing.
-    Near,
     /// Any redirect is an error.
     Never,
 }

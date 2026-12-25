@@ -53,8 +53,9 @@ pub enum Act {
     Save { request: Request, name: String, data: Option<(String, Vec<u8>)> },
     /// Something for a tab that a script opened, by its number.
     Window(u64, Order<Request>),
-    /// Skrypt odświeża stronę albo chodzi po historii karty.
-    Reload,
+    /// The page asks for itself once more, perhaps because of what the reader did.
+    Reload(bool),
+    /// A script walks through the history of the tab.
     Step(i32),
     /// Skrypt zmienił adres bez wczytywania strony.
     State { url: Url, replace: bool },
@@ -408,7 +409,7 @@ impl Page {
                     return Some(act);
                 }
                 let target = self.doc.attr(n, "target").map(str::to_owned);
-                return Some(self.leave_for(url.into(), target.as_deref(), tab, false));
+                return Some(self.leave_for(Request { activated: true, ..url.into() }, target.as_deref(), tab, false));
             }
             if let Some(kind) = self.doc.control(n) {
                 if self.doc.is_disabled(n) {
@@ -689,7 +690,7 @@ impl Page {
         let request = form::request(&self.doc, form, button, at, &self.url, self.base())?;
         let target = button.and_then(|b| self.doc.attr(b, "formtarget")).or_else(|| self.doc.attr(form, "target"));
         let target = target.map(str::to_owned);
-        Some(self.leave_for(request, target.as_deref(), tab, false))
+        Some(self.leave_for(Request { activated: true, ..request }, target.as_deref(), tab, false))
     }
 
     /// Enter w polu wysyła formularz tak, jakby naciśnięto jego pierwszy przycisk.
@@ -1197,6 +1198,22 @@ impl Page {
         self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to))
     }
 
+    /// Goes on with a gesture that scrolls the page itself, whatever comes under the mouse meanwhile. The page hears about it
+    /// and can't stop it any more, as in Chrome.
+    pub fn scroll_on(&mut self, dx: f32, dy: f32, smooth: bool) -> bool {
+        let (dx, dy) = if !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
+        if smooth {
+            self.glide = None;
+        }
+        self.glide_by(None, dx, dy);
+        if smooth { self.glide.take().is_some_and(|g| self.scroll_to(g.to)) } else { self.glide.is_some() }
+    }
+
+    /// Where the page itself is, or where it is going.
+    pub fn heading(&self) -> (f32, f32) {
+        self.goal(None).unwrap_or(self.scroll)
+    }
+
     pub fn gliding(&self) -> bool {
         self.glide.is_some() || self.any_kid(|p| p.glide.is_some())
     }
@@ -1217,9 +1234,8 @@ impl Page {
         let near = (g.to.0 - from.0).abs() < rest && (g.to.1 - from.1).abs() < rest;
         let to = if near && !rolls { g.to } else { (from.0 + (g.to.0 - from.0) * k, from.1 + (g.to.1 - from.1) * k) };
         if !self.scroll_target(g.target, to) || near {
+            // Something else lies under the still mouse now. Whoever moves the page tells it, but not in the middle of drawing.
             self.glide = None;
-            // Pod nieruchomą myszą leży już inny element.
-            self.moved(self.mouse);
         }
     }
 

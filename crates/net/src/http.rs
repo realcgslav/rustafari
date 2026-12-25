@@ -7,12 +7,12 @@ use crate::{
     budget::{Budget, Share, full},
     cache::{Cache, Headers, Hit, MAX_ENTRY, Raw, forbidden},
     cancel::Cancel,
-    cookies::{Access, Changes, Jar},
+    cookies::{Access, Changes, Jar, trusted},
     cors::{Credentials, Permits, REFUSED, Redirects, allows, is_question, names_user},
     date,
     h2::{Again, Connection},
     login::Logins,
-    site::site,
+    site::{same_site, site},
     trace,
 };
 use std::{
@@ -20,7 +20,10 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -63,6 +66,12 @@ pub struct Request {
     pub navigation: bool,
     /// Tryb CORS, w którym obcy serwer musi się zgodzić na użycie odpowiedzi. Tak działają fonty i `fetch()`.
     pub cors: bool,
+    /// The mode `same-origin`: only the server asked may answer. A redirect to another one is an error, and that one learns nothing.
+    pub own: bool,
+    /// What the answer is for, in the words of `Sec-Fetch-Dest`.
+    pub dest: &'static str,
+    /// Whether an action of the reader started this navigation.
+    pub activated: bool,
     /// The parser stands still until it comes, so a server that says nothing gets less time.
     pub awaited: bool,
     pub credentials: Credentials,
@@ -71,8 +80,12 @@ pub struct Request {
     pub redirects: Redirects,
     /// `Client` notes here that the request has been at another server than the page's.
     pub strayed: bool,
+    /// The same for another site.
+    pub abroad: bool,
     /// And that such a server sent it on to yet another one, so nobody can say any more who really asks.
     pub lost: bool,
+    /// Raised when another server than the page's takes part, before anything it sends is given to anybody.
+    pub foreign: Mark,
     /// Pyta serwer także wtedy, gdy zapisana odpowiedź jest świeża.
     pub reload: bool,
     pub rank: Rank,
@@ -80,6 +93,22 @@ pub struct Request {
     pub ahead: bool,
     /// Strony, w których ramkach leży ta, która zamawia, od najwyższej. Z obcych witryn odbierają jej ciasteczka.
     pub within: Arc<[Url]>,
+}
+
+/// A note that all copies of a request share. It says what has happened, so requests don't differ by it.
+#[derive(Clone, Debug, Default)]
+pub struct Mark(Arc<AtomicBool>);
+
+impl Mark {
+    pub fn is_on(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, _: &Mark) -> bool {
+        true
+    }
 }
 
 /// The order in which a server should send the parts of a page.
@@ -96,14 +125,14 @@ pub enum Rank {
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, awaited: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, lost: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, own: false, dest: "document", activated: false, awaited: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, abroad: false, lost: false, foreign: Mark::default(), reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
     }
 }
 
 impl Request {
     /// Część strony `page`: arkusz, obraz albo font.
     pub fn part(url: Url, page: &Url) -> Self {
-        Request { from: Some(page.clone()), navigation: false, ..url.into() }
+        Request { from: Some(page.clone()), navigation: false, dest: "empty", ..url.into() }
     }
 
     /// Formularz albo inna treść wysyłana na serwer.
@@ -143,17 +172,32 @@ impl Request {
         (self.cors && self.url.is_http() && (self.crosses() || self.strayed)).then(|| self.origin())
     }
 
+    /// Whether the request is made in the reader's name, so that its answer may change what the browser keeps.
+    fn is_personal(&self) -> bool {
+        let far = self.crosses() || self.strayed;
+        !(self.credentials == Credentials::Omit || self.credentials == Credentials::Same && far || is_question(self))
+    }
+
+    /// The pages that ask, from the one of the tab. None when the tab itself goes somewhere.
+    fn askers(&self) -> impl Iterator<Item = &Url> {
+        self.within.iter().chain(self.from.as_ref().filter(|_| !self.navigation))
+    }
+
+    /// The page of the tab the request belongs to. Every such site has its own cache.
+    fn top(&self) -> &Url {
+        self.askers().next().unwrap_or(&self.url)
+    }
+
     /// Czy wolno wysłać i przyjąć ciasteczka. Ciasteczka stron trzecich są zablokowane.
     fn access(&self) -> Option<Access> {
-        let far = self.crosses() || self.strayed;
-        if self.credentials == Credentials::Omit || self.credentials == Credentials::Same && far || is_question(self) {
+        if !self.is_personal() {
             return None;
         }
-        if self.within.iter().any(|w| site(w) != site(&self.url)) {
+        if self.within.iter().any(|w| !same_site(w, &self.url)) {
             return None;
         }
         match &self.from {
-            Some(f) if site(f) != site(&self.url) => match self.navigation {
+            Some(f) if !same_site(f, &self.url) => match self.navigation {
                 false => None,
                 true if self.reads() => Some(Access::CrossLink),
                 true => Some(Access::CrossPost),
@@ -319,6 +363,7 @@ pub struct Client {
     landed: Condvar,
     /// Woła się, gdy wiadomo już, że serwer ma HTTP/2.
     opened: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    clearer: OnceLock<Clearer>,
 }
 
 impl Default for Client {
@@ -355,6 +400,14 @@ pub(crate) fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
+type Clearer = Box<dyn Fn(&str, Option<&str>) + Send + Sync>;
+
+/// Whether `Clear-Site-Data` names this kind of data.
+fn clears(headers: &Headers, kind: &str) -> bool {
+    let names = |v: &str| v.split(',').filter_map(|t| t.trim().strip_prefix('"')?.strip_suffix('"')).any(|t| t == kind || t == "*");
+    headers.iter().any(|h| h.0.eq_ignore_ascii_case("clear-site-data") && names(&h.1))
+}
+
 impl Client {
     /// Klient, który ufa podanym wystawcom certyfikatów.
     pub(crate) fn trusting(roots: rustls::RootCertStore) -> Self {
@@ -365,7 +418,7 @@ impl Client {
             .with_no_client_auth();
         let plain = Arc::new(tls.clone());
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), logins: Logins::default(), cache: Mutex::default(), permits: Permits::default(), budget: Arc::default(), ahead: Mutex::default(), landed: Condvar::new(), opened: OnceLock::new() }
+        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), logins: Logins::default(), cache: Mutex::default(), permits: Permits::default(), budget: Arc::default(), ahead: Mutex::default(), landed: Condvar::new(), opened: OnceLock::new(), clearer: OnceLock::new() }
     }
 
     pub fn get(&self, url: &Url) -> io::Result<Response> {
@@ -375,6 +428,12 @@ impl Client {
     /// `f` działa po każdym nowym połączeniu HTTP/2. Liczy się pierwsze wywołanie.
     pub fn on_open(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.opened.set(Box::new(f));
+    }
+
+    /// `f` empties the storage of an origin when its server asks for it: all of it, or only what it keeps within pages of
+    /// the given site. It works before anybody gets the answer. Only the first call counts.
+    pub fn on_clear(&self, f: impl Fn(&str, Option<&str>) + Send + Sync + 'static) {
+        let _ = self.clearer.set(Box::new(f));
     }
 
     /// Fetches into the cache something the page is about to ask for. What the server doesn't let us keep stays only
@@ -434,6 +493,9 @@ impl Client {
         }
         for _ in 0..=MAX_REDIRECTS {
             let by = req.reader();
+            if req.url.is_http() && req.crosses() {
+                req.foreign.0.store(true, Ordering::Relaxed);
+            }
             if let Some(by) = by.as_ref().filter(|_| req.asks) {
                 self.permit(&req, by, cancel)?;
             }
@@ -468,12 +530,12 @@ impl Client {
             let target = r.header("location").filter(|_| moved(r.status)).and_then(|l| req.url.join(l));
             match target {
                 Some(_) if req.redirects == Redirects::Never => return Err(bad("a redirect where none is allowed")),
-                Some(t) if req.redirects == Redirects::Near && t.origin() != req.url.origin() => return Err(bad("a redirect to another server")),
+                Some(t) if req.own && t.origin() != req.url.origin() => return Err(bad("a redirect to another server")),
                 Some(t) if req.cors && (by.is_some() || req.from.as_ref().is_some_and(|f| f.origin() != t.origin())) && r.header("location").is_some_and(names_user) => return Err(bad("a redirect that names a user")),
                 // Strona z sieci nie może przekierować do pliku na dysku.
                 Some(t) if t.is_http() => {
                     let fragment = t.fragment.clone().or(req.url.fragment.take());
-                    req.strayed |= req.crosses();
+                    req.note_hop();
                     if t.origin() != req.url.origin() {
                         req.lost |= req.crosses();
                         req.headers.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
@@ -501,9 +563,14 @@ impl Client {
         self.cookies.lock().unwrap()
     }
 
-    /// Plik z ciasteczkami z poprzednich uruchomień. Czyta go dopiero pierwsze żądanie.
-    pub fn keep_cookies(&self, file: PathBuf) {
-        self.jar().keep(file);
+    /// The files with cookies from earlier runs, the one of session cookies second. Only the first request reads them.
+    pub fn keep_cookies(&self, files: [PathBuf; 2]) {
+        self.jar().keep(files);
+    }
+
+    /// Whether session cookies outlast the program, as the tabs do.
+    pub fn keep_sessions(&self, on: bool) {
+        self.jar().keep_sessions(on);
     }
 
     /// Czy jest co zapisać.
@@ -511,7 +578,7 @@ impl Client {
         self.jar().is_changed()
     }
 
-    /// Zmiany w trwałych ciasteczkach od ostatniego pytania.
+    /// Changes in the kept cookies since the last question.
     pub fn cookie_changes(&self) -> Option<Changes> {
         self.jar().changes()
     }
@@ -550,6 +617,7 @@ impl Client {
         if req.from.is_some() && (!req.reads() || req.reader().is_some()) {
             add("Origin", req.origin());
         }
+        req.metadata().into_iter().for_each(|(k, v)| add(k, v.into()));
         if let Some(c) = self.cookies_for(req) {
             add("Cookie", c);
         }
@@ -564,12 +632,20 @@ impl Client {
         self.jar().open().read(&req.url, req.access()?, false, date::now())
     }
 
-    /// Keeps the cookies from the answer to a request.
+    /// Keeps the cookies from the answer to a request, and removes what it tells us to.
     pub(crate) fn keep(&self, req: &Request, headers: &Headers) {
+        if req.is_personal() && trusted(&req.url) {
+            let origin = req.url.origin();
+            if clears(headers, "storage") && let Some(f) = self.clearer.get() {
+                f(&origin, req.askers().any(|u| !same_site(u, &req.url)).then(|| site(req.top()).1).as_deref());
+            }
+            if clears(headers, "cache") {
+                self.cache.lock().unwrap().clear(&site(req.top()).1, &origin);
+            }
+        }
         if req.access().is_some() {
             let mut jar = self.jar();
-            let clears = |v: &str| v.split(',').any(|t| matches!(t.trim(), "\"cookies\"" | "\"*\""));
-            if headers.iter().any(|h| h.0.eq_ignore_ascii_case("clear-site-data") && clears(&h.1)) {
+            if clears(headers, "cookies") {
                 jar.forget(&req.url);
                 self.logins.lock().unwrap().remove(&req.url.origin());
             }
@@ -585,8 +661,7 @@ impl Client {
         let mut headers = self.headers(req);
         let now = date::now();
         // Pamięć podręczna jest osobna dla każdej strony. Wspólna zdradzałaby, co otwierano gdzie indziej.
-        let page = req.within.first().or(req.from.as_ref().filter(|_| !req.navigation)).unwrap_or(&req.url);
-        let site = site(page).1;
+        let site = site(req.top()).1;
         // An answer made for someone the server knows must not serve a request without cookies, nor the other way round.
         let place = |cookies: bool| format!("{site} {} {}", if cookies { '+' } else { '-' }, Url { fragment: None, ..req.url.clone() });
         let key = place(req.access().is_some());
@@ -1210,6 +1285,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_server_that_clears_its_data() {
+        let clear = |what: &str| answer("200 OK", &format!("Clear-Site-Data: {what}\r\n"), "");
+        let keep = || answer("200 OK", "Cache-Control: max-age=600\r\nSet-Cookie: a=1; Max-Age=600\r\n", "old");
+        let (port, server) = serve(vec![
+            keep(),
+            clear("\"cookies\", \"storage\""),
+            clear("\"storage\""),
+            clear("\"storage\""),
+            clear("storage, \"executionContexts\""),
+            clear("\"storage\""),
+            clear("\"cache\""),
+            answer("200 OK", "", "new"),
+            clear("\"*\""),
+        ]);
+        let (c, seen) = (Client::default(), Arc::<Mutex<Vec<String>>>::default());
+        let log = seen.clone();
+        c.on_clear(move |origin, top| log.lock().unwrap().push(format!("{origin} {top:?}")));
+        let (own, far) = (url(port, "/"), Url::parse("https://b.pl/").unwrap());
+        let send = |r: Request| c.send(r, &Cancel::default()).unwrap().body.to_vec();
+        let part = |path| Request::part(url(port, path), &own);
+        assert_eq!(send(part("/kept")), b"old");
+        let told = |r: Request| {
+            seen.lock().unwrap().clear();
+            send(r);
+            seen.lock().unwrap().join(", ")
+        };
+        let at = own.origin();
+        assert_eq!(told(part("/1")), format!("{at} None"));
+        assert_eq!(c.cookies_for(&part("/")), None);
+        // Within a page of another site a server clears only what it keeps there.
+        assert_eq!(told(Request { credentials: Credentials::Include, ..Request::part(url(port, "/2"), &far) }), format!("{at} Some(\"b.pl\")"));
+        // A link from there opens the site itself.
+        assert_eq!(told(Request { from: Some(far.clone()), ..url(port, "/3").into() }), format!("{at} None"));
+        assert_eq!(told(part("/4")), "");
+        // Nobody asked in the reader's name.
+        assert_eq!(told(Request { credentials: Credentials::Omit, ..part("/5") }), "");
+        assert_eq!(send(part("/kept")), b"old");
+        assert_eq!(told(part("/6")), "");
+        assert_eq!(send(part("/kept")), b"new");
+        assert_eq!(told(part("/7")), format!("{at} None"));
+        assert_eq!(server.join().unwrap().len(), 9);
+    }
+
+    #[test]
     fn a_request_that_stays_on_its_server() {
         let (far, other) = serve(vec![answer("200 OK", "", "far")]);
         let (port, server) = serve(vec![
@@ -1218,7 +1337,7 @@ pub(crate) mod tests {
             answer("302 x", &format!("Location: http://127.0.0.1:{far}/\r\n"), ""),
             answer("302 x", "Location: data:text/javascript,1\r\n", ""),
         ]);
-        let get = |path| Client::default().send(Request { redirects: Redirects::Near, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default());
+        let get = |path| Client::default().send(Request { own: true, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default());
         assert_eq!(&*get("/a").unwrap().body, b"near");
         assert!(get("/far").is_err() && get("/data").is_err());
         server.join().unwrap();

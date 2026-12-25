@@ -7,7 +7,7 @@ mod live;
 mod media;
 mod motion;
 
-pub(crate) use frames::number;
+pub(crate) use frames::{nobody, number};
 use lent::{Drift, Habits};
 pub use lent::Lent;
 pub use media::ALL_MAY_START;
@@ -313,6 +313,9 @@ fn restore(tree: &Tree, list: &mut List, from: usize, offsets: &HashMap<NodeId, 
         }
     }
 }
+
+/// With so many elements to compute again a layout takes long enough for the reader to notice.
+const MANY: usize = 300;
 
 impl Page {
     /// Strona z gotowego HTML, np. interfejs przeglądarki.
@@ -929,7 +932,23 @@ impl Page {
         }
         let touched = self.motion.borrow_mut().take_touched();
         touched.into_iter().filter(|&n| n != NodeId::ROOT).for_each(|n| self.redo(n));
+        // These may take the finished commands with them, so they go first.
+        for (url, source) in std::mem::take(&mut self.sources) {
+            let fragment = url.split_once('#').map(|(_, f)| f);
+            let picture = rf_svg::image(&source, fragment, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
+            self.arrived(url, picture);
+        }
+        // A long layout lets the reader see only what is ready to be painted, and two layouts of one script leave nothing ready
+        // between them. With changed sheets the styles that the commands need are gone after `prepare`.
+        let shown = self.live.is_some() && !self.nested();
+        let broad = self.dirty || self.resheet || self.reflow || self.live.as_ref().is_some_and(|l| l.sheets);
+        if shown && broad {
+            self.complete(fonts, loader);
+        }
         self.prepare();
+        if shown && !broad && self.restyle.iter().flat_map(|&n| self.doc.descendants(n)).nth(MANY).is_some() {
+            self.complete(fonts, loader);
+        }
         let making = self.early == Early::Making;
         let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
@@ -940,6 +959,7 @@ impl Page {
                 let why: Vec<&str> = why.into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
                 format!("layout{}, height {}: {}", if self.nested() { " of a frame" } else { "" }, self.height(), why.join(", "))
             });
+            rf_script::hurry();
         }
         if making {
             // Nobody but the reader learns about this layout.
@@ -1021,11 +1041,6 @@ impl Page {
     }
 
     fn recompute(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
-        for (url, source) in std::mem::take(&mut self.sources) {
-            let fragment = url.split_once('#').map(|(_, f)| f);
-            let picture = rf_svg::image(&source, fragment, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
-            self.arrived(url, picture);
-        }
         self.stale.append(&mut self.soft.1);
         let own = self.own(fonts);
         if std::mem::take(&mut self.new_faces) || self.dirty {
@@ -1341,7 +1356,7 @@ impl Page {
                 && !self.sprites.contains_key(&key)
             {
                 self.waiting += 1;
-                self.push(l, Job::Image(u, Credentials::of(None)));
+                self.push(l, Job::Sprite(u, Credentials::of(None)));
                 self.sprites.insert(key, None);
             }
         }

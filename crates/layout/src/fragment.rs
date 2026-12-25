@@ -1503,6 +1503,7 @@ impl Layout<'_> {
         // Linie wspólnych krawędzi tabela podała dla wierszy ułożonych jeden pod drugim.
         let cut = |e: &&Entry| e.split.as_ref().is_some_and(|s| s.pieces.len() > 1) && self.tree.boxes[e.id].kind == Kind::Table && self.tree.rules.contains_key(&e.id);
         let tables: Vec<(Id, Vec<(Id, Rect)>)> = plan.iter().filter(cut).map(|e| (e.id, self.table_rows(e.id))).collect();
+        self.struts.get_mut().age += 1;
         for e in plan {
             self.tree.ports.insert(e.id, number(e.port.0, e.port.1));
             // A positioned box whose containing block lies outside the columns is not laid out yet.

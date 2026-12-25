@@ -62,9 +62,33 @@ pub fn keep_sites(dir: PathBuf) {
     *lock(&mine().dir) = Some(dir);
 }
 
+/// The name of the place of an origin. Within pages of a foreign site it has a separate one for each such site.
+pub fn place_of(origin: &str, top: Option<&str>) -> String {
+    origin.to_owned() + &top.map(|t| format!(" w {t}")).unwrap_or_default()
+}
+
+fn db(place: String) -> String {
+    place + " db"
+}
+
+/// What empties a place when its server asks for it, on any thread: `localStorage`, databases, and `sessionStorage` of all tabs.
+pub fn site_clearer() -> impl Fn(&str, Option<&str>) + Send + Sync {
+    let all = mine();
+    move |origin, top| {
+        let name = place_of(origin, top);
+        // Pages may not have asked for the files yet.
+        let mut gone = vec![open_in(&all, db(name.clone()), 0), open_in(&all, name.clone(), 0)];
+        gone.extend(lock(&all.places).iter().filter(|(k, _)| k.0 == name && k.1 != 0).map(|(_, s)| s.clone()));
+        gone.iter().for_each(|s| lock(s).empty());
+    }
+}
+
 /// The shelf of a site, shared by all its pages.
 pub(crate) fn open(name: String, tab: u64) -> Place {
-    let all = mine();
+    open_in(&mine(), name, tab)
+}
+
+fn open_in(all: &Shelves, name: String, tab: u64) -> Place {
     let mut places = lock(&all.places);
     let made = places.entry((name, tab)).or_insert_with_key(|(name, tab)| {
         let path = lock(&all.dir).as_ref().filter(|_| *tab == 0).map(|d| d.join(file(name)));
@@ -77,7 +101,7 @@ pub(crate) fn open(name: String, tab: u64) -> Place {
 
 /// The shelf with the databases of a site.
 pub(crate) fn records(site: String) -> Place {
-    open(site + " db", 0)
+    open(db(site), 0)
 }
 
 /// The locks of a site.
@@ -236,6 +260,10 @@ impl Shelf {
         self.used -= old.as_ref().map_or(0, |v| k.len() + v.len());
         old
     }
+    pub fn empty(&mut self) {
+        let all: Vec<_> = self.map.keys().cloned().collect();
+        all.iter().for_each(|k| _ = self.put(k, None));
+    }
     pub fn keys(&self) -> impl DoubleEndedIterator<Item = &Vec<u8>> {
         self.map.keys()
     }
@@ -285,7 +313,21 @@ mod tests {
         save();
         restart();
         assert_eq!(lock(&place()).get(b"later"), Some(&[7][..]));
-        lock(&place()).put(b"x", None);
+        // The server of the site may want it all gone, also from a file nobody has opened yet.
+        let other = open("https://a.pl:80".into(), 0);
+        lock(&other).put(b"o", Some(vec![1]));
+        lock(&records("https://a.pl:80 w b".into())).put(b"r", Some(vec![1]));
+        lock(&open("https://a.pl:80 w b".into(), 7)).put(b"s", Some(vec![1]));
+        save();
+        lock(&mine().places).retain(|k, _| k.1 == 7);
+        let clear = site_clearer();
+        std::thread::spawn(move || clear("https://a.pl:80", Some("b"))).join().unwrap();
+        save();
+        let left = |tab| lock(&open("https://a.pl:80 w b".into(), tab)).len();
+        assert_eq!((left(0), left(7), lock(&records("https://a.pl:80 w b".into())).len()), (0, 0, 0));
+        restart();
+        assert_eq!((left(0), lock(&open("https://a.pl:80".into(), 0)).len()), (0, 1));
+        lock(&place()).put(b"x", Some(vec![1]));
         forget_sites();
         assert_eq!(lock(&place()).len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();

@@ -518,6 +518,20 @@ mod tests {
         assert_eq!(p.eval("scrollTo(0, 900); [scrollY, h.getBoundingClientRect().top, getComputedStyle(x).width].join()").as_deref(), Ok("900,0,auto"));
     }
 
+    /// The place of the element that takes focus comes from the new layout, also when a script has asked about the old one.
+    #[test]
+    fn focus_in_a_page_that_has_shrunk() {
+        let loader = Loader::new(|| {});
+        let mut p = scripted("<!doctype html><body><script></script>", &loader);
+        let fonts = Fonts::system();
+        while p.scripts_loading() {
+            p.work(SIZE, &fonts);
+        }
+        let code = "document.body.innerHTML = '<div><p>x</p></div>'.repeat(500) + '<input id=i>'; const far = i.getBoundingClientRect().y > 1000;
+            for (const d of document.querySelectorAll('div')) d.remove(); i.autofocus = true; const near = i.getBoundingClientRect().y < 100; [far, near, document.activeElement === i].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("true,true,true"));
+    }
+
     /// Making the paint commands must not ask for another layout, or the page never rests.
     #[test]
     fn a_follower_of_a_sticky_box_rests() {

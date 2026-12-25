@@ -11,6 +11,7 @@ use crate::{
     },
     stream::Loaded,
 };
+pub use crate::demux::pieces::Form;
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
@@ -365,12 +366,12 @@ impl Feed {
 
     // --- For scripts ---
 
-    pub fn add(&self, webm: bool) -> u32 {
+    pub fn add(&self, form: Form) -> u32 {
         let mut s = self.lock();
         s.made += 1;
         let id = s.made;
         let lanes = [None, None];
-        s.buffers.push(Buffer { id, pieces: Pieces::new(webm), lanes, routes: vec![], described: false, sequence: false, offset: 0, window: 0..Micros::MAX, group_start: None, group_end: 0 });
+        s.buffers.push(Buffer { id, pieces: Pieces::new(form), lanes, routes: vec![], described: false, sequence: false, offset: 0, window: 0..Micros::MAX, group_start: None, group_end: 0 });
         id
     }
 
@@ -424,9 +425,9 @@ impl Feed {
     }
 
     /// The data that comes next is of another kind.
-    pub fn retype(&self, id: u32, webm: bool) {
+    pub fn retype(&self, id: u32, form: Form) {
         self.reset(id);
-        self.change(id, |b| b.pieces = Pieces::new(webm));
+        self.change(id, |b| b.pieces = Pieces::new(form));
     }
 
     /// Removes the frames from `from` to `to`, in seconds.

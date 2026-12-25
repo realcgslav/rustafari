@@ -17,7 +17,7 @@ use rf_css::{
 use std::cell::Cell;
 
 /// Czy rozmiar zależy od kontenera.
-fn percent(z: &Size) -> bool {
+pub(crate) fn percent(z: &Size) -> bool {
     *z == Size::Stretch || matches!(z, Size::Len(l) if l.has_percent())
 }
 

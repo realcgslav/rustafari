@@ -7,6 +7,7 @@ mod figure;
 mod film;
 mod offset;
 pub mod graph;
+mod haze;
 mod hit;
 mod list;
 mod path;

@@ -21,6 +21,8 @@ const DELAY: Duration = Duration::from_secs(5);
 const MOST: usize = 10_000;
 
 const COOKIES: &str = "cookies";
+/// Exists only when the reader wants the tabs from the last time.
+const SESSION: &str = "cookies-session";
 const HISTORY: &str = "history";
 const MARKS: &str = "bookmarks";
 const SETTINGS: &str = "settings";
@@ -128,6 +130,14 @@ fn update(path: &Path, f: impl FnOnce(&str) -> String) -> io::Result<()> {
     std::fs::rename(&temp, path)
 }
 
+/// Removes a file, and what an interrupted save may have left of it.
+fn remove(path: &Path) -> io::Result<()> {
+    for p in [path, &path.with_extension("new")] {
+        std::fs::remove_file(p).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(e) })?;
+    }
+    Ok(())
+}
+
 /// Changes waiting to be saved.
 #[derive(Default)]
 struct Todo {
@@ -197,7 +207,7 @@ impl Todo {
         // Some network drives have no locks. Saving is still safe then, two windows may only overtake each other.
         let _ = lock.lock();
         if let Some(c) = &self.cookies {
-            update(&dir.join(COOKIES), |old| c.apply(old))?;
+            update(&dir.join(COOKIES), |old| c.apply(old, false))?;
         }
         let history = dir.join(HISTORY);
         if self.wiped {
@@ -218,6 +228,12 @@ impl Todo {
             if let Some(t) = text {
                 update(&dir.join(name), |_| t.clone())?;
             }
+        }
+        // The setting on the disk decides, as another window may have changed it.
+        if (self.settings.is_some() || self.cookies.is_some()) && !Settings::read(&read(&dir.join(SETTINGS))?).restore {
+            remove(&dir.join(SESSION))?;
+        } else if let Some(c) = &self.cookies {
+            update(&dir.join(SESSION), |old| c.apply(old, true))?;
         }
         let sites = dir.join(SITES);
         if self.emptied && let Err(e) = std::fs::remove_dir_all(&sites)
@@ -280,7 +296,7 @@ pub struct Store {
 impl Store {
     pub fn new(dir: Option<PathBuf>, client: &Client) -> Store {
         if let Some(d) = &dir {
-            client.keep_cookies(d.join(COOKIES));
+            client.keep_cookies([d.join(COOKIES), d.join(SESSION)]);
             rf_engine::keep_sites(d.join(SITES));
         }
         Store { dir, ..Store::default() }
@@ -428,6 +444,13 @@ impl Store {
 
     pub fn settings(&mut self) -> Settings {
         Settings::read(&self.text(SETTINGS, |t| t.settings.clone()))
+    }
+
+    /// Forgets what an earlier run has kept of its session.
+    pub fn drop_session(&self) {
+        if let Some(Err(e)) = self.dir.as_ref().map(|d| remove(&d.join(SESSION))) {
+            eprintln!("could not delete the cookies of the last session: {e}");
+        }
     }
 
     pub fn set(&mut self, s: &Settings) {

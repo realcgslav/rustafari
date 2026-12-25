@@ -775,6 +775,23 @@ fn style_zostaja_miedzy_przeliczeniami() {
     assert!(c.shared_styles() < 200, "{}", c.shared_styles());
 }
 
+/// An animated element has another style in every frame, and so has everything inside it. The old styles of a whole branch
+/// hold one another, from the innermost to the outermost.
+#[test]
+fn old_styles_of_a_branch_do_not_pile_up() {
+    let (_, mut c, doc, t) = style_in("<div><div><div><div><div><div id=t>x</div></div></div></div></div></div>", &["div{color:red}"]);
+    let mut branch: Vec<NodeId> = std::iter::successors(Some(t), |&n| doc.parent(n)).filter(|&n| doc.is_html(n, "div")).collect();
+    branch.reverse();
+    for i in 0..5000 {
+        let mut above = Rc::new(Style { font_size: i as f32, ..Style::default() });
+        for &n in &branch {
+            above = c.style(&doc, n, Some(&above), &State::default());
+        }
+        c.forget();
+    }
+    assert!(c.shared_styles() < 200, "{}", c.shared_styles());
+}
+
 /// Several copies of one parsed sheet mean the same as separate sheets, layers and order included.
 #[test]
 fn repeated_sheets() {

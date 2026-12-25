@@ -86,7 +86,7 @@ pub use builtins::clone::Packed;
 pub use code::ErrKind;
 pub use heap::{HeapStats, Marker, Pool};
 pub use host::INTERNAL;
-pub use interp::{Args, Vm};
+pub use interp::{Args, Vm, hurry};
 pub use modules::{ImportRequest, ModuleId};
 pub use object::{Embedder, HostClass, JsResult, NativeFn, Throw};
 pub use string::{JsStr, View};
