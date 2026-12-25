@@ -310,6 +310,8 @@ pub struct Tree {
     pub(crate) wasted: usize,
     /// How many times the last layout had to lay out a box.
     pub laid: usize,
+    /// How many boxes it looked at to find out which margins meet.
+    pub margins: usize,
     /// Set when the last change didn't touch the layout: the boxes that only got a new look, with their previous styles.
     pub painted: Option<Vec<(Id, Rc<Style>)>>,
     /// What the next layout of the page may use again.
