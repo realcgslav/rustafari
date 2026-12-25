@@ -2734,7 +2734,7 @@ Chrome counts with all its processes. In one round of two it ended lower than we
 | gazeta.pl, consent refused (8) | 41 ms | 40 ms | 73 ms | 65 ms |
 | bbc.com, 6 s after it opened (6) | 25 ms | 25 ms | 46 ms | 41 ms |
 
-On bbc.com the gain is in the wait from a movement to the next picture: 95% 172 ms before and 18 ms now, worst 384 and 29 ms. The page is still loading then. Chrome, in the same rounds, had pictures 27 ms apart at 95%, but in every round it stood still once for more than 2 s.
+On bbc.com the page is still loading 6 s after it opened, and the difference is in how long the first picture takes. In three rounds of six it came 726 to 888 ms after the first movement, now 62 ms at most in all six. Six rounds are few for something that happens in half of them. The table doesn't show it, because the tool counted gaps from the first picture; now it counts from the first movement. Chrome, in the same rounds, stood still for 2.3 to 2.7 s in every one.
 
 **What still waits.** The aim, 95% of pictures within 17 ms, is not reached on any of these pages. On Wikipedia a layout can't show anything at its end: 33 to 41 ms for the geometry of 36,000 to 44,000 boxes, then commands and painting. The page asks for about 30 such layouts in 8 s. On gazeta.pl no single thing is left: painting takes 9 ms under this load (4 to 5 on a quieter computer), and a picture waits about 6 ms for its turn.
 

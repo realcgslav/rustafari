@@ -155,7 +155,8 @@ def visit(program, a, fingers, room):
             shown, moved = messages(log)
             shown, moved = shown[pictures:], moved[moves:]
             seen = [t for t in shown if moved and moved[0] <= t <= moved[-1] + 100]
-            gaps = [b - a for a, b in zip(seen, seen[1:])]
+            # The first gap begins with the first movement: a browser that doesn't start at all has one, too.
+            gaps = [b - a for a, b in zip(moved[:1] + seen, seen)]
             waits = [next(s for s in seen if s >= m) - m for m in moved if seen and m <= seen[-1]]
             late = sum(g > 20 for g in gaps)
             out.append(f"ride: {len(moved)} movements, gap {told(gaps)}, {late} of {len(gaps)} over 20 ms; wait {told(waits)}; "
