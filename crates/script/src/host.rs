@@ -413,9 +413,10 @@ pub trait Host {
     fn style(&mut self, _: NodeId) -> Option<Rc<Style>> {
         None
     }
-    /// Zmienia treść arkusza należącego do elementu. Używa tego CSSOM.
-    fn set_sheet(&mut self, owner: NodeId, css: String);
-    fn sheet(&self, owner: NodeId) -> Option<String>;
+    /// Changes the text of an element's sheet, for the CSSOM. `None` brings the loaded one back.
+    fn set_sheet(&mut self, owner: NodeId, css: Option<String>);
+    /// The text of an element's sheet. `Some(None)`: it's from another server, which hasn't let scripts read it.
+    fn sheet(&self, owner: NodeId) -> Option<Option<String>>;
     /// Arkusze z `adoptedStyleSheets` dokumentu albo cienia, sklejone.
     fn adopt(&mut self, scope: NodeId, css: String);
 

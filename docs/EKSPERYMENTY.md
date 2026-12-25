@@ -2376,7 +2376,7 @@ The first content is ahead of Chromium on all five, `load` is behind on all five
 
 **What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
 
-**Tests.** WPT CSS: nothing fixed and nothing broken. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes: nothing broken in the 13,113 tests of the first two groups; the third group didn't finish, so it says nothing. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
+**Tests.** WPT CSS: nothing fixed and nothing broken at the end. After one merge eight tests were broken, all by commands that are made later than the layout: lines whose owner had changed, first lines, fonts of a clip, backgrounds of embedded pages. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes: nothing broken in the 13,113 tests of the first two groups; the third group didn't finish, so it says nothing. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
 
 **Together with 109.** During a layout the reader is shown the old page only when its paint commands are ready and reach two windows further. When a script asks for two layouts with nearly nothing between them, the second one has only places to show, and the reader waits for it.
 
@@ -2448,6 +2448,38 @@ One page in a covered window, seconds 2 to 17, on a computer that other work kep
 - `location = 'blob:...'` in a frame did nothing. It opens the blob now, but only for the same origin.
 - A frame written in its own `load` was told of a second one, which could go on for ever. The next `load` is kept from it, as the specification asks.
 - A page didn't always wait for a frame that `document.open()` had started anew, because it could look before the frame's turn to notice. One such test passed 9 times out of 24, now 24 out of 24.
+
+## 114. Scrolling before scripts, and what made onet.pl late
+
+**A scrolled page is painted before it hears about it.** wp.pl's scripts work through nearly all of a scroll. When a movement came between two of their tasks, our frame first gave the page another task and its frame callbacks, and only then painted: 7 ms at the median. Now the picture comes first and the page gets its turn right after it.
+
+wp.pl, `ride 15 10` with the consent dialog and its blur removed, four pairs in turns, `pomiar`, load average 11 to 25:
+
+| | before | after |
+|---|---:|---:|
+| frames over 20 ms | 145, 136, 149, 134 | 116, 103, 76, 103 |
+| frames shown in 10 s | about 530 | 597 |
+| median wait for a movement, ms | 18.6, 9.9, 10.6, 11.4 | 10.4, 8.5, 7.9, 8.3 |
+| start of a frame between tasks to its painting, median ms | 7.3 | 0.1 |
+| processor time per frame shown, ms | 22.2 to 25.6 | 22.9 to 24.3 |
+
+The price: what a page changes on `scroll` is one frame late. On gazeta.pl, onet.pl and wp.pl the headers are held by CSS, so they don't jump. A frame later came onet's switch to a smaller header and 4 px of gazeta's at the first step.
+
+**`scrollend` came with every `scroll`.** Some visits to wp.pl get a script that sends a report on `scrollend`, and it sent hundreds. Now the event comes once, after 100 ms without movement. Fingers that rest on the touchpad for longer than that end the scroll too early.
+
+**onet.pl: `load` waits for JavaScript.** Tasks fill 77 to 90 % of the time before it. In three of six runs on a loaded machine one task of 2.9 to 5.9 s stood out: Sentry's session replay, which the site starts for some visitors and which copies the document with its style sheets. The same call takes Chromium about 0.1 s. Found there:
+
+- Scripts could read the rules of sheets from other servers. Chromium answers with a `SecurityError`, so it has far less to copy. Now we do too, and `<link crossorigin>` asks the server for its consent.
+- A rule's declarations were parsed anew at every access. Reading all properties of 3,000 rules didn't end in 25 s; now it takes 0.27 s (Chromium 0.21 s).
+- `document.styleSheets` searched the whole document at every index and every `length`.
+
+The same call, started by hand after `load` with a transport that sends nothing: 4.0 to 4.6 s before, 0.7 to 0.9 s now, Chromium 0.09 to 0.22 s. What is left has no single large piece: the interpreter, a layout for the first position it asks for (19 % of the samples), compiling.
+
+**Pictures with `loading=lazy`** don't hold up `load` any more; a reader who scrolled kept putting it off.
+
+**Late pictures on onet.pl** come from long stops of the scripts, not from a slow server or our queue: scrolled at 2,500 px/s on a loaded machine, most of the missing ones had been ordered about 50 ms before they came into view and took 50 to 250 ms. After a stop the page moves by more than a window at once, which `approach` takes for a jump. Ordering four windows ahead then was tried and didn't help: 65 pictures still waiting in six runs against 70 in six without it. It's out again. `load` in the same runs came after 8 to 16 s with both programs, so on a loaded machine the changes above don't show in it. Chromium in eight earlier runs with less load: pictures were missing at five looks of 338, `load` 1.4 to 3.1 s after the scrolling began.
+
+**MDN's `load`** isn't later than before after all: 998 ms before, 928 ms now, Chromium 1371 (medians of 7). The spread is large, 0.8 to 2.6 s, because the page's live example is a frame that sometimes starts before `load` and then holds it up, as the rules say. In five runs of Chromium it always started after.
 
 ## Do zbadania
 
