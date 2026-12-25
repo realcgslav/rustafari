@@ -1025,7 +1025,7 @@ impl Page {
         self.note_styles();
         let measures = self.font_version != own.version();
         let whole = self.view.is_none() || self.dirty || self.reflow || self.early != Early::No;
-        let old = self.view.take();
+        let old = self.take_view();
         self.clock.moving.clear();
         self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
@@ -1361,7 +1361,8 @@ impl Page {
 
     /// Uwalnia wszystko, co da się odtworzyć: układ, reguły i piksele obrazów.
     pub fn sleep(&mut self) {
-        (self.view, self.cascade, self.dirty) = (None, None, true);
+        self.take_view();
+        (self.cascade, self.dirty) = (None, true);
         (self.drawings, self.known) = (HashMap::new(), FastMap::default());
         self.photos().for_each(|p| p.trim(None));
         self.marks = Vec::new();

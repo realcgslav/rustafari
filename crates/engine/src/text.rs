@@ -252,7 +252,8 @@ impl Page {
         }
     }
 
-    /// The parts of text boxes between two places.
+    /// The parts of text boxes between two places. The text may have changed since the places were chosen, so they go back
+    /// to the nearest letter that is there.
     pub(crate) fn between(&self, (a, b): (Pos, Pos)) -> Vec<Piece> {
         let Some((tree, _)) = &self.view else { return vec![] };
         let texts = self.texts();
@@ -260,8 +261,8 @@ impl Page {
         let (Some(a), Some(b)) = (find(a), find(b)) else { return vec![] };
         let (a, b) = (a.min(b), a.max(b));
         let range = |i: usize| {
-            let len = text_of(tree, texts[i]).len();
-            (if i == a.0 { a.1.min(len) } else { 0 })..(if i == b.0 { b.1.min(len) } else { len })
+            let text = text_of(tree, texts[i]);
+            (if i == a.0 { text.floor_char_boundary(a.1) } else { 0 })..(if i == b.0 { text.floor_char_boundary(b.1) } else { text.len() })
         };
         (a.0..=b.0).map(|i| (texts[i], range(i))).filter(|p| !p.1.is_empty()).collect()
     }
@@ -366,6 +367,7 @@ impl Page {
         let (texts, (tree, list)) = (self.texts(), self.view.as_ref()?);
         let i = texts.iter().position(|&t| tree.boxes[t].node == Some(end.node))?;
         let text = text_of(tree, texts[i]);
+        let end = Pos { at: text.floor_char_boundary(end.at), ..end };
         let to = if rows != 0 {
             let (r, container) = self.spot(texts[i], end.at as u32)?;
             let t = list.clips[list.clip_of_lines(tree, container) as usize].total;
