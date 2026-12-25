@@ -55,6 +55,8 @@ pub(crate) struct Scripts {
     parser: Option<Parser>,
     /// Opened by `document.open()` and not closed yet.
     pub opened: bool,
+    /// Opened by a script at least once.
+    written: bool,
     blocking: Option<Item>,
     deferred: VecDeque<Item>,
     ordered: VecDeque<Item>,
@@ -288,9 +290,9 @@ pub(crate) fn adopt_loaded(w: &World) {
 pub(crate) fn write(vm: &mut Vm, s: &str) -> R<()> {
     let w = world(vm);
     if w.scripts.borrow().parser.is_none() {
-        // Po wczytaniu strony zapis zaczyna ją od nowa, ale skrypt bez `document.open()` zwykle robi to przez pomyłkę
-        // tylko w trakcie wczytywania, gdy parser już skończył.
-        if w.ready.get() != "complete" {
+        // Writing starts a loaded page anew. A page still loading whose parser has ended is written into by mistake,
+        // unless a script wrote all of it.
+        if w.ready.get() != "complete" && !w.scripts.borrow().written {
             return Ok(());
         }
         reopen(vm)?;
@@ -323,7 +325,7 @@ pub(crate) fn reopen(vm: &mut Vm) -> R<()> {
     events::forget(vm);
     w.ready.set("loading");
     let mut s = w.scripts.borrow_mut();
-    (s.opened, s.content_loaded) = (true, false);
+    (s.opened, s.written, s.content_loaded) = (true, true, false);
     s.parser = Some(w.edit(|d| {
         let mut p = Parser::inside(take(d), NodeId::ROOT, "", true);
         *d = take(&mut p.doc);
@@ -333,10 +335,13 @@ pub(crate) fn reopen(vm: &mut Vm) -> R<()> {
 }
 
 pub(crate) fn close(vm: &mut Vm) -> R<()> {
-    // The events of the end come in the next steps.
+    // The document is interactive at once, and the rest of its events come in the next steps.
     let w = world(vm);
     if take(&mut w.scripts.borrow_mut().opened) {
         while step(vm)? && w.scripts.borrow().parser.is_some() {}
+        if w.scripts.borrow().interactive {
+            step(vm)?;
+        }
     }
     Ok(())
 }
