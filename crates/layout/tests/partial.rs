@@ -66,6 +66,10 @@ fn colours_where_trees_are_not_joined() {
     for more in ["p{writing-mode:vertical-rl}", "body{writing-mode:vertical-lr}", "p+p::first-line{color:green}", "p::first-line{background:lime}"] {
         assert_eq!(hover(&format!("{link} {more}"), text), Some(4), "{more}");
     }
+    // Something that goes away, or comes back as another kind of box, isn't a new colour.
+    for display in ["none", "inline", "flex"] {
+        assert_eq!(hover(&format!("div:hover p{{display:{display}}} b{{writing-mode:vertical-rl;display:block}}"), "<div id=x>a<p>b</p></div><b>c</b>"), None, "{display}");
+    }
     assert_eq!(hover(".r:hover b{background:red} p{writing-mode:vertical-rl}", "<div class=r><i id=x>x</i> <b>y</b></div><p>z"), Some(2));
     // Generated content takes part, when it is clear which style is whose.
     let vertical = "p+p{writing-mode:vertical-rl}";

@@ -14,6 +14,7 @@ mod gaps;
 pub mod grid;
 mod inline;
 mod letters;
+mod local;
 mod partial;
 mod quotes;
 mod reuse;
@@ -119,6 +120,17 @@ pub struct Old<'a> {
 /// places then, untouched, so whoever kept the old picture can go on showing it.
 pub type Rest<'a> = &'a mut dyn FnMut(&mut Tree);
 
+/// What a layout works from.
+pub(crate) struct Ask<'a> {
+    pub doc: &'a Document,
+    pub cascade: &'a mut Cascade,
+    pub state: &'a State,
+    pub fonts: &'a Fonts,
+    pub natural: NaturalOf<'a>,
+    pub outline: OutlineOf<'a>,
+    pub scrolled: ScrolledOf<'a>,
+}
+
 /// Lays the document out in a window of the size `cascade.viewport`. `natural` gives the sizes of pictures and `outline` the shapes
 /// to flow around. `scrolled` tells how far an element, or the whole page (`None`), is scrolled, which moves what stands next to anchors.
 ///
@@ -137,6 +149,13 @@ pub fn layout_start(doc: &Document, cascade: &mut Cascade, state: &State, fonts:
     let Old { mut tree, mut changes, void, rest } = old.unwrap_or_default();
     if let Some(c) = changes.filter(|c| c.looks && !void && !joins(&tree) && tree.viewport == viewport && tree.given.is_empty())
         && tint::tint(&mut tree, doc, cascade, state, c)
+    {
+        return Some(tree);
+    }
+    tree.anew.clear();
+    let mut ask = Ask { doc, cascade, state, fonts, natural, outline, scrolled };
+    if let Some(c) = changes.filter(|_| !void && joins(&tree) && tree.viewport == viewport)
+        && local::patch(&mut tree, &mut ask, c)
     {
         return Some(tree);
     }
@@ -159,12 +178,12 @@ pub fn layout_start(doc: &Document, cascade: &mut Cascade, state: &State, fonts:
     l.keep_line_heights(start);
     if start > 0 {
         let (origins, painted) = reuse::join(&mut l.tree, was, start, changes);
-        l.origins = origins;
         l.tree.laid = 0;
         l.tree.painted = painted.filter(|_| changes.is_some() && before == viewport && !anchored);
         if l.tree.painted.is_some() {
             return Some(l.tree);
         }
+        l.origins = reuse::tidy(&mut l.tree, origins);
         if l.tree.annotated {
             // Notes above lines reach too far for parts of the page to stay.
             return anew(cascade);
@@ -193,14 +212,8 @@ pub fn layout_start(doc: &Document, cascade: &mut Cascade, state: &State, fonts:
     let w = l.clamp_width(root, w, viewport.0);
     l.layout_forced(root, viewport.0, Some(viewport.1), w, None);
     (l.tree.boxes[root].x, l.tree.boxes[root].y) = (margin.left, margin.top);
-    l.finish_all(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1));
+    l.finish_all(root, (0.0, 0.0), (0.0, 0.0, viewport.0, viewport.1), false);
     l.restore();
-    for (id, place) in l.origins.left() {
-        let b = &mut l.tree.boxes[id];
-        if (b.x, b.y) != place {
-            // Only this pass was going to need the box, and in the end it didn't.
-            (b.key, b.placed) = (0, false);
-        }
-    }
+    l.settle_left();
     Some(l.tree)
 }

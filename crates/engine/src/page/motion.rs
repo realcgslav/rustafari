@@ -86,6 +86,7 @@ impl Page {
         if done.is_empty() {
             return;
         }
+        done.iter().map(|(i, _)| &changes[*i]).for_each(|c| c.new.iter().for_each(|new| list.restyled(&c.old, new)));
         let light = |c: &rf_css::motion::Change| c.new.as_ref().is_some_and(|new| c.old.same_inside(new));
         // A page can have both kinds at once, and one box that turns must not cost a new list for a hundred that shine.
         let (groups, inks): (Vec<_>, Vec<_>) = done.into_iter().partition(|(i, _)| light(&changes[*i]));
@@ -124,6 +125,7 @@ mod tests {
     /// The page painted whole, from a display list built again when `anew`.
     fn whole(p: &mut Page, fonts: &Fonts, anew: bool) -> Frame {
         if anew {
+            p.view.as_mut().unwrap().1 = rf_render::arrange(&p.view.as_ref().unwrap().0);
             p.repaint = true;
             p.update(SIZE, fonts, None);
         }

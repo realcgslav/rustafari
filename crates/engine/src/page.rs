@@ -295,6 +295,17 @@ struct Asks {
     sprites: RefCell<Vec<(String, Url)>>,
 }
 
+/// Puts the content of scrolled areas, from the given one on, where the reader left it.
+fn restore(tree: &Tree, list: &mut List, from: usize, offsets: &HashMap<NodeId, (f32, f32)>) {
+    for i in from..list.clips.len() {
+        if let Motion::Scroll(s) = &list.clips[i].motion
+            && let Some(&to) = tree.boxes[s.id].node.and_then(|n| offsets.get(&n))
+        {
+            list.scroll(i, to);
+        }
+    }
+}
+
 impl Page {
     /// Strona z gotowego HTML, np. interfejs przeglądarki.
     pub fn from_html(url: Url, html: &str) -> Page {
@@ -1118,9 +1129,18 @@ impl Page {
         if let (Some(tree), Some(list)) = (&tree, &mut kept) {
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
-            let light = painted.filter(|p| !self.repaint && p.iter().all(drawn));
-            if list.linked || !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
+            if self.repaint || list.linked || !painted.as_ref().is_some_and(|p| p.iter().all(drawn)) {
+                // The commands say something else now, but in the same places.
+                list.empty();
+            }
+            if list.is_stale() || !painted.is_some_and(|p| list.recolor(tree, &own, &p)) {
                 kept = None;
+            } else if !tree.anew.is_empty() {
+                // The rest of the plan is as it was, but everything has to be painted again.
+                match list.mend(tree, &tree.anew) {
+                    Some(first) => restore(tree, list, first, offsets),
+                    None => kept = None,
+                }
             }
         }
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
@@ -1169,7 +1189,7 @@ impl Page {
         let above = |n: NodeId| std::iter::once(n).chain(doc.flat_ancestors(n)).any(|p| changes.nodes.contains(&p) || changes.deep.contains(&p));
         let boxed = std::cell::OnceCell::<HashSet<NodeId>>::new();
         self.motion.borrow_mut().finish(|n| whole || !doc.is_connected(n) || above(n) && !boxed.get_or_init(|| tree.iter().flat_map(|t| &t.boxes).filter_map(|b| b.node).collect()).contains(&n));
-        let settled = kept.is_some();
+        let settled = kept.is_some() && tree.as_ref().is_some_and(|t| t.anew.is_empty());
         let view = tree.map(|tree| {
             if let Some(list) = kept {
                 return (tree, list);
@@ -1177,13 +1197,7 @@ impl Page {
             let start = Instant::now();
             let mut list = rf_render::arrange(&tree);
             trace(Some(start), || format!("geometry of {} boxes", tree.boxes.len()));
-            for i in 0..list.clips.len() {
-                if let Motion::Scroll(s) = &list.clips[i].motion
-                    && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
-                {
-                    list.scroll(i, to);
-                }
-            }
+            restore(&tree, &mut list, 0, &self.offsets);
             (tree, list)
         });
         cascade.forget();
@@ -1239,6 +1253,11 @@ impl Page {
             let frame = || self.frame_key(n).map(Picture::Frame);
             self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
         };
+        if list.is_stale() {
+            list = rf_render::arrange(&tree);
+            restore(&tree, &mut list, 0, &self.offsets);
+            list.settle(&window);
+        }
         let known = cascade.known.take();
         let sprites = |src: &str| self.sprite(src, &asks);
         let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground);

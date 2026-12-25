@@ -107,7 +107,7 @@ struct Join<'a> {
 /// they are equal, together with their finished layout. The rest of the old ones is thrown away.
 /// Returns the boxes that only got a new look, if the whole tree is like that.
 pub(crate) fn join(tree: &mut Tree, was: Id, start: Id, changes: Option<&Changes>) -> (Origins, Option<Vec<(Id, Rc<Style>)>>) {
-    let mut origins: Vec<_> = tree.boxes[..start].iter().map(|b| b.placed.then_some((b.x, b.y))).collect();
+    let origins: Vec<_> = tree.boxes[..start].iter().map(|b| b.placed.then_some((b.x, b.y))).collect();
     let new = tree.root;
     let mut j = Join { tree, changes, painted: Vec::new() };
     let same = j.pair(was, new);
@@ -116,6 +116,7 @@ pub(crate) fn join(tree: &mut Tree, was: Id, start: Id, changes: Option<&Changes
         j.tree.root = was;
     }
     let painted = j.painted;
+    tree.torn = None;
     // Old boxes right under new ones, and the new ones in use.
     let mut kept = Vec::new();
     let mut fresh = vec![false; tree.boxes.len() - start];
@@ -163,11 +164,15 @@ pub(crate) fn join(tree: &mut Tree, was: Id, start: Id, changes: Option<&Changes
             }
         }
     }
-    if tree.wasted > 1000 + tree.boxes.len() / 4 {
-        let order = tree.compact();
-        origins = order.iter().map(|&i| origins.get(i).copied().flatten()).collect();
-    }
     (Origins(origins), None)
+}
+
+/// Numbers the boxes anew when too many have been thrown away.
+pub(crate) fn tidy(tree: &mut Tree, origins: Origins) -> Origins {
+    if !tree.crowded() {
+        return origins;
+    }
+    Origins(tree.compact().into_iter().map(|i| origins.get(i)).collect())
 }
 
 impl Join<'_> {
@@ -183,7 +188,7 @@ impl Join<'_> {
         let (x, y) = (&self.tree.boxes[from], &self.tree.boxes[to]);
         // The width of a list comes from all its options.
         let list = x.widget == Widget::Select && x.node.is_some_and(|n| self.changes.is_none_or(|c| c.nodes.contains(&n) || c.deep.contains(&n)));
-        let same = whole && !list && alike(x, y);
+        let same = whole && !list && self.tree.torn != Some(from) && alike(x, y);
         if !same {
             equal.into_iter().for_each(|(x, y)| b[y] = self.keep(a[x], b[y]));
         }
@@ -310,6 +315,23 @@ impl Tree {
         }
         if self.boxes.capacity() > self.boxes.len() + self.boxes.len() / 4 + 64 {
             self.boxes.shrink_to(self.boxes.len() + self.boxes.len() / 8);
+        }
+    }
+
+    /// Whether boxes left behind take up so much that it is time to number the others anew.
+    pub(crate) fn crowded(&self) -> bool {
+        self.wasted > 1000 + self.boxes.len() / 4
+    }
+
+    /// Gives the box `from` the number of `to`, which has been thrown away.
+    pub(crate) fn renumber(&mut self, from: Id, to: Id) {
+        self.boxes.swap(from, to);
+        if let Some(c) = self.counts.remove(&from) {
+            self.counts.insert(to, c);
+        }
+        if from + 1 == self.boxes.len() {
+            self.boxes.pop();
+            self.wasted -= 1;
         }
     }
 

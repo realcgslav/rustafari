@@ -311,12 +311,18 @@ pub struct Tree {
     pub laid: usize,
     /// Set when the last change didn't touch the layout: the boxes that only got a new look, with their previous styles.
     pub painted: Option<Vec<(Id, Rc<Style>)>>,
+    /// The boxes that were laid out anew by a change that stayed inside them. The rest of the tree is as it was.
+    pub anew: Vec<Id>,
+    /// A box that looks different from the outside than the boxes around it think.
+    pub(crate) torn: Option<Id>,
     /// What the next layout of the page may use again.
     pub(crate) notes: Notes,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
     pub(crate) vertical: bool,
     /// Czy na stronie jest ruby albo `text-emphasis`. Bez nich nikt nie liczy wolnego miejsca między wierszami.
     pub(crate) annotated: bool,
+    /// Elements with `display: contents`, now or before: what is in them has boxes, though they have none.
+    pub(crate) boxless: HashSet<NodeId>,
     /// Kierunek pisma całej strony.
     pub flow: Turn,
     /// Czy treść strony rośnie w lewo i w górę.
@@ -463,6 +469,7 @@ pub struct Builder<'a> {
     leads: Leads,
     vertical: bool,
     annotated: bool,
+    boxless: HashSet<NodeId>,
     quotes: usize,
     counters: Vec<Counter>,
     /// Liczniki sprzed tego miejsca można czytać, ale zmiana zakłada nowy (`contain: style`).
@@ -531,7 +538,7 @@ struct Kept<'a> {
 }
 
 impl Kept<'_> {
-    fn new<'a>(doc: &Document, tree: &Tree, changes: &'a Changes) -> Kept<'a> {
+    fn new<'a, 'b>(doc: &Document, old: impl Iterator<Item = (Id, &'b Box)>, changes: &'a Changes) -> Kept<'a> {
         let mut open: HashSet<NodeId> = HashSet::new();
         for &n in changes.nodes.iter().chain(&changes.deep) {
             // Above an element that is already there everything is.
@@ -539,7 +546,7 @@ impl Kept<'_> {
             path.take_while(|&n| open.insert(n)).for_each(drop);
         }
         let mut boxes = Vec::new();
-        for (i, b) in tree.boxes.iter().enumerate() {
+        for (i, b) in old {
             if let Some(n) = b.node.filter(|_| !matches!(b.kind, Kind::Text(_))) {
                 if n.index() >= boxes.len() {
                     boxes.resize(n.index() + 1, None);
@@ -559,22 +566,36 @@ impl Kept<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, changes: Option<&Changes>, most: usize, rest: Option<Rest>, aside: &mut Option<Tree>) -> Option<()> {
     let html = doc.children(NodeId::ROOT).find(|&n| doc.element_name(n).is_some())?;
-    let kept = changes.map(|c| Kept::new(doc, tree, c));
-    let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
-    let mut b = Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most, rest: None, behind: aside.is_none() };
+    let kept = changes.map(|c| Kept::new(doc, tree.boxes.iter().enumerate(), c));
+    let mut b = Builder::over(tree, doc, cascade, state, natural, kept);
+    (b.most, b.behind) = (most, aside.is_none());
     if let Some(r) = rest {
         b.rest = Some((aside.as_mut().unwrap_or(tree), r));
     }
     let mut out = Vec::new();
     b.child(html, None, &mut out);
-    let Builder { boxes, counts, odd, leads, vertical, annotated, .. } = b;
-    (tree.boxes, tree.counts, tree.odd, tree.leads, tree.vertical, tree.annotated) = (boxes, counts, odd, leads, vertical, annotated);
+    let made = b.made();
+    tree.take(made);
     let [root] = out[..] else { return None };
     tree.root = root;
     if tree.boxes[root].kind == Kind::Inline {
         tree.boxes[root].kind = Kind::Lines;
     }
     Some(())
+}
+
+/// Builds the box of `n` behind those already in the tree, to take the place of the box `was`.
+pub(crate) fn rebuild(tree: &mut Tree, ask: &mut crate::Ask, changes: &Changes, n: NodeId, parent: Option<&Rc<Style>>, was: Id) -> Option<Id> {
+    let inside = tree.descendants(was);
+    let kept = Kept::new(ask.doc, inside.into_iter().map(|i| (i, &tree.boxes[i])), changes);
+    let item = tree.boxes[was].item;
+    let mut b = Builder::over(tree, ask.doc, ask.cascade, ask.state, ask.natural, Some(kept));
+    b.item = item;
+    let mut out = Vec::new();
+    b.child(n, parent, &mut out);
+    let made = b.made();
+    tree.take(made);
+    if let [id] = out[..] { Some(id) } else { None }
 }
 
 fn hex(s: &str) -> Option<Color> {
@@ -585,6 +606,27 @@ fn hex(s: &str) -> Option<Color> {
 /// Przenosi wartość z klona stylu, gdy trzeba zmienić pojedyncze pole.
 pub(crate) fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
     if style.display == display { style.clone() } else { Rc::new(Style { display, ..(**style).clone() }) }
+}
+
+/// What a builder leaves for the tree.
+type Made = (Vec<Box>, HashMap<Id, Vec<(Rc<str>, i32)>>, Odd, Leads, bool, bool, HashSet<NodeId>);
+
+impl Tree {
+    fn take(&mut self, made: Made) {
+        (self.boxes, self.counts, self.odd, self.leads, self.vertical, self.annotated, self.boxless) = made;
+    }
+}
+
+impl<'a> Builder<'a> {
+    /// Takes the boxes out of the tree and builds behind them.
+    fn over(tree: &mut Tree, doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, natural: NaturalOf<'a>, kept: Option<Kept<'a>>) -> Self {
+        let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
+        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
+    }
+
+    fn made(self) -> Made {
+        (self.boxes, self.counts, self.odd, self.leads, self.vertical, self.annotated, self.boxless)
+    }
 }
 
 impl Builder<'_> {
@@ -922,7 +964,10 @@ impl Builder<'_> {
 
     fn element(&mut self, n: NodeId, style: Rc<Style>, out: &mut Vec<Id>) {
         let d = self.doc;
-        if style.display == Display::None {
+        // Without a box there is nothing left of a picture or a control, so for them `contents` means `none`.
+        let hollow = |t| matches!(t, "br" | "wbr" | "meter" | "progress" | "canvas" | "embed" | "object" | "audio" | "iframe" | "img" | "video" | "input" | "textarea" | "select");
+        let hollow = || if d.ns(n) == Some(Ns::Html) { d.tag(n).is_some_and(hollow) } else { d.ns(n) == Some(Ns::Svg) };
+        if style.display == Display::None || style.display == Display::Contents && hollow() {
             return;
         }
         let style = self.fitted(n, style);
@@ -965,6 +1010,7 @@ impl Builder<'_> {
             return;
         }
         if style.display == Display::Contents {
+            self.boxless.insert(n);
             let children = self.children_of(n, &style);
             out.extend(children);
             return;
