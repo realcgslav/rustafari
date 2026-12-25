@@ -1350,6 +1350,7 @@ dependencies = [
  "rf-html",
  "rf-js",
  "rf-layout",
+ "rf-media",
  "rf-net",
  "rf-render",
  "rf-text",

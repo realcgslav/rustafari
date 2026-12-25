@@ -107,6 +107,8 @@ pub struct World {
     pub(crate) framed: Cell<bool>,
     /// Whether there has been any film, or an element on the whole screen.
     pub(crate) films: Cell<bool>,
+    /// A film has a new picture that `requestVideoFrameCallback` waits for.
+    pub(crate) pictures: Cell<bool>,
     /// Open objects `BroadcastChannel` by their numbers.
     pub(crate) channels: RefCell<Vec<(u32, ObjId)>>,
     /// Mail from other threads, once something can send it.
@@ -213,6 +215,7 @@ impl World {
             asked: Cell::new(None),
             framed: Cell::new(false),
             films: Cell::new(false),
+            pictures: Cell::new(false),
             channels: RefCell::default(),
             inbox: OnceCell::new(),
             worker: OnceCell::new(),

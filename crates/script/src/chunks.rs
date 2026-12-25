@@ -1,7 +1,7 @@
 //! Interfejsy napisane w JavaScripcie. Plik wczytuje się przy pierwszym użyciu czegokolwiek z niego.
 
 use crate::{
-    media, motion, storage, window,
+    media, motion, mse, storage, window,
     world::{R, world},
 };
 use rf_js::{Args, INTERNAL, Value, Vm};
@@ -25,9 +25,10 @@ static CHUNKS: &[Chunk] = &[
     chunk!(
         "media.js",
         "TimeRanges MediaError TextTrack TextTrackList",
-        "mediaRanges mediaError mediaTracks mediaTrackOf mediaAddTrack mediaPlay mediaEvent mediaQuality requestFullscreen exitFullscreen"
+        "mediaRanges mediaError mediaTracks mediaTrackOf mediaAddTrack mediaPlay mediaEvent mediaQuality mediaWatch mediaUnwatch mediaFrames requestFullscreen exitFullscreen"
     ),
-    chunk!("core.js", "DOMException AbortController AbortSignal MutationRecord MutationObserver customElements CustomElementRegistry ElementInternals", "attachInternals parseJSON"),
+    chunk!("mse.js", "MediaSource SourceBuffer SourceBufferList MediaCapabilities", "mediaSource mediaCapabilities"),
+    chunk!("core.js", "DOMException QuotaExceededError AbortController AbortSignal MutationRecord MutationObserver customElements CustomElementRegistry ElementInternals", "attachInternals parseJSON"),
     chunk!(
         "geometry.js",
         "DOMRectReadOnly DOMRect DOMRectList DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix IntersectionObserver IntersectionObserverEntry ResizeObserver ResizeObserverEntry ResizeObserverSize",
@@ -127,7 +128,7 @@ pub(crate) fn forward(vm: &mut Vm, a: Args, name: &str) -> R {
 /// Obiekt `$`: to, czego pliki JS nie zrobią same.
 fn primitives(vm: &mut Vm) -> Value {
     let o = vm.object();
-    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(storage::PRIMITIVES).chain(media::PRIMITIVES) {
+    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(storage::PRIMITIVES).chain(media::PRIMITIVES).chain(mse::PRIMITIVES) {
         vm.add_method(o, name, len, f);
     }
     let f = vm.native_fn("use", 1, |vm, a| {

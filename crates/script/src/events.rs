@@ -55,6 +55,16 @@ fn list(vm: &mut Vm, o: ObjId) -> &mut Vec<Listener> {
     vm.host_data_mut(l).unwrap()
 }
 
+/// Nobody listens to the window and its document any more.
+pub(crate) fn forget(vm: &mut Vm) {
+    let doc = wrap(vm, NodeId::ROOT).as_obj();
+    for o in doc.into_iter().chain([vm.global()]) {
+        if peek(vm, o).is_some() {
+            list(vm, o).clear();
+        }
+    }
+}
+
 fn peek(vm: &Vm, o: ObjId) -> Option<&Vec<Listener>> {
     vm.host_data(vm.hidden(o, world(vm).keys.listeners))
 }

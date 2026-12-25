@@ -33,6 +33,9 @@
     get mimeTypes() { return plugins; }
     javaEnabled() { return false; }
     vibrate() { return false; }
+    /** Films under a lock are out of reach: there is no module to open them with. */
+    requestMediaKeySystemAccess() { return Promise.reject(new ($.use('DOMException'))('Unsupported keySystem or supportedConfigurations.', 'NotSupportedError')); }
+    get mediaCapabilities() { return $.use('mediaCapabilities'); }
     sendBeacon(url, data) { $.use('fetch')(url, { method: 'POST', body: data, mode: 'no-cors', credentials: 'include' }).catch(() => {}); return true; }
     get clipboard() { return $.use('clipboard'); }
     get geolocation() { return $.use('geolocation'); }
