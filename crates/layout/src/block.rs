@@ -878,7 +878,8 @@ impl Layout<'_> {
                     // A block with its own scrolling counts as one piece, down to its margin.
                     let piece = inline && matches!(b.kind, Kind::Block | Kind::Lines) && b.style.scrolls();
                     // The old place includes the shift of `position: relative`, which moves no baselines.
-                    let at = top.map_or(b.y, |t| b.y - t - self.relative_shift(c, (0.0, None, false)).1);
+                    let shift = || self.tree.notes.shifts.get(&c).copied().unwrap_or_else(|| self.relative_shift(c, (0.0, None, false)).1);
+                    let at = top.map_or(b.y, |t| b.y - t - shift());
                     let v = if piece { Some(b.h + b.margin.bottom) } else { self.last_line_from(c, inline, top.map_or_else(|| self.origins.get(c).map(|o| o.1), |_| Some(b.y))) };
                     v.map(|v| v + at)
                 };
@@ -1448,6 +1449,12 @@ impl Layout<'_> {
             (b.x, b.y) = (b.x + parent.0, b.y + parent.1);
         }
         let shift = self.relative_shift(id, self.around);
+        let s = &self.tree.boxes[id].style;
+        if s.position == Position::Relative && [&s.top, &s.bottom].iter().any(|z| matches!(z, Size::Len(l) if l.has_percent())) {
+            self.tree.notes.shifts.insert(id, shift.1);
+        } else if !self.tree.notes.shifts.is_empty() {
+            self.tree.notes.shifts.remove(&id);
+        }
         let b = &mut self.tree.boxes[id];
         (b.x, b.y) = (b.x + shift.0, b.y + shift.1);
         self.finish_placed(id, cb);
