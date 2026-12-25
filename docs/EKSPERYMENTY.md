@@ -2535,6 +2535,10 @@ The scripts and adverts of a portal differ from visit to visit and between brows
 
 **What still waits.** The browser's bar, and frames that scroll by themselves, wait for the end of a layout that is being made: mostly under 100 ms, several hundred for the first ones of a very long page. Clicks on the page wait for its script, because the script may be changing what is under the mouse.
 
+**Together with section 114**, which shows a page moved by the wheel before its scripts hear about it. The tables above come from before the two were put together. Six rounds each, worst wait with the arrow held, medians: onet.pl 65 ms apart and 53 ms together, wp.pl 129 and 73 ms, gazeta.pl 52 and 66 ms.
+
+**Tried and not taken.** The same order, picture first and scripts after, for every frame of a glide, which is how keys scroll. The worst wait with the arrow held went from 53 to 41 ms on onet.pl and from 66 to 44 ms on gazeta.pl, but from 73 to 80 ms on wp.pl. Six rounds are too few to tell this from noise.
+
 **Measurements that were wrong at first.**
 
 - *Keys that a script held up were not counted* by the drive command, which took "no new picture" for the end of the page. The older browser looked better than this work until that was put right.
