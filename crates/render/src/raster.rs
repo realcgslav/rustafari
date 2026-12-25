@@ -4,6 +4,7 @@ use crate::{
     Images,
     damage::{self, Key, Last, Patch},
     effect::{self, Edge, Effect, Flat, Mix, Ready},
+    film::Still,
     list::{Draw, IDENTITY, List, Matrix, Tiling, matrix, mul},
     path::{Coverage, Edges, Path, Stroke, apply},
     photo::Photo,
@@ -100,6 +101,10 @@ pub struct Frame {
     /// Co zmieniło ostatnie malowanie. `None` oznacza cały obraz.
     pub fresh: Option<Vec<Patch>>,
     last: Option<Last>,
+    /// Whether a film with nothing above it may stay out of `px`.
+    lends: bool,
+    /// Such a film and its place.
+    film: Option<(Rect, Arc<Still>)>,
     /// Groups with filters, valid for this issue of the memory of glyphs.
     filtered: (u64, Vec<Arc<Filtered>>),
 }
@@ -109,9 +114,14 @@ impl Frame {
         Frame { w, h, ..Frame::default() }
     }
 
+    /// One without the films that nothing lies on. They come straight from the decoder, so its rows have to be taken with `row`.
+    pub fn lending() -> Frame {
+        Frame { lends: true, ..Frame::default() }
+    }
+
     /// Czyści obraz do bieli.
     pub fn blank(&mut self) {
-        (self.fresh, self.last) = (None, None);
+        (self.fresh, self.last, self.film) = (None, None, None);
         self.px.clear();
         self.px.resize(self.w * self.h, 0xFFFF_FFFF);
     }
@@ -124,6 +134,29 @@ impl Frame {
     /// Forgets what would only make the next frame faster.
     pub fn rest(&mut self) {
         (self.last, self.filtered.1) = (None, vec![]);
+    }
+
+    /// Copies a part of row `y` that begins at `x`.
+    pub fn row(&self, x: usize, y: usize, out: &mut [u32]) {
+        let own = &self.px[y * self.w + x..][..out.len()];
+        let film = self.film.as_ref().map(|(r, f)| (r.x0 as usize, r.y0 as usize, f)).filter(|(_, y0, f)| (*y0..y0 + f.h as usize).contains(&y));
+        let Some((x0, y0, film)) = film else { return out.copy_from_slice(own) };
+        let a = x0.clamp(x, x + own.len());
+        let b = (x0 + film.w as usize).clamp(a, x + own.len());
+        out[..a - x].copy_from_slice(&own[..a - x]);
+        out[b - x..].copy_from_slice(&own[b - x..]);
+        if a < b {
+            film.rows().row(a - x0, y - y0, &mut out[a - x..b - x]);
+        }
+    }
+
+    /// The film that can stay out of the picture: all of it is visible, in its own size, and nothing is painted above it.
+    fn spared(&self, ops: &[Op], visible: &Rect) -> Option<(Rect, Arc<Still>)> {
+        let i = ops.iter().rposition(|o| matches!(o.kind, OpKind::Image { texture: Texture::Film(_), .. })).filter(|_| self.lends)?;
+        let OpKind::Image { tile, texture: Texture::Film(f), .. } = &ops[i].kind else { return None };
+        let plain = (tile.w(), tile.h()) == (f.w as f32, f.h as f32) && tile.and(visible) == *tile && ops[i].hides(tile);
+        let free = ops[i + 1..].iter().all(|o| o.bounds.and(&o.clip).and(tile).is_empty());
+        (plain && free).then(|| (*tile, f.clone()))
     }
 
     /// Moves the picture by whole pixels, right and down when positive. What comes in at the edges is left as it was.
@@ -298,6 +331,27 @@ impl Op {
         }
     }
 
+    /// Whether nothing under the command can be seen anywhere in `area`, given in whole pixels.
+    fn hides(&self, area: &Rect) -> bool {
+        let over = |r: &Rect| r.and(area) == *area;
+        let whole = |s: &Shape| over(&s.straight());
+        self.rounded.iter().all(whole)
+            && over(&self.clip)
+            && match &self.kind {
+                OpKind::Fill(s, c) => c >> 24 == 255 && whole(s),
+                OpKind::Image { shape, tile, tiling, texture: Texture::Film(_) } => whole(shape) && over(tile) && tiling.part.is_none(),
+                _ => false,
+            }
+    }
+
+    /// The part of `area` where a film hides everything under it, when it is worth painting on its own and isn't all of it.
+    fn shuts(&self, area: &Rect) -> Option<Rect> {
+        let OpKind::Image { shape, tile, texture: Texture::Film(_), .. } = &self.kind else { return None };
+        let r = self.rounded.iter().fold(shape.straight(), |r, s| r.and(&s.straight())).and(tile).and(&self.clip).and(area);
+        let r = Rect { x0: r.x0.ceil(), y0: r.y0.ceil(), x1: r.x1.floor(), y1: r.y1.floor() };
+        (r.w() >= 64.0 && r.h() >= 1.0 && r != *area && self.hides(&r)).then_some(r)
+    }
+
     /// The places in which the command differs from `old`, when it is known to be the same everywhere else.
     pub(crate) fn changes(&self, old: &Op) -> Option<Vec<Rect>> {
         if self.bounds != old.bounds {
@@ -409,6 +463,8 @@ impl Content {
 
 pub(crate) enum Texture {
     Ready(Arc<Pixels>),
+    /// A picture of a film, which nothing shines through.
+    Film(Arc<Still>),
     /// Rozkoduje go pierwszy wątek, który zacznie go malować.
     Photo(Arc<Photo>, u32),
     Canvas(Sheet),
@@ -418,6 +474,7 @@ impl PartialEq for Texture {
     fn eq(&self, o: &Texture) -> bool {
         match (self, o) {
             (Texture::Ready(a), Texture::Ready(b)) => Arc::ptr_eq(a, b),
+            (Texture::Film(a), Texture::Film(b)) => Arc::ptr_eq(a, b),
             (Texture::Photo(a, k), Texture::Photo(b, l)) => k == l && Arc::ptr_eq(a, b),
             (Texture::Canvas(a), Texture::Canvas(b)) => a.id == b.id,
             _ => false,
@@ -835,9 +892,10 @@ impl Lower<'_> {
                         }
                         Picture::Film(f) if visible => {
                             f.film.paint(tile.w(), tile.h());
-                            if let Some(pixels) = f.film.pixels() {
-                                let pixels = surface::shrunk(&pixels, Rect::ALL, (tile.w() / pixels.w as f32).max(tile.h() / pixels.h as f32)).0;
-                                add(shape.rect, OpKind::Image { shape, tile, tiling, texture: Texture::Ready(pixels) });
+                            if let Some(still) = f.film.still() {
+                                let scale = (tile.w() / still.w as f32).max(tile.h() / still.h as f32);
+                                let texture = if scale < 0.5 { Texture::Ready(surface::shrunk(&still.pixels(), Rect::ALL, scale).0) } else { Texture::Film(still) };
+                                add(shape.rect, OpKind::Image { shape, tile, tiling, texture });
                             }
                         }
                         Picture::Controls(f) if visible => {
@@ -1100,7 +1158,7 @@ impl Lower<'_> {
                             if let Some(above) = above {
                                 let mut flat = this.flatten(&ops, &bounds);
                                 flat.filter(&ready(filter, &own, &bounds, this.room()), Edge::Clear);
-                                lay(&above, &this.glyphs.list, (flat.x, flat.y), flat.w, &mut flat.data);
+                                lay(&above, &this.glyphs.list, None, (flat.x, flat.y), flat.w, &mut flat.data);
                                 Content::Flat(flat)
                             } else {
                                 // A group little bigger than the window is made whole, so that it can be scrolled.
@@ -1788,6 +1846,8 @@ struct Canvas<'a> {
     x: i32,
     y: i32,
     w: usize,
+    /// Pixels from one row to the next. A place painted straight in a wider picture has more of them than its width.
+    stride: usize,
     px: &'a mut [u32],
     coverage: Coverage,
 }
@@ -1808,8 +1868,8 @@ fn eights(a: &mut [u32], b: &[u32], f: impl Fn(&mut [u32], &[u32])) {
 }
 
 /// A row of pixels read from a picture `w` pixels wide, like [`sample`] would at `x`, `x + dx` and so on, all at the height `y`.
-/// Two rows of the picture are mixed into one, which is then read across. `mixed` is a memory to use again.
-fn sample_row(data: &[u32], w: usize, (x, y): (f32, f32), dx: f32, extend: bool, mixed: &mut Vec<[f32; 4]>, out: &mut [u32]) {
+/// Two rows of the picture are mixed into one with the opacity, which is then read across. `mixed` is a memory to use again.
+fn sample_row(data: &[u32], w: usize, (x, y): (f32, f32), dx: f32, opacity: f32, extend: bool, mixed: &mut Vec<[f32; 4]>, out: &mut [u32]) {
     let far = x + dx * (out.len().max(1) - 1) as f32;
     let (top, h) = ((y - 0.5).floor(), (data.len() / w.max(1)) as i32);
     let fy = y - 0.5 - top;
@@ -1820,7 +1880,7 @@ fn sample_row(data: &[u32], w: usize, (x, y): (f32, f32), dx: f32, extend: bool,
     let edge = (inside.start - from) as usize;
     mixed.clear();
     mixed.resize((to - from + 1) as usize, [0.0; 4]);
-    for (row, k) in [(top as i32, 1.0 - fy), (top as i32 + 1, fy)] {
+    for (row, k) in [(top as i32, (1.0 - fy) * opacity), (top as i32 + 1, fy * opacity)] {
         let row = if extend { row.clamp(0, h - 1) } else { row };
         if !(0..h).contains(&row) || k == 0.0 {
             continue;
@@ -1869,7 +1929,12 @@ fn erf(x: f32) -> f32 {
 
 impl<'a> Canvas<'a> {
     fn new(x: i32, y: i32, w: usize, px: &'a mut [u32]) -> Self {
-        Canvas { x, y, w, px, coverage: Coverage::default() }
+        Canvas { x, y, w, stride: w, px, coverage: Coverage::default() }
+    }
+
+    fn h(&self) -> usize {
+        // The last row may end where the place does.
+        (self.px.len() + self.stride - self.w) / self.stride.max(1)
     }
 
     /// Przechodzi po pikselach obszaru. `f` dostaje środek piksela i cel.
@@ -1890,14 +1955,14 @@ impl<'a> Canvas<'a> {
         if b.is_empty() || self.w == 0 {
             return;
         }
-        let h = (self.px.len() / self.w) as i32;
+        let h = self.h() as i32;
         let (x0, x1) = ((b.x0.floor() as i32).max(self.x), (b.x1.ceil() as i32).min(self.x + self.w as i32));
         let (y0, y1) = ((b.y0.floor() as i32).max(self.y), (b.y1.ceil() as i32).min(self.y + h));
         if x0 >= x1 {
             return;
         }
         for y in y0..y1 {
-            let start = (y - self.y) as usize * self.w;
+            let start = (y - self.y) as usize * self.stride;
             f(y, x0, &mut self.px[start + (x0 - self.x) as usize..start + (x1 - self.x) as usize]);
         }
     }
@@ -1940,7 +2005,51 @@ impl<'a> Canvas<'a> {
     }
 
     fn area(&self) -> Rect {
-        Rect::new(self.x as f32, self.y as f32, self.w as f32, (self.px.len() / self.w.max(1)) as f32)
+        Rect::new(self.x as f32, self.y as f32, self.w as f32, self.h() as f32)
+    }
+
+    /// Copies a picture of a film straight from the decoder's memory. `false` when it isn't shown in its own size.
+    fn film(&mut self, op: &Op, shape: &Shape, tile: &Rect, tiling: &Tiling, p: &Still) -> bool {
+        if (tile.w(), tile.h()) != (p.w as f32, p.h as f32) || tiling.part.is_some() {
+            return false;
+        }
+        // The picture may be narrower or lower than its element, or stick out of it.
+        let op = &Op { clip: op.clip.and(tile), rounded: op.rounded.clone(), bounds: op.bounds, kind: OpKind::Fill(*shape, 0) };
+        if p.aside.load(Ordering::Relaxed) {
+            return true;
+        }
+        let (rows, x0, y0) = (p.rows(), tile.x0 as i32, tile.y0 as i32);
+        let one = |x: f32, y: f32| {
+            let mut c = [0];
+            rows.row((x as i32 - x0) as usize, (y as i32 - y0) as usize, &mut c);
+            c[0]
+        };
+        self.fill_rows(op, shape, one, |y, x, row| rows.row((x - x0) as usize, (y - y0) as usize, row));
+        true
+    }
+
+    /// Paints on top of `background`, or of what is there already. What a later command hides completely isn't painted at all.
+    fn run_on(&mut self, background: Option<u32>, ops: &[Op], glyphs: &[Bitmap]) {
+        let own = self.area();
+        let first = ops.iter().rposition(|o| o.hides(&own));
+        if let Some(f) = ops[first.map_or(0, |i| i + 1)..].iter().rev().find_map(|o| o.shuts(&own)) {
+            // Pages like to put a poster or a glow behind a film, and those cost much more than the film.
+            let beside = Rect { y0: f.y0, y1: f.y1, ..own };
+            for r in [Rect { y1: f.y0, ..own }, Rect { x1: f.x0, ..beside }, f, Rect { x0: f.x1, ..beside }, Rect { y0: f.y1, ..own }] {
+                if !r.is_empty() {
+                    let start = (r.y0 - own.y0) as usize * self.stride + (r.x0 - own.x0) as usize;
+                    let (w, h) = (r.w() as usize, r.h() as usize);
+                    let px = &mut self.px[start..][..(h - 1) * self.stride + w];
+                    Canvas { stride: self.stride, ..Canvas::new(r.x0 as i32, r.y0 as i32, w, px) }.run_on(background, ops, glyphs);
+                }
+            }
+            return;
+        }
+        if let (None, Some(c)) = (first, background) {
+            let w = self.w;
+            self.px.chunks_mut(self.stride.max(1)).for_each(|row| row[..w].fill(c));
+        }
+        self.run(&ops[first.unwrap_or(0)..], glyphs);
     }
 
     fn run(&mut self, ops: &[Op], glyphs: &[Bitmap]) {
@@ -1958,6 +2067,12 @@ impl<'a> Canvas<'a> {
                 OpKind::Image { shape, tile, tiling, texture } => {
                     let pixels = match texture {
                         Texture::Ready(p) => p.clone(),
+                        Texture::Film(p) => {
+                            if self.film(op, shape, tile, tiling, p) {
+                                continue;
+                            }
+                            p.pixels()
+                        }
                         Texture::Photo(p, level) => p.get(*level),
                         Texture::Canvas(s) => {
                             let Some(p) = s.pixels.upgrade() else { continue };
@@ -2002,7 +2117,7 @@ impl<'a> Canvas<'a> {
                         }
                         out.clear();
                         out.resize(row.len(), 0);
-                        sample_row(&pixels.data, w, (x * kx, y * ky), kx, true, &mut mixed, &mut out);
+                        sample_row(&pixels.data, w, (x * kx, y * ky), kx, 1.0, true, &mut mixed, &mut out);
                         lay_row(row, &out, 255);
                     });
                 }
@@ -2012,12 +2127,18 @@ impl<'a> Canvas<'a> {
                     let radius = shape.radii.iter().map(|r| r.0.max(r.1)).fold(0.0, f32::max);
                     let mix = (radius / (2.0 * sigma)).clamp(0.0, 1.0);
                     let k = 1.0 / (sigma * std::f32::consts::SQRT_2);
+                    // Without round corners it is a product of what the column and the row give.
+                    let soft = |from: i32, n: usize, a: f32, b: f32| -> Vec<f32> {
+                        let at = |i| (from + i as i32) as f32 + 0.5;
+                        (0..if mix < 1.0 { n } else { 0 }).map(|i| (erf((at(i) - a) * k) - erf((at(i) - b) * k)) / 2.0).collect()
+                    };
+                    let (left, top) = (self.x as f32, self.y as f32);
+                    let (across, down) = (soft(self.x, self.w, r.x0, r.x1), soft(self.y, self.h(), r.y0, r.y1));
                     let cov = |x: f32, y: f32| {
                         if *sigma < 0.3 {
                             return shape.coverage(x, y);
                         }
-                        let soft = |c: f32, a: f32, b: f32| (erf((c - a) * k) - erf((c - b) * k)) / 2.0;
-                        let square = if mix < 1.0 { soft(x, r.x0, r.x1) * soft(y, r.y0, r.y1) } else { 0.0 };
+                        let square = if mix < 1.0 { across[(x - left) as usize] * down[(y - top) as usize] } else { 0.0 };
                         let round = if mix > 0.0 { 0.5 - 0.5 * erf(shape.distance(x, y) * k) } else { 0.0 };
                         square + (round - square) * mix
                     };
@@ -2096,14 +2217,14 @@ impl<'a> Canvas<'a> {
             && op.rounded.is_empty()
             && matches!(mode, Mix::Blend(Blend::Normal))
         {
-            let (k, [dx, _, _, dy, ex, ey]) = ((opacity * 255.0 + 0.5) as u32, m.m);
+            let [dx, _, _, dy, ex, ey] = m.m;
             let (mut mixed, mut out) = (Vec::new(), Vec::new());
             return self.rows(op, &area, |cy, x0, row| {
                 out.clear();
                 out.resize(row.len(), 0);
                 let from = ((x0 as f32 + 0.5) * dx + ex - x as f32, (cy as f32 + 0.5) * dy + ey - y as f32);
-                sample_row(&data, w, from, dx, false, &mut mixed, &mut out);
-                lay_row(row, &out, k);
+                sample_row(&data, w, from, dx, *opacity, false, &mut mixed, &mut out);
+                lay_row(row, &out, 255);
             });
         }
         self.each(op, &area, |cx, cy, clip, px| {
@@ -2133,7 +2254,7 @@ impl<'a> Canvas<'a> {
         let mut coverage = std::mem::take(&mut self.coverage);
         let mut top = None;
         let area = op.bounds.and(&op.clip);
-        let bottom = (self.y as f32 + (self.px.len() / self.w.max(1)) as f32).min(area.y1.ceil());
+        let bottom = (self.y as f32 + self.h() as f32).min(area.y1.ceil());
         self.rows(op, &area, |y, x0, row| {
             // Pokrycie liczymy przy pierwszym wierszu, bo dopiero on zna widoczny obszar.
             let first = *top.get_or_insert_with(|| {
@@ -2398,25 +2519,51 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     };
     now.stamp = list.stamp;
     let ops = &now.ops;
+    let film = frame.spared(ops, &visible);
+    if let Some((r, old)) = frame.film.take() {
+        old.aside.store(false, Ordering::Relaxed);
+        // Nothing has been painted in its place, which moves with the rest of the picture.
+        let (dx, dy) = carried.map_or((0.0, 0.0), |(x, y)| (x as f32, y as f32));
+        let bare = Rect { x0: r.x0 + dx, y0: r.y0 + dy, x1: r.x1 + dx, y1: r.y1 + dy };
+        if film.as_ref().is_none_or(|f| f.0 != bare) {
+            found.iter_mut().for_each(|f| f.extend(Some(bare.and(&visible)).filter(|r| !r.is_empty())));
+        }
+    }
+    film.iter().for_each(|f| f.1.aside.store(true, Ordering::Relaxed));
+    frame.film = film;
     frame.fresh = None;
     if let Some(fresh) = found.and_then(|f| damage::patches(f, ops, &visible)) {
         carried.iter().for_each(|&(x, y)| frame.carry(x, y));
-        // Each place with the surroundings its backdrop filters read.
-        let mut parts: Vec<Flat> = fresh.iter().map(|(_, around)| Flat::empty(around)).collect();
-        parts.iter_mut().for_each(|p| p.data.fill(background));
-        if parts.iter().any(|p| ops.iter().any(|o| waits(o) && !o.bounds.and(&o.clip).and(&p.rect()).is_empty())) {
-            parts.iter_mut().for_each(|p| lay(ops, &glyphs.list, (p.x, p.y), p.w, &mut p.data));
+        if fresh.iter().any(|(_, around)| ops.iter().any(|o| waits(o) && !o.bounds.and(&o.clip).and(around).is_empty())) {
+            // Each place with the surroundings its backdrop filters read.
+            for (place, around) in &fresh {
+                let mut part = Flat::empty(around);
+                paint(ops, &glyphs.list, background, (part.x, part.y), part.w, &mut part.data);
+                frame.put(&part, *place);
+            }
         } else {
-            bands(ops, &glyphs.list, parts.iter_mut().map(|p| ((p.x, p.y), p.w, &mut p.data[..])));
+            // A place that shares no row with another is painted where it belongs, and the others are put there afterwards.
+            let alone = |i: usize| fresh.iter().enumerate().all(|(j, (o, _))| { let p = fresh[i].0; j == i || o[1] >= p[1] + p[3] || p[1] >= o[1] + o[3] });
+            let (mut here, mut apart) = (Vec::new(), Vec::new());
+            for (i, (place, around)) in fresh.iter().enumerate() {
+                if alone(i) { here.push(*place) } else { apart.push((*place, Flat::empty(around))) }
+            }
+            here.sort_unstable_by_key(|p| p[1]);
+            let (stride, mut rest, mut done) = (frame.w, &mut frame.px[..], 0);
+            let here: Vec<Canvas> = here.into_iter().map(|[x, y, w, h]| {
+                let (px, after) = std::mem::take(&mut rest)[y * stride - done..].split_at_mut(h * stride);
+                (rest, done) = (after, (y + h) * stride);
+                Canvas { stride, ..Canvas::new(x as i32, y as i32, w, &mut px[x..(h - 1) * stride + x + w]) }
+            }).collect();
+            bands(ops, &glyphs.list, Some(background), here.into_iter().chain(apart.iter_mut().map(|(_, p)| Canvas::new(p.x, p.y, p.w, &mut p.data))));
+            apart.iter().for_each(|(place, p)| frame.put(p, *place));
         }
-        parts.iter().zip(&fresh).for_each(|(p, (place, _))| frame.put(p, *place));
         // After a scroll every pixel of the window is a different one.
         frame.fresh = carried.is_none().then(|| fresh.into_iter().map(|f| f.0).collect());
     } else {
         // A page without a background blends with transparency, and the white under it is added at the end.
-        frame.px.clear();
-        frame.px.resize(frame.w * frame.h, if list.bare { 0 } else { background });
-        lay(ops, &glyphs.list, (0, 0), frame.w, &mut frame.px);
+        frame.px.resize(frame.w * frame.h, 0);
+        paint(ops, &glyphs.list, if list.bare { 0 } else { background }, (0, 0), frame.w, &mut frame.px);
         if list.bare {
             frame.px.iter_mut().for_each(|px| {
                 let top = std::mem::replace(px, background);
@@ -2433,40 +2580,45 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
 
 /// Wypełnia poleceniami obraz o szerokości `w`, którego lewy górny róg leży w `origin`. Pasy powstają równolegle.
 fn paint(ops: &[Op], glyphs: &[Bitmap], background: u32, origin: (i32, i32), w: usize, px: &mut [u32]) {
-    px.fill(background);
-    lay(ops, glyphs, origin, w, px);
+    lay(ops, glyphs, Some(background), origin, w, px);
 }
 
-/// Maluje polecenia na tym, co już jest w obrazie.
-fn lay(ops: &[Op], glyphs: &[Bitmap], origin: (i32, i32), w: usize, px: &mut [u32]) {
+/// Paints the commands on a background, or on what the picture has already.
+fn lay(ops: &[Op], glyphs: &[Bitmap], mut background: Option<u32>, origin: (i32, i32), w: usize, px: &mut [u32]) {
     let mut rest = ops;
     let own = Rect::new(origin.0 as f32, origin.1 as f32, w as f32, (px.len() / w.max(1)) as f32);
     // A backdrop filter waits until everything under it is ready.
     while let Some(i) = rest.iter().position(|o| waits(o) && !o.bounds.and(&o.clip).and(&own).is_empty()) {
-        bands(&rest[..i], glyphs, [(origin, w, &mut *px)]);
+        bands(&rest[..i], glyphs, background.take(), [Canvas::new(origin.0, origin.1, w, px)]);
         if let OpKind::Layer { content: Content::Over(o), .. } = &rest[i].kind {
             let flat = Content::Flat(o.flatten(glyphs, origin, w, px));
             Canvas::new(origin.0, origin.1, w, px).layer(&rest[i], &flat, glyphs);
         }
         rest = &rest[i + 1..];
     }
-    bands(rest, glyphs, [(origin, w, px)]);
+    bands(rest, glyphs, background, [Canvas::new(origin.0, origin.1, w, px)]);
 }
 
-/// Paints the commands on pictures given by their place, width and pixels, all of them with one set of threads.
-fn bands<'a>(ops: &[Op], glyphs: &[Bitmap], parts: impl IntoIterator<Item = ((i32, i32), usize, &'a mut [u32])>) {
-    if ops.is_empty() {
+/// Paints the commands on several places, all of them with one set of threads.
+fn bands<'a>(ops: &[Op], glyphs: &[Bitmap], background: Option<u32>, parts: impl IntoIterator<Item = Canvas<'a>>) {
+    if ops.is_empty() && background.is_none() {
         return;
     }
     // Dla małego obrazu uruchamianie wątków trwa dłużej niż malowanie.
     let parts: Vec<_> = parts.into_iter().collect();
-    let threads = if parts.iter().map(|p| p.2.len()).sum::<usize>() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
-    let bands = parts.into_iter().flat_map(|((x, y), w, px)| px.chunks_mut((w * BAND).max(1)).enumerate().map(move |(i, px)| (x, y + (i * BAND) as i32, w, px)));
+    // Copying a film waits for the memory and not for the processor, so one thread is as fast as six and costs half as much.
+    let light = |p: &Canvas| {
+        let area = p.area();
+        let first = ops.iter().rposition(|o| o.hides(&area)).unwrap_or(0);
+        ops[first..].iter().filter(|o| !o.bounds.and(&o.clip).and(&area).is_empty()).all(|o| matches!(o.kind, OpKind::Image { texture: Texture::Film(_), .. }))
+    };
+    let threads = if parts.iter().filter(|p| !light(p)).map(|p| p.w * p.h()).sum::<usize>() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
+    let bands = parts.into_iter().flat_map(|Canvas { x, y, w, stride, px, .. }| px.chunks_mut((stride * BAND).max(1)).enumerate().map(move |(i, px)| Canvas { stride, ..Canvas::new(x, y + (i * BAND) as i32, w, px) }));
     let bands = Mutex::new(bands);
     let work = || {
         loop {
-            let Some((x, y, w, px)) = bands.lock().unwrap().next() else { break };
-            Canvas::new(x, y, w, px).run(ops, glyphs);
+            let Some(mut band) = bands.lock().unwrap().next() else { break };
+            band.run_on(background, ops, glyphs);
         }
     };
     std::thread::scope(|s| {
@@ -2514,7 +2666,7 @@ impl Over {
         let whole = Op { clip: Rect::ALL, rounded: vec![], bounds: self.shape.rect, kind: OpKind::Fill(self.shape, 0) };
         let origin = (flat.x, flat.y);
         Canvas::new(flat.x, flat.y, flat.w, &mut flat.data).fill(&whole, &self.shape, color, None);
-        lay(&self.ops, glyphs, origin, flat.w, &mut flat.data);
+        lay(&self.ops, glyphs, None, origin, flat.w, &mut flat.data);
         flat.filter(&self.effects, Edge::Clear);
         flat
     }
@@ -2532,7 +2684,7 @@ mod tests {
             for j in 0..60 {
                 let (extend, mut mixed, mut out) = (n >= 5, vec![], vec![0; 80]);
                 let cy = y + j as f32 * dy;
-                sample_row(&data, w, (x, cy), dx, extend, &mut mixed, &mut out);
+                sample_row(&data, w, (x, cy), dx, 1.0, extend, &mut mixed, &mut out);
                 for (i, &c) in out.iter().enumerate() {
                     let x = x + i as f32 * dx;
                     if extend && !(0.0..w as f32).contains(&x) {

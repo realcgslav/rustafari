@@ -6,15 +6,56 @@ use std::{
     cell::RefCell,
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
+/// Pixels that lie in memory lent to us, so they are only ever copied out.
+pub trait Rows: Send + Sync {
+    /// Copies a part of row `y` that begins at `x`.
+    fn row(&self, x: usize, y: usize, out: &mut [u32]);
+}
+
+/// One picture of a film.
+pub struct Still {
+    pub w: u32,
+    pub h: u32,
+    /// Gone once we have the pixels ourselves.
+    lent: Mutex<Option<Arc<dyn Rows>>>,
+    own: OnceLock<Arc<Pixels>>,
+    /// Left out of the painting, because whoever shows the frame takes the pixels from here, see [`crate::Frame::row`].
+    pub(crate) aside: AtomicBool,
+}
+
+impl Still {
+    pub(crate) fn rows(&self) -> Arc<dyn Rows> {
+        let lent = self.lent.lock().unwrap().clone();
+        lent.unwrap_or_else(|| self.pixels())
+    }
+
+    /// The pixels in memory of our own. Only an unusual way of painting needs them.
+    pub fn pixels(&self) -> Arc<Pixels> {
+        let copy = || {
+            let mut data = vec![0; self.w as usize * self.h as usize];
+            if let Some(rows) = &*self.lent.lock().unwrap() {
+                data.chunks_mut(self.w.max(1) as usize).enumerate().for_each(|(y, row)| rows.row(0, y, row));
+            }
+            Arc::new(Pixels { w: self.w, h: self.h, data })
+        };
+        self.own.get_or_init(copy).clone()
+    }
+}
+
+impl Rows for Pixels {
+    fn row(&self, x: usize, y: usize, out: &mut [u32]) {
+        out.copy_from_slice(&self.data[y * self.w as usize + x..][..out.len()]);
+    }
+}
+
 #[derive(Default)]
 pub struct Film {
-    /// The picture to show and the one before it, whose memory goes back for the next.
-    pictures: Mutex<[Option<Arc<Pixels>>; 2]>,
+    picture: Mutex<Option<Arc<Still>>>,
     /// The size in which it was last painted, in pixels of the screen.
     painted: AtomicU64,
     /// Whether a picture has come that nobody has painted yet.
@@ -22,17 +63,25 @@ pub struct Film {
 }
 
 impl Film {
-    /// Puts a new picture in, and gives back memory for the next one.
-    pub fn show(&self, (w, h): (u32, u32), data: Vec<u32>) -> Vec<u32> {
-        let mut p = self.pictures.lock().unwrap();
-        let old = p[1].take();
-        p[1] = p[0].replace(Arc::new(Pixels { w, h, data }));
+    pub fn show(&self, (w, h): (u32, u32), rows: Arc<dyn Rows>) {
+        let new = Arc::new(Still { w, h, lent: Mutex::new(Some(rows)), own: OnceLock::new(), aside: AtomicBool::new(false) });
+        let old = self.picture.lock().unwrap().replace(new);
         self.fresh.store(true, Ordering::Relaxed);
-        old.and_then(|p| Arc::try_unwrap(p).ok()).map(|p| p.data).unwrap_or_default()
+        // Whoever has lent it does something when it comes back.
+        drop(old);
     }
 
-    pub fn pixels(&self) -> Option<Arc<Pixels>> {
-        self.pictures.lock().unwrap()[0].clone()
+    /// Copies the picture and gives the lent memory back, wherever the picture still is.
+    pub fn keep(&self) {
+        if let Some(p) = self.still() {
+            p.pixels();
+            let lent = p.lent.lock().unwrap().take();
+            drop(lent);
+        }
+    }
+
+    pub fn still(&self) -> Option<Arc<Still>> {
+        self.picture.lock().unwrap().clone()
     }
 
     /// Whether there is something new to paint. Asking settles it.

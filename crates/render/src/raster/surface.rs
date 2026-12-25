@@ -229,7 +229,7 @@ impl Surface {
             // Starting threads would take longer than painting.
             Canvas::new(0, 0, w, data).run(&queue, &[]);
         } else {
-            bands(&queue, &[], [((0, 0), w, &mut data[..])]);
+            bands(&queue, &[], None, [Canvas::new(0, 0, w, &mut data[..])]);
         }
         note(&mut s.ink, &places, &self.rect());
         note(&mut s.changed, &places, &self.rect());
@@ -357,7 +357,7 @@ impl Surface {
             let reach = [(s.sigma * 3.0).ceil() + 1.0; 4];
             let mut flat = Flat::empty(&bounds.and(&source).grow(reach));
             if !bounds.and(&source).is_empty() {
-                bands(std::slice::from_ref(&own), &[], [((flat.x, flat.y), flat.w, &mut flat.data[..])]);
+                bands(std::slice::from_ref(&own), &[], None, [Canvas::new(flat.x, flat.y, flat.w, &mut flat.data[..])]);
                 let ink = pack(s.color);
                 flat.data.iter_mut().for_each(|px| *px = scale_px(ink, *px >> 24));
                 flat.blur((s.sigma, s.sigma), Edge::Clear);
@@ -451,6 +451,6 @@ pub fn trace(s: &Rc<Scene>, (w, h): (u32, u32), size: (f32, f32)) -> Arc<Pixels>
     let all = Rect::new(0.0, 0.0, w as f32, h as f32);
     scene(s, &fit, &all, &all, room(all.w() * all.h()), &mut out);
     let mut data = vec![0; w as usize * h as usize];
-    bands(&out, &[], [((0, 0), w as usize, &mut data[..])]);
+    bands(&out, &[], None, [Canvas::new(0, 0, w as usize, &mut data[..])]);
     Arc::new(Pixels { w, h, data })
 }

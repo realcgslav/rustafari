@@ -2639,7 +2639,53 @@ The scripts and adverts of a portal differ from visit to visit and between brows
 - *Chrome on gazeta.pl looked perfect*, because the consent dialog had locked the page and nothing moved.
 - *Three rounds on Wikipedia said that the wheel got worse* (worst 111 to 151 ms, before 67 to 98). Eight short rounds in changing order said that nothing had changed.
 
-## 118. Synchronous requests, frames that keep their page, and `arguments` without an object
+## 118. Films: fewer copies, nothing painted behind them, and no graphics card
+
+**The question.** A playing film cost up to 1.7 cores. Is it the copying, the painting, or work for a graphics card?
+
+**Copies.** A picture went from the decoder's memory to a buffer of ours, from there into the frame (over a background painted twice) and from the frame into the window. For 1080p each pass goes over 8 MB, and the memory is the limit, not the processor: six threads copy as fast as one and burn more than twice the time. Now the browser reads the picture straight from the decoder's memory into the window, as long as nothing lies over the film. Otherwise it goes through the frame, painted by one thread. The decoder gets the place back when the picture has left the screen.
+
+**Nothing behind a film.** Dailymotion keeps a still photo behind its film and a large blurred glow around it that grows and shrinks at the full 60 frames a second. The photo was scaled and painted in every frame, and then the film covered it: 24% of all painting. Each strip of the picture is now cut around the film, and in the middle painting starts with the film. Rows with round corners are still painted whole. Also: opacity goes into the scaling of a magnified layer instead of a second pass (pixels differ by at most 1 of 255), a shadow computes its error functions once per row and column, and a full repaint starts at 85% of the window instead of 60%. Painting on Dailymotion went from 29 to 18 ms of processor time per frame with the first of these alone.
+
+Percent of one core for the browser and its decoder, old and new build in turn, on a computer other work kept busy (load 9 to 18). No picture was dropped:
+
+| | before | after | browser alone |
+|---|---|---|---|
+| 720p30, 1280x800 | 42 | 26 to 27 | 21 to 5.5 |
+| 1080p60, 1920x1160 | 169 to 186 | 97 to 100 | 85 to 92, now 19 to 21 |
+| own page: 560 px film, photo behind, growing glow | 113 to 125 | 68 to 86 | 93 to 103, now 50 to 60 |
+| Dailymotion, the same film | 148 to 149 | 119 to 133 | 137 to 139, now 109 to 123 |
+
+Dailymotion is the least certain row. Its adverts are different each time and are painted too: builds from this work measured half an hour apart gave 117 and 210% for the same code. Half of a core there is the page's own thread. Memory while 1080p60 plays: browser 72 MB before and after, decoder 109 and 95 MB. Paused: 65 to 73 MB before, 57 MB after.
+
+**The graphics card: not now.** A prototype outside the browser (`wgpu` 27, Vulkan, a separate graphics card) uploaded the three planes, converted them in a shader and laid them over a page. A second scene had a 564 px film, a magnified glow and two layers of a page. It drew into a texture and never showed anything in a window, so these are the best numbers a real one could reach:
+
+| | |
+|---|---|
+| processor per frame, 1080p60 | 1.0 to 1.4 ms (6 to 8% of a core) |
+| processor per frame, film with glow | 0.5 to 0.6 ms (3 to 4% of a core) |
+| memory of the process | 78 to 110 MB, 1 MB before the card is opened |
+| until the first frame | 217 to 500 ms, 180 to 300 ms of it processor time |
+| memory of the card | 42 MB |
+| size of the program | 7 MB |
+
+- The conversion costs our decoder about 38% of a core at 1080p60, so a card would bring that film from about 100% to about 70% at best, and 720p30 by a few points.
+- The glow would gain more, about 30 points. But it is laid between other parts of the page, so all of the page would have to be composed by the card: a second painter that has to give the same pixels as the first, with new uploads whenever the page changes.
+- It would more than double the memory of the browser on such a page, and lightness comes before that. A blank tab would pay nothing if the card were opened only for a film. This was seen in the prototype (1 MB without the card) and not measured in the browser, because the code was left out.
+- Without a card (an empty list of drivers) asking for one fails cleanly, so the painter we have would have to stay anyway.
+
+Worth another look when 4K films or a laptop on battery matter. Power was not measured. An idea not tried: a Wayland subsurface that takes the planes as they are, so the compositor converts them without `wgpu`.
+
+**What didn't work.**
+- Painting straight in the frame alone gave nothing for a film that fills the window, because that always took the way of a full repaint.
+- Writing past the caches (`_mm256_stream_si256`) in the decoder: 104 to 110% of a core with it, 105 to 108% without. Dropped.
+- The first test of the short way to the window could not fail: its film was 160x90 in a 320x240 element, so the short way was never taken. Then it compared two pictures that had both lost the same place. Switching the repair off on purpose showed both.
+
+**Two older faults found on the way.**
+- *A jump to a place that hadn't come yet lost a picture.* Moving a silent film before playing it could hang for ever at "seeking", or show a later key picture: a jump to 3 s led to the picture of 4 s. The sign that tells a waiting reader to give up also hit the first read at the new place, and that read was the picture all others build on. With sound it was often a packet of sound that got lost, so nobody noticed.
+- *A looping film in a covered window sometimes woke its decoder for a second*, about 16 pictures nobody saw. The jump back to the start came while the clock was telling the page of the end, and the clock took it for a need of the decoder. Two tests had failed once on a busy computer. One was caught at it, and for the other it is the likely reason. They now ask whether the decoder rests instead of waiting a fixed time.
+
+## 119. Synchronous requests, frames that keep their page, and `arguments` without an object
 
 **The long tasks of gazeta.pl.** The goal of 500 ms is still missed. Processor time of the two longest tasks, the previous build and this one in turns, `--profile pomiar`, a shared computer with a load of 5 to 9:
 
