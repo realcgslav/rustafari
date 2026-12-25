@@ -2006,7 +2006,7 @@ MDN is ahead of Chromium, the other four are behind. The wp.pl row contradicts t
 | MDN | 1,551 → 1,273 | 48.4 → 47.1 |
 | wp.pl | 22,893 → 20,022 | 113.4 → 111.9 |
 
-**Tests.** Random changes of documents and sheets, each compared with a page styled from nothing: about 160 seeds of up to 300 rounds without a wrong style. They found an older bug: `attr(data-x)` in `::before` stayed old when a sibling selector mentioned `data-x`. WPT CSS: nothing broken; the script tests for selectors, CSSOM, variables, nesting and shadow DOM are the same as before.
+**Tests.** Random changes of documents and sheets, each compared with a page styled from nothing: about 200 seeds of 300 rounds; the last 120 without a difference. They found an older bug: `attr(data-x)` in `::before` stayed old when a sibling selector mentioned `data-x`. WPT CSS: nothing broken; the script tests for selectors, CSSOM, variables, nesting and shadow DOM are the same as before.
 
 **What did not work, and what is left:**
 
