@@ -328,7 +328,8 @@ impl Client {
         if !protocols.is_empty() {
             head += &format!("Sec-WebSocket-Protocol: {}\r\n", protocols.join(", "));
         }
-        for (n, v) in self.headers(req).iter().filter(|h| ["User-Agent", "Accept-Language", "Cookie", "Authorization"].contains(&&*h.0)) {
+        for (n, v) in self.headers(req).iter().filter(|h| ["User-Agent", "Accept-Language", "Cookie", "Authorization"].contains(&&*h.0) || h.0.starts_with("Sec-Fetch-")) {
+            let v = if n == "Sec-Fetch-Mode" { "websocket" } else { v };
             head += &format!("{n}: {v}\r\n");
         }
         head += "\r\n";

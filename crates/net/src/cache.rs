@@ -3,7 +3,7 @@
 //! Treść trzymamy tak, jak przyszła z sieci, czyli zwykle spakowaną. Rozpakowanie trwa ułamek milisekundy,
 //! a arkusze i skrypty zajmują kilka razy mniej.
 
-use crate::{date, http::find};
+use crate::{Url, date, http::find};
 use std::{collections::HashMap, sync::Arc};
 
 /// Limit całości. Pojedyncza odpowiedź może zająć najwyżej ćwierć.
@@ -145,6 +145,16 @@ impl Cache {
             let Some(oldest) = self.list.iter().min_by_key(|e| e.1.used).map(|e| e.0.clone()) else { break };
             self.remove(&oldest);
         }
+    }
+
+    /// Removes the answers of a server kept for the pages of a site. (The keys are made in `Client::fetch`.)
+    pub fn clear(&mut self, site: &str, origin: &str) {
+        let of = |k: &str| {
+            let mut parts = k.splitn(3, ' ');
+            parts.next() == Some(site) && parts.nth(1).and_then(Url::parse).is_some_and(|u| u.origin() == origin)
+        };
+        let gone: Vec<String> = self.list.keys().filter(|k| of(k)).cloned().collect();
+        gone.iter().for_each(|k| self.remove(k));
     }
 
     pub fn remove(&mut self, key: &str) {

@@ -18,7 +18,7 @@ use crate::{
 use rf_css::style::Cursor;
 use rf_dom::{Document, NodeId};
 use rf_layout::Kind;
-use rf_net::{Request, Response, Url, site};
+use rf_net::{Request, Response, Url, same_site, site};
 use rf_render::{Inner, Rect, Seen, View, wide};
 use rf_script::{Agent, Frame, Note, Order, Shared, enter_frame, find_frame, frame_gone, is_host, named_window};
 use rf_text::Fonts;
@@ -34,6 +34,8 @@ use std::{
 
 /// Najwięcej ramek w karcie, tyle co w Chrome.
 const MOST: usize = 1000;
+/// How deep frames may lie in one another. Many places go through them one inside another, and the stack ends.
+const DEEPEST: usize = 64;
 /// Tak daleko pod oknem zaczyna się wczytywać ramka z `loading=lazy`.
 const AHEAD: f32 = 1250.0;
 
@@ -175,6 +177,8 @@ pub(super) struct Nook {
     nest: Weak<Nest>,
     /// Ramka strony nadrzędnej i element w niej.
     up: Option<(Weak<Nook>, NodeId)>,
+    /// The name of that element, as `Sec-Fetch-Dest` has it.
+    dest: Cell<&'static str>,
     /// Strony, w których leży ramka, od najwyższej. Zależą od nich ciasteczka. Zapisane od razu, bo strony nadrzędnej
     /// często nie można odczytać, gdy właśnie działa.
     within: Arc<[Url]>,
@@ -356,6 +360,7 @@ impl Nook {
             me: me.clone(),
             nest: nest.clone(),
             up,
+            dest: Cell::new("document"),
             within,
             page: RefCell::new(page),
             kids: RefCell::default(),
@@ -543,7 +548,7 @@ impl Nook {
         let Some(Wait { source: Source::Net(r), heir, .. }) = &*wait else { return };
         self.turn.set(number());
         let within = &self.within;
-        nest.loader.push(self.turn.get(), &heir.from, within, Job::Document(Request { from: Some(sender(&heir.origin, &heir.site)), within: within.clone(), ..(**r).clone() }, self.rules.get().downloads));
+        nest.loader.push(self.turn.get(), &heir.from, within, Job::Document { request: Request { dest: self.dest.get(), from: Some(sender(&heir.origin, &heir.site)), within: within.clone(), ..(**r).clone() }, saves: self.rules.get().downloads, alone: !self.rules.get().origin });
     }
 
     /// Przyszedł dokument, na który ramka czekała.
@@ -704,7 +709,7 @@ impl Nook {
             }
             for act in p.live.as_mut().map(|l| std::mem::take(&mut l.acts)).unwrap_or_default() {
                 match act {
-                    Act::Reload => self.reload(p),
+                    Act::Reload(activated) => self.reload(p, activated),
                     Act::State { replace: true, .. } => {}
                     Act::State { .. } => nest.record(Past::Inside(self.me.clone()), &nest.home()),
                     // Okienko dostaje strona z fokusem, więc inna nie może go otworzyć.
@@ -750,11 +755,11 @@ impl Nook {
         nest.acts.borrow_mut().push(act);
     }
 
-    fn reload(&self, p: &Page) {
-        let (source, heir) = self.last.borrow().clone();
-        let source = match source {
-            Source::Net(r) => Source::Net(Box::new(Request { url: p.url.clone(), reload: true, ..*r })),
-            s => s,
+    fn reload(&self, p: &Page, activated: bool) {
+        // Now it is the page itself that asks for its address.
+        let (source, heir) = match self.last.borrow().clone() {
+            (Source::Net(r), _) => (Source::Net(Box::new(Request { url: p.url.clone(), reload: true, activated, ..*r })), p.heir()),
+            other => other,
         };
         self.navigate(source, heir, true);
     }
@@ -780,8 +785,12 @@ fn opaque() -> Rc<str> {
 }
 
 /// Adres, którym strona podpisuje swoje żądania. Strona bez pochodzenia nie podaje żadnego.
+/// In whose name a page asks that has no origin.
+pub(crate) fn nobody() -> Url {
+    Url { scheme: "null".into(), host: String::new(), port: None, path: String::new(), fragment: None }
+}
+
 fn sender(origin: &str, site: &Url) -> Url {
-    let nobody = || Url { scheme: "null".into(), host: String::new(), port: None, path: String::new(), fragment: None };
     if origin.starts_with("null") && site.scheme != "file" { nobody() } else { site.clone() }
 }
 
@@ -951,7 +960,7 @@ impl Page {
     /// Czy strona leży w obcej witrynie, więc nie ma dostępu do swoich ciasteczek.
     pub(super) fn foreign(&self) -> bool {
         let own = self.sender();
-        self.within().iter().any(|u| site(u) != site(&own))
+        self.within().iter().any(|u| !same_site(u, &own))
     }
 
     /// Whether this page and all it lies in came over connections nobody could change. A page without an origin hides its address,
@@ -983,8 +992,8 @@ impl Page {
     /// Klucz `localStorage`. Strona w obcej witrynie ma osobne miejsce, a bez pochodzenia żadnego.
     pub(super) fn storage(&self) -> Option<String> {
         let origin = self.origin();
-        let top = self.within().first().filter(|_| self.foreign()).map(|u| format!(" w {}", site(u).1));
-        origin.starts_with("http").then(|| format!("{origin}{}", top.unwrap_or_default()))
+        let top = self.within().first().filter(|_| self.foreign()).map(|u| site(u).1.to_owned());
+        origin.starts_with("http").then(|| rf_script::place_of(&origin, top.as_deref()))
     }
 
     fn heir(&self) -> Heir {
@@ -1104,6 +1113,9 @@ impl Page {
             }
             return false;
         };
+        if known.is_none() && nook.within.len() >= DEEPEST {
+            return false;
+        }
         self.host(&nook, &nest, n, known, source)
     }
 
@@ -1141,6 +1153,7 @@ impl Page {
         page.fonts = self.fonts.as_ref().map(|f| Rc::new(f.for_page()));
         page.frames = Some(Box::new(Frames { me: Weak::new(), cell: Weak::new(), root: None, origin: Some(origin), site: Some(heir.site.clone()), base: Some(heir.base.clone()), rules, within: within.clone(), grab: None, over: None }));
         let k = Nook::new(&Rc::downgrade(nest), Some((Rc::downgrade(nook), n)), within, page.id, Rc::default(), rules, heir.clone());
+        k.dest.set(["frame", "object", "embed"].into_iter().find(|t| self.doc.is_html(n, t)).unwrap_or("iframe"));
         page.frames.as_mut().unwrap().me = Rc::downgrade(&k);
         *k.copiers.borrow_mut() = copiers;
         k.replace_page(page);
@@ -1539,7 +1552,7 @@ impl Page {
         if !self.rules().downloads {
             return Some(Act::Done);
         }
-        let request = Request { from: Some(self.sender()), within: self.within(), ..url.clone().into() };
+        let request = Request { dest: "empty", from: Some(self.sender()), within: self.within(), ..url.clone().into() };
         Some(Act::Save { request, name: name.unwrap_or_default().to_owned(), data })
     }
 

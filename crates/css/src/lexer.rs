@@ -31,6 +31,23 @@ pub struct Lexer<'a> {
     pub pos: usize,
 }
 
+/// How deep brackets of any kind may lie in one another. Nobody writes that many. A page that nests thousands of them would run
+/// out of stack, and that ends the whole program, so from here on it isn't valid.
+pub const DEEP: usize = 200;
+
+/// Reads something that may hold the same thing inside and has no cursor that counts: a rule, a condition, a selector.
+pub fn within<T>(read: impl FnOnce() -> Option<T>) -> Option<T> {
+    thread_local!(static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    let depth = DEPTH.get();
+    if depth >= DEEP {
+        return None;
+    }
+    DEPTH.set(depth + 1);
+    let out = read();
+    DEPTH.set(depth);
+    out
+}
+
 fn is_name_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
 }

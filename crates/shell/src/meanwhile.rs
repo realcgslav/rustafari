@@ -194,7 +194,7 @@ impl Browser {
     /// Whether the wheel moves the page or an area inside it, so that it doesn't have to wait even for a layout. A frame does.
     pub fn can_glance(&mut self) -> bool {
         let l = self.layer();
-        l == Layer::Page && !self.mods.ctrl && self.popup.is_none() && self.target(l).is_some_and(|(p, at)| !p.frame_scrolls(at))
+        l == Layer::Page && !self.mods.ctrl && self.popup.is_none() && (self.is_latched() || self.target(l).is_some_and(|(p, at)| !p.frame_scrolls(at)))
     }
 
     /// The same for what takes the reader away from tab `i`. A script that waits for its server gives up.

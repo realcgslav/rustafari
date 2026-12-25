@@ -1,5 +1,5 @@
-//! Ciasteczka według RFC 6265bis. Sesyjne żyją tylko w pamięci programu, a trwałe trafiają też do pliku,
-//! który czyta i zapisuje okno.
+//! Cookies by RFC 6265bis. The window reads and writes their files: one for those with a date, and another for those of the
+//! session, which exists only when the reader wants the tabs from the last time back. Otherwise they live in memory only.
 
 use crate::{
     Url, date, record,
@@ -59,11 +59,13 @@ struct Cookie {
 pub struct Jar {
     list: Vec<Cookie>,
     clock: u64,
-    /// Klucze trwałych ciasteczek zmienionych od ostatniego zapisu.
+    /// Whether session cookies are kept in a file too.
+    sessions: bool,
+    /// Keys of the kept cookies that have changed since the last save.
     dirty: Vec<String>,
     wiped: bool,
-    /// Plik, którego jeszcze nie wczytano. Czeka na pierwsze żądanie, żeby nie opóźniać startu.
-    file: Option<PathBuf>,
+    /// The files not read yet, the one of the session second. They wait for the first request, not to delay the start.
+    files: Option<[PathBuf; 2]>,
 }
 
 /// Zmiany do naniesienia na plik. Ma go wspólnie kilka okien, więc nikt nie nadpisuje całości swoim stanem.
@@ -82,12 +84,15 @@ fn key_of(line: &str) -> &str {
 }
 
 impl Changes {
-    /// Nowa treść pliku. Przy okazji znikają z niej ciasteczka przeterminowane.
-    pub fn apply(&self, old: &str) -> String {
+    /// The new content of a file: of the one with `session` cookies or of the other. Expired cookies go away on the way.
+    pub fn apply(&self, old: &str, session: bool) -> String {
         let now = date::now();
-        let alive = |l: &str| l.split('\t').nth(4).and_then(|e| e.parse::<u64>().ok()).is_some_and(|e| e > now);
-        let kept = old.lines().filter(|l| !self.wiped && alive(l) && !self.keys.contains(key_of(l)));
-        kept.chain(self.lines.iter().map(String::as_str)).flat_map(|l| [l, "\n"]).collect()
+        let belongs = |l: &&str| match l.split('\t').nth(4) {
+            Some("") => session,
+            e => !session && e.and_then(|e| e.parse::<u64>().ok()).is_some_and(|e| e > now),
+        };
+        let kept = old.lines().filter(|l| !self.wiped && !self.keys.contains(key_of(l)));
+        kept.chain(self.lines.iter().map(String::as_str)).filter(belongs).flat_map(|l| [l, "\n"]).collect()
     }
 
     /// Dokłada zmiany, które powstały po tych.
@@ -125,11 +130,11 @@ impl Cookie {
         record::line(&[&self.name, &self.domain, bit(self.host_only), &self.path])
     }
 
-    /// Wiersz pliku. Ciasteczko sesji go nie ma.
-    fn line(&self) -> Option<String> {
+    /// Its line in the file. A session cookie has no date there.
+    fn line(&self) -> String {
         let same_site = ["none", "lax", "unset", "strict"][self.same_site as usize];
-        let rest = [&*self.expires?.to_string(), &self.created.to_string(), bit(self.secure), bit(self.http_only), same_site, &self.value];
-        Some(format!("{}\t{}", self.key(), record::line(&rest)))
+        let rest = [&*self.expires.map(|e| e.to_string()).unwrap_or_default(), &self.created.to_string(), bit(self.secure), bit(self.http_only), same_site, &self.value];
+        format!("{}\t{}", self.key(), record::line(&rest))
     }
 
     fn from_line(line: &str) -> Option<Cookie> {
@@ -142,7 +147,8 @@ impl Cookie {
             _ => SameSite::Unset,
         };
         let (host_only, secure, http_only) = (host_only == "1", secure == "1", http_only == "1");
-        Some(Cookie { name, value, domain, host_only, path, secure, http_only, same_site, expires: Some(expires.parse().ok()?), created: created.parse().ok()?, order: 0, used: 0 })
+        let expires = if expires.is_empty() { None } else { Some(expires.parse().ok()?) };
+        Some(Cookie { name, value, domain, host_only, path, secure, http_only, same_site, expires, created: created.parse().ok()?, order: 0, used: 0 })
     }
 }
 
@@ -155,22 +161,37 @@ fn plain_path(url: &Url) -> &str {
 }
 
 impl Jar {
-    pub fn keep(&mut self, file: PathBuf) {
-        self.file = Some(file);
+    pub fn keep(&mut self, files: [PathBuf; 2]) {
+        self.files = Some(files);
     }
 
-    /// Wczytuje plik, jeśli jeszcze tego nie zrobiono.
+    /// Decides whether session cookies are kept too. Those already here are saved with the next changes.
+    pub fn keep_sessions(&mut self, on: bool) {
+        if on && !self.sessions {
+            self.dirty.extend(self.list.iter().filter(|c| c.expires.is_none()).map(Cookie::key));
+        }
+        self.sessions = on;
+    }
+
+    /// Whether a cookie has its line in a file.
+    fn keeps(&self, c: &Cookie) -> bool {
+        self.sessions || c.expires.is_some()
+    }
+
+    /// Reads the files, unless it has been done.
     pub fn open(&mut self) -> &mut Jar {
-        if let Some(text) = self.file.take().and_then(|f| std::fs::read(f).ok()) {
+        if let Some(files) = self.files.take() {
+            let read = |f: &PathBuf| std::fs::read(f).unwrap_or_default();
+            let text: Vec<Vec<u8>> = files.iter().take(1 + usize::from(self.sessions)).map(read).collect();
             // One damaged byte must not sign the user out of everything.
-            self.load(&String::from_utf8_lossy(&text), date::now());
+            self.load(&String::from_utf8_lossy(&text.join(&b'\n')), date::now());
         }
         self
     }
 
     /// Loads cookies from a file. Skips damaged lines.
     pub fn load(&mut self, text: &str, now: u64) {
-        let mut list: Vec<Cookie> = text.lines().filter(|l| !l.contains('\u{FFFD}')).filter_map(Cookie::from_line).filter(|c| c.expires.is_some_and(|e| e > now)).collect();
+        let mut list: Vec<Cookie> = text.lines().filter(|l| !l.contains('\u{FFFD}')).filter_map(Cookie::from_line).filter(|c| c.expires.is_none_or(|e| e > now)).collect();
         list.sort_by_key(|c| c.created);
         for mut c in list {
             self.clock += 1;
@@ -188,9 +209,9 @@ impl Jar {
             return None;
         }
         let keys: HashSet<String> = dirty.into_iter().collect();
-        let mut changed: Vec<&Cookie> = self.list.iter().filter(|c| keys.contains(&c.key())).collect();
+        let mut changed: Vec<&Cookie> = self.list.iter().filter(|c| self.keeps(c) && keys.contains(&c.key())).collect();
         changed.sort_by_key(|c| c.order);
-        let lines = changed.into_iter().filter_map(Cookie::line).collect();
+        let lines = changed.into_iter().map(Cookie::line).collect();
         Some(Changes { wiped, keys, lines })
     }
 
@@ -204,7 +225,7 @@ impl Jar {
 
     /// Usuwa wszystkie ciasteczka, także sesyjne.
     pub fn wipe(&mut self) {
-        self.file = None;
+        self.files = None;
         self.list.clear();
         self.dirty.clear();
         self.wiped = true;
@@ -216,9 +237,8 @@ impl Jar {
             return;
         }
         let site = registrable(&url.host).unwrap_or(&url.host);
-        let gone = self.open().list.extract_if(.., |c| c.site() == site);
-        let keys: Vec<String> = gone.filter(|c| c.expires.is_some()).map(|c| c.key()).collect();
-        self.dirty.extend(keys);
+        let gone: Vec<Cookie> = self.open().list.extract_if(.., |c| c.site() == site).collect();
+        self.note(gone);
     }
 
     /// Wartość nagłówka `Cookie`. `script` oznacza odczyt przez `document.cookie`.
@@ -246,6 +266,12 @@ impl Jar {
         (!pairs.is_empty()).then(|| pairs.join("; "))
     }
 
+    /// Cookies that are gone from here have to go from the files as well.
+    fn note(&mut self, gone: Vec<Cookie>) {
+        let keys: Vec<String> = gone.iter().filter(|c| self.keeps(c)).map(Cookie::key).collect();
+        self.dirty.extend(keys);
+    }
+
     /// Przyjmuje jeden nagłówek `Set-Cookie`. Nieprawidłowe ciasteczko przepada bez śladu, jak każe specyfikacja.
     pub fn store(&mut self, url: &Url, line: &str, script: bool, now: u64) {
         if let Some(c) = parse(url, line, now).filter(|c| !(script && c.http_only)) {
@@ -268,14 +294,17 @@ impl Jar {
             let old = self.list.swap_remove(i);
             (c.order, c.created) = (old.order, old.created);
             // Serwery ustawiają to samo ciasteczko przy każdej odpowiedzi. Przesunięcie terminu o minutę nie jest warte zapisu.
-            let near = matches!((old.expires, c.expires), (Some(a), Some(b)) if a.abs_diff(b) < 3600);
+            let near = match (old.expires, c.expires) {
+                (Some(a), Some(b)) => a.abs_diff(b) < 3600,
+                (a, b) => a == b,
+            };
             let same = near && (&old.value, old.secure, old.http_only, old.same_site) == (&c.value, c.secure, c.http_only, c.same_site);
             if same {
                 c.expires = old.expires;
-            } else if old.expires.is_some() || c.expires.is_some() {
+            } else if self.keeps(&old) || self.keeps(&c) {
                 self.dirty.push(c.key());
             }
-        } else if c.expires.is_some() {
+        } else if self.keeps(&c) {
             self.dirty.push(c.key());
         }
         // Data z przeszłości to sposób na usunięcie ciasteczka.
@@ -292,9 +321,8 @@ impl Jar {
     fn trim(&mut self, limit: usize, of: impl Fn(&Cookie) -> bool) {
         if self.list.len() > limit && self.list.iter().filter(|c| of(c)).count() > limit {
             let oldest = (0..self.list.len()).filter(|&i| of(&self.list[i])).min_by_key(|&i| self.list[i].used);
-            if let Some(c) = oldest.map(|i| self.list.swap_remove(i)).filter(|c| c.expires.is_some()) {
-                self.dirty.push(c.key());
-            }
+            let gone = oldest.map(|i| self.list.swap_remove(i));
+            self.note(gone.into_iter().collect());
         }
     }
 }
@@ -460,12 +488,12 @@ mod tests {
         for (u, c) in [(&a, "one=1; HttpOnly; Max-Age=1000"), (&a, "all=1; Domain=a.pl"), (&b, "other=1; Max-Age=1000")] {
             jar.store(u, c, false, now);
         }
-        let file = jar.changes().unwrap().apply("");
+        let file = jar.changes().unwrap().apply("", false);
         jar.forget(&url("http://www.a.pl/"));
         assert_eq!(jar.read(&a, Access::Same, false, now).unwrap(), "one=1; all=1");
         jar.forget(&url("https://login.a.pl/"));
         assert_eq!(jar.read(&a, Access::Same, false, now), None);
-        let file = jar.changes().unwrap().apply(&file);
+        let file = jar.changes().unwrap().apply(&file, false);
         assert!(file.starts_with("other") && file.lines().count() == 1, "{file}");
     }
 
@@ -477,7 +505,7 @@ mod tests {
         for c in ["trwale=a\tb; Max-Age=1000; HttpOnly; Secure; SameSite=Strict", "sesja=1", "krotkie=1; Max-Age=1000", "x=1; Max-Age=1000; Path=/x"] {
             jar.store(&u, c, false, now);
         }
-        let file = jar.changes().unwrap().apply("");
+        let file = jar.changes().unwrap().apply("", false);
         assert!(!file.contains("sesja") && file.lines().count() == 3, "{file}");
         assert!(jar.changes().is_none());
         // Drugie okno dopisuje swoje, a pierwsze usuwa jedno i zmienia drugie na sesyjne.
@@ -487,10 +515,10 @@ mod tests {
         assert_eq!(other.read(&u, Access::CrossLink, false, now).unwrap(), "krotkie=1");
         assert_eq!(other.read(&u, Access::Same, true, now).unwrap(), "krotkie=1");
         other.store(&u, "drugie=1; Max-Age=1000", false, now);
-        let file = other.changes().unwrap().apply(&file);
+        let file = other.changes().unwrap().apply(&file, false);
         jar.store(&u, "krotkie=; Max-Age=0", false, now);
         jar.store(&u, "x=2; Path=/x", false, now);
-        let file = jar.changes().unwrap().apply(&file);
+        let file = jar.changes().unwrap().apply(&file, false);
         let mut names: Vec<&str> = file.lines().map(|l| l.split('\t').next().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["drugie", "trwale"]);
@@ -506,8 +534,48 @@ mod tests {
         all.join(jar.changes().unwrap());
         jar.store(&u, "nowe=1; Max-Age=1000", false, now);
         all.join(jar.changes().unwrap());
-        assert!(all.apply(&file).starts_with("nowe\t") && all.apply(&file).lines().count() == 1);
-        assert_eq!(Changes::default().apply("stare\ta.pl\t1\t/\t5\t1\t0\t0\tlax\tx\n"), "", "przeterminowane znika z pliku");
+        assert!(all.apply(&file, false).starts_with("nowe\t") && all.apply(&file, false).lines().count() == 1);
+        assert_eq!(Changes::default().apply("stare\ta.pl\t1\t/\t5\t1\t0\t0\tlax\tx\n", false), "", "przeterminowane znika z pliku");
+    }
+
+    #[test]
+    fn session_cookies_have_a_file_of_their_own() {
+        let (u, now) = (url("https://a.pl/"), date::now());
+        let mut jar = Jar::default();
+        let both = |jar: &mut Jar, old: &[String; 2]| {
+            let c = jar.changes().unwrap();
+            [c.apply(&old[0], false), c.apply(&old[1], true)]
+        };
+        let names = |f: &str| f.lines().map(|l| l.split('\t').next().unwrap().to_owned()).collect::<Vec<_>>().join(",");
+        for c in ["old=1", "date=1; Max-Age=1000"] {
+            jar.store(&u, c, false, now);
+        }
+        // Those from before the setting was turned on are kept too.
+        jar.keep_sessions(true);
+        jar.store(&u, "new=1; HttpOnly; Secure; SameSite=Strict", false, now);
+        let files = both(&mut jar, &Default::default());
+        assert_eq!((names(&files[0]), names(&files[1])), ("date".into(), "old,new".into()));
+        jar.store(&u, "old=1", false, now);
+        assert!(!jar.is_changed(), "the same cookie again needs no saving");
+        // They come back as they were: still without a date.
+        let mut later = Jar { sessions: true, ..Jar::default() };
+        later.load(&files.concat(), now);
+        assert_eq!(later.read(&u, Access::Same, false, now + MAX_AGE).as_deref(), Some("old=1; new=1"));
+        assert_eq!(later.read(&u, Access::CrossLink, false, now).as_deref(), Some("old=1"));
+        // A cookie may move from one file to the other, or go away.
+        jar.store(&u, "old=2; Max-Age=1000", false, now);
+        jar.store(&u, "date=2", false, now);
+        jar.store(&u, "new=; Max-Age=0; Secure", false, now);
+        let files = both(&mut jar, &files);
+        assert_eq!((names(&files[0]), names(&files[1])), ("old".into(), "date".into()));
+        jar.forget(&u);
+        assert_eq!(both(&mut jar, &files), ["", ""]);
+        jar.wipe();
+        assert_eq!(both(&mut jar, &files), ["", ""]);
+        // With the setting off nothing of the session is noted.
+        jar.keep_sessions(false);
+        jar.store(&u, "x=1", false, now);
+        assert!(!jar.is_changed());
     }
 
     #[test]

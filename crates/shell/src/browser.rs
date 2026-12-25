@@ -29,6 +29,8 @@ const REST: Duration = Duration::from_secs(1);
 const SLICE: Duration = Duration::from_millis(12);
 /// How long after the last movement of the page the mouse counts as resting on it.
 const STILL: Duration = Duration::from_millis(80);
+/// A point with nothing under it.
+const NOWHERE: (f32, f32) = (-1.0, -1.0);
 /// How long the fingers may rest before a zoomed page is laid out.
 const PAUSE: Duration = Duration::from_millis(250);
 /// How long the mouse rests on a button before its name appears.
@@ -277,6 +279,8 @@ pub struct Browser {
     touchpad: Touchpad,
     /// Whether the last touchpad movement moved the page, so that it may roll on.
     slid: bool,
+    /// The wheel scrolls the page itself, since when, and goes on doing so although a frame or an area comes under the mouse.
+    latched: Option<Instant>,
     /// The page was scrolled and no frame has shown it yet.
     scrolled: bool,
     /// The page's part of the last frame waits until that frame is on the screen.
@@ -290,8 +294,6 @@ pub struct Browser {
     arrow: Option<Overlay>,
     typed: Instant,
     frame: Instant,
-    /// Whether the page was laid out after the last frame.
-    relaid: bool,
     pub wants: Vec<Want>,
     pub quit: bool,
     /// More results from the network are waiting.
@@ -379,6 +381,10 @@ impl Browser {
     pub fn new(loader: Loader, dirs: Dirs) -> Browser {
         let mut store = Store::new(dirs.data.clone(), loader.client());
         let mut b = Browser::bare(store.settings(), store, loader, Fonts::system(), dirs);
+        b.loader.client().keep_sessions(b.settings.restore);
+        if !b.settings.restore {
+            b.store.drop_session();
+        }
         if let Some(d) = &b.settings.downloads {
             b.dirs.downloads = Some(d.clone());
         }
@@ -449,6 +455,7 @@ impl Browser {
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
+            latched: None,
             scrolled: false,
             owed: false,
             rest: None,
@@ -457,7 +464,6 @@ impl Browser {
             arrow: None,
             typed: Instant::now(),
             frame: Instant::now(),
-            relaid: false,
             wants: vec![],
             quit: false,
             flooded: false,
@@ -486,6 +492,8 @@ impl Browser {
         }
         // Pages that someone zoomed on their own stay as they are.
         self.tabs.iter_mut().filter(|t| t.zoom == old.zoom).for_each(|t| t.zoom = new.zoom);
+        // Who is signed in lasts as long as the tabs do.
+        self.loader.client().keep_sessions(new.restore);
         if old.restore && !new.restore {
             self.store.keep_tabs(&[]);
         }
@@ -823,7 +831,7 @@ impl Browser {
         if t.sent {
             e.request = e.request.url.clone().into();
         }
-        e.request.reload = false;
+        (e.request.reload, e.request.activated) = (false, false);
         if i == self.at {
             self.leave();
         }
@@ -840,23 +848,24 @@ impl Browser {
             self.close_list();
             return self.put_off_leaving(self.at, move |b| b.go(step));
         }
-        self.go_in(self.at, step);
+        self.go_in(self.at, step, true);
         self.set_focus(Focus::Page);
     }
 
-    fn go_in(&mut self, i: usize, step: isize) {
+    fn go_in(&mut self, i: usize, step: isize, by_reader: bool) {
         let Some(to) = self.tabs[i].at.checked_add_signed(step).filter(|&t| t < self.tabs[i].history.len()) else { return };
         let t = &self.tabs[i];
         let same = t.history[to].doc == t.turn && t.pending.is_none();
         let i = if same {
             i
         } else {
-            let Some(i) = self.let_go(i, move |b, i| b.go_in(i, step)) else { return };
+            let Some(i) = self.let_go(i, move |b, i| b.go_in(i, step, by_reader)) else { return };
             i
         };
         self.remember(i);
         let t = &mut self.tabs[i];
         t.at = to;
+        t.history[to].request.activated = by_reader;
         let e = &t.history[to];
         if let Some(p) = t.page.as_mut().filter(|_| e.doc == t.turn && t.pending.is_none()) {
             // The same document: another fragment, or an entry added by a script.
@@ -871,15 +880,16 @@ impl Browser {
     }
 
     pub fn reload(&mut self) {
-        self.reload_in(self.at);
+        self.reload_in(self.at, true);
     }
 
-    pub fn reload_in(&mut self, i: usize) {
+    pub fn reload_in(&mut self, i: usize, by_reader: bool) {
         if !self.tabs[i].history.is_empty() {
-            let Some(i) = self.let_go(i, |b, i| b.reload_in(i)) else { return };
+            let Some(i) = self.let_go(i, move |b, i| b.reload_in(i, by_reader)) else { return };
             self.remember(i);
             let t = &mut self.tabs[i];
-            t.history[t.at].request.reload = true;
+            let r = &mut t.history[t.at].request;
+            (r.reload, r.activated) = (true, by_reader);
             self.load(i);
         }
     }
@@ -1247,11 +1257,14 @@ impl Browser {
                 }
             }
             Some(Act::Window(id, order)) => self.order(id, order, background),
-            Some(Act::Reload) => {
-                self.reload_in(i);
+            Some(Act::Reload(activated)) => {
+                let t = &mut self.tabs[i];
+                // Now it is the page itself that asks for its address.
+                t.history[t.at].request.from = t.page.as_ref().map(|p| p.url.clone());
+                self.reload_in(i, activated);
                 self.tabs[i].by_page = true;
             }
-            Some(Act::Step(n)) => self.go_in(i, n as isize),
+            Some(Act::Step(n)) => self.go_in(i, n as isize, false),
             Some(Act::State { url, replace }) => {
                 let t = &mut self.tabs[i];
                 // The old page no longer changes the history while we wait for the next one.
@@ -1303,7 +1316,7 @@ impl Browser {
                     self.open_in(i, r, true);
                 }
             }
-            (Order::Reload, Some(i)) => self.reload_in(i),
+            (Order::Reload, Some(i)) => self.reload_in(i, false),
             (Order::Focus, Some(i)) if i != self.at => self.switch(i),
             // A script can close its window, but not the whole browser.
             (Order::Close, Some(i)) if self.tabs.len() > 1 => {
@@ -1829,6 +1842,9 @@ impl Browser {
             self.wants.push(Want::MoveWindow);
             return self.moved((-1.0, -1.0));
         }
+        if self.mouse != to {
+            self.latched = None;
+        }
         self.mouse = to;
         self.drag_tab();
         if self.full && self.popup.is_none() {
@@ -2140,9 +2156,23 @@ impl Browser {
         }
         let (dx, dy) = if self.mods.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
         let idle = !self.gliding();
-        // The page may listen for the wheel and take its time, and the next movements don't wait for that.
-        let Some(moved) = self.reach(l, |p, at| if smooth { p.scroll_now(at, dx, dy) } else { p.wheel(at, dx, dy) }) else { return };
-        if l == Layer::Page && self.held(self.at) {
+        let latched = l == Layer::Page && self.is_latched();
+        let moved = if latched {
+            // Nothing that the page still has to do or to say can change this any more, so nothing comes before it.
+            self.target(l).map(|(p, _)| (p.scroll_on(dx, dy, smooth), true))
+        } else {
+            // The page may listen for the wheel and take its time, and the next movements don't wait for that.
+            self.reach(l, |p, at| {
+                let was = p.heading();
+                let moved = if smooth { p.scroll_now(at, dx, dy) } else { p.wheel(at, dx, dy) };
+                (moved, p.heading() != was)
+            })
+        };
+        let Some((moved, own)) = moved else { return };
+        if l == Layer::Page && own {
+            self.latched = Some(Instant::now());
+        }
+        if l == Layer::Page && (latched || self.held(self.at)) {
             let old = self.meanwhile.wheeled.replace((dx, dy));
             if let Some(d) = old {
                 self.meanwhile.wheeled = Some((d.0 + dx, d.1 + dy));
@@ -2163,6 +2193,11 @@ impl Browser {
         self.scrolled |= l == Layer::Page;
         self.mark(l);
         self.refresh_status();
+    }
+
+    /// Whether the wheel belongs to the page itself. Chrome, too, forgets it after half a second without a movement.
+    pub fn is_latched(&self) -> bool {
+        self.latched.is_some_and(|t| t.elapsed() < Duration::from_millis(500))
     }
 
     /// Fingers moved on the touchpad.
@@ -2219,9 +2254,11 @@ impl Browser {
         }
         let roll = self.touchpad.lift(now);
         let (l, shift) = (self.layer(), self.mods.shift);
+        let latched = l == Layer::Page && self.is_latched();
+        self.latched = None;
         if let Some(v) = roll.filter(|_| std::mem::take(&mut self.slid) && !self.mods.ctrl)
             && let Some((p, at)) = self.target(l)
-            && p.fling(at, if v.0 == 0.0 && shift { (v.1, 0.0) } else { v })
+            && p.fling(if latched { NOWHERE } else { at }, if v.0 == 0.0 && shift { (v.1, 0.0) } else { v })
         {
             self.frame = now;
         }
@@ -2665,6 +2702,9 @@ impl Browser {
         }
         if let Some(l) = self.list.as_mut().filter(|l| l.page.gliding()) {
             l.page.tick(dt);
+            if !l.page.gliding() {
+                l.page.moved_again();
+            }
             self.stale[0] = true;
         }
         let t = &mut self.tabs[self.at];
@@ -2672,15 +2712,20 @@ impl Browser {
             p.tick(dt);
             self.stale[0] = true;
             if !p.gliding() {
-                // Something else may lie under the still mouse now.
-                self.moved(self.mouse);
+                // Something else may lie under the still mouse now. The page hears about it after this picture: its scripts
+                // would hold the picture up, and whoever draws holds the window.
+                self.rest = Some(Instant::now());
             }
         }
+    }
+
+    /// Scrolls the page while the mouse selects text beyond its edge. Its scripts hear about it, so not in the middle of drawing.
+    fn follow_pull(&mut self) {
         let pull = self.pull();
         if pull != 0.0 {
-            let mouse = self.mouse;
+            let dt = self.frame.elapsed().as_secs_f32().clamp(0.001, 0.05);
             self.reach(Layer::Page, |p, at| p.scroll_now(at, 0.0, pull * 12.0 * dt));
-            self.moved(mouse);
+            self.moved(self.mouse);
             self.stale[0] = true;
         }
     }
@@ -2711,6 +2756,7 @@ impl Browser {
         if self.in_script() {
             return;
         }
+        self.follow_pull();
         // The reader sees a scrolled page before the page hears about it. Its scripts would hold back every single picture,
         // and what they change comes with the next one.
         if self.scrolled {
@@ -2723,8 +2769,15 @@ impl Browser {
         // Laid out here and not while drawing, because here the reader may go on scrolling.
         if self.page().is_some_and(|p| p.ready() && p.outdated()) {
             let (view, loader) = (self.view(self.at), self.loader.clone());
-            self.busy(self.at, |p, fonts| p.update(view, fonts, Some(&loader)));
-            (self.stale[0], self.relaid) = (true, true);
+            let still = self.rest.is_none();
+            self.busy(self.at, |p, fonts| {
+                p.update(view, fonts, Some(&loader));
+                // After a change of the layout, another element may lie under the still mouse.
+                if still && !p.is_early() && p.moved_again() {
+                    p.update(view, fonts, Some(&loader));
+                }
+            });
+            self.stale[0] = true;
         }
     }
 
@@ -2769,13 +2822,11 @@ impl Browser {
                 let start = Instant::now();
                 let own = !self.popup.as_ref().is_some_and(Popup::types);
                 (p.focused, p.ratio) = (self.focus == Focus::Page && own, k * zoom);
-                let moved = (std::mem::take(&mut self.relaid) || p.outdated()) && !held;
+                if !held && p.outdated() {
+                    self.rest.get_or_insert(now);
+                }
                 // In the middle of a script only the finished layout can be shown.
                 if held { p.look_ahead(&self.loader) } else { p.update(view, &self.fonts, Some(&self.loader)) }
-                // After a change of the layout, another element may lie under the still mouse.
-                if moved && !p.is_early() && self.rest.is_none() && p.moved_again() {
-                    p.update(view, &self.fonts, Some(&self.loader));
-                }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
                 if !std::mem::replace(&mut p.shown, true) {
                     t.due = Some(now);

@@ -5,6 +5,7 @@ use crate::{
     page::Page,
 };
 use rf_dom::{Control, NodeId};
+use rf_net::Request;
 use rf_script::Field;
 
 /// Przycisk myszy w numeracji zdarzeń: numer i bit w `buttons`.
@@ -112,7 +113,7 @@ impl Page {
             // Środkowy przycisk otwiera odnośnik w nowej karcie, o ile strona go nie zatrzyma.
             let link = self.anchor_of(n);
             let go = self.mouse(Some(n), "auxclick", at, mods, &[("button", Field::Num(1.0)), ("detail", Field::Num(1.0))]);
-            return Some(link.filter(|_| go).and_then(|n| self.link(n)).map(|u| self.leave_for(u.into(), None, true, false)));
+            return Some(link.filter(|_| go).and_then(|n| self.link(n)).map(|u| self.leave_for(Request { activated: true, ..u.into() }, None, true, false)));
         }
         let list = self.doc.ancestors(n).find(|&p| self.doc.is_html(n, "option") && self.doc.control(p) == Some(Control::Select));
         if let Some(list) = list {

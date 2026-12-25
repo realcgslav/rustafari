@@ -77,7 +77,7 @@ impl Page {
         let view = list.take().map(|l| (std::mem::take(tree), l));
         let (marks, waiting) = (self.marks.clone(), self.waiting);
         let habits = Habits { busy: self.keys_busy(), ..self.habits.clone() };
-        let mut still = Page { still: true, id: self.id, view, size: self.size, scroll: self.scroll, loupe: self.loupe, lead, glide, offsets, habits, marks, waiting, frames, ..Page::empty() };
+        let mut still = Page { still: true, shown: self.shown, id: self.id, view, size: self.size, scroll: self.scroll, loupe: self.loupe, lead, glide, offsets, habits, marks, waiting, frames, ..Page::empty() };
         moved.iter().for_each(|&(n, to)| _ = still.scroll_target(Some(n), to));
         STILL.set(Some(still));
         rf_script::pause();
