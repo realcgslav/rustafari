@@ -22,6 +22,8 @@ use std::{
 /// How much one buffer may keep. Chrome allows more than twice as much, but a page is told when it is full and waits.
 const PICTURES: usize = 64 << 20;
 const SOUND: usize = 8 << 20;
+/// What a frame costs besides its data, so that a small file can't describe millions of empty ones for free.
+const FRAME: usize = 160;
 /// Playing may start this far before the first frame.
 pub(crate) const NEAR: Micros = 250_000;
 /// A step in time longer than this and than two frames starts a new group.
@@ -54,6 +56,8 @@ struct Lane {
     frames: BTreeMap<Micros, Frame>,
     bytes: usize,
     longest: Micros,
+    /// How far apart the times of showing and decoding of a frame have been.
+    apart: Micros,
     /// The last frame that came: when it is decoded and how long it is, and where the latest one of its group ends.
     last: Option<(Micros, Micros)>,
     highest: Option<Micros>,
@@ -86,7 +90,7 @@ impl Lane {
 
     fn take(&mut self, order: Micros) -> Option<Frame> {
         let f = self.frames.remove(&order)?;
-        self.bytes -= f.data.len();
+        self.bytes -= f.data.len() + FRAME;
         self.ranges = None;
         Some(f)
     }
@@ -94,8 +98,10 @@ impl Lane {
     /// Takes out the frames shown in `gone`, and those that can't be decoded without them. Frames of the group `but` stay.
     /// `replaced`: something newer comes in their place, so what is just being played may go on.
     fn cut(&mut self, gone: Range<Micros>, but: Option<u32>, replaced: bool) {
-        // Frames are decoded at most a little before they are shown.
-        let reach = gone.start.saturating_sub(10_000_000)..gone.end.saturating_add(1_000_000);
+        if gone.is_empty() {
+            return;
+        }
+        let reach = gone.start.saturating_sub(self.apart)..gone.end.saturating_add(self.apart);
         let hit: Vec<Micros> = self.frames.range(reach).filter(|(_, f)| gone.contains(&f.time) && Some(f.group) != but).map(|(o, _)| *o).collect();
         for first in hit {
             if !self.frames.contains_key(&first) {
@@ -127,7 +133,8 @@ impl Lane {
     fn start(&mut self, to: Micros, ended: bool) -> Option<Micros> {
         let r = self.ranges().iter().find(|r| r.start <= to + NEAR && to < r.end).cloned();
         let r = r.or_else(|| self.ranges().last().filter(|r| ended && to >= r.end).cloned())?;
-        let to = to.clamp(r.start, r.end - 1);
+        // A frame may have no length.
+        let to = to.min(r.end - 1).max(r.start);
         self.frames.range(..=to).rev().find(|(_, f)| f.key && f.time <= to).filter(|(_, f)| f.time >= r.start).map(|(o, _)| *o)
     }
 
@@ -239,7 +246,8 @@ impl Buffer {
             l.cut(from..end, Some(group), true);
         }
         l.take(at);
-        l.bytes += p.data.len();
+        l.apart = l.apart.max(time.saturating_sub(at).saturating_abs());
+        l.bytes += p.data.len() + FRAME;
         l.ranges = None;
         l.frames.insert(at, Frame { time, length: p.length, key: p.key, setup: l.setup, group, data: p.data });
         l.last = Some((at, p.length));
@@ -619,6 +627,10 @@ impl State {
                     }
                 }
                 Piece::Frame { packet, order } => {
+                    if b.bytes() + batch.len() * FRAME > 3 * PICTURES {
+                        put(b, &mut batch);
+                        return Err("too many frames".into());
+                    }
                     if let Some(lane) = b.routes.get(packet.track).copied().flatten() {
                         if batch.iter().rev().find(|x| x.0 == lane).is_some_and(|x| x.1 > order) {
                             put(b, &mut batch);

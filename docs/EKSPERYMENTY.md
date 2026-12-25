@@ -2134,3 +2134,11 @@ Measured once each, with a load of about 11 from other work. Not compared with o
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
 
 - Skok na drugi koniec strony z wielkimi zdjęciami trwa ok. 120 ms, bo dekodują się w tej samej klatce. JPEG da się od razu dekodować w mniejszym rozmiarze, ale używany dekoder tego nie umie.
+
+### Damaged pieces
+
+The bytes given to a `SourceBuffer` are taken apart in the browser's own process, so before the merge they were damaged on purpose: 170,000 random cases (`crates/media/src/damaged.rs`), 20,000 of them with overflow checks. Three faults were found and fixed:
+
+- A frame of length zero where playing should start panicked (`clamp` with its limits reversed).
+- Frames without data didn't count towards the limit of memory, so a table of a few bytes could describe half a million of them for free. Each now costs 160 bytes, and there is a limit inside one `appendBuffer` too.
+- Every new frame looked through all those of the last ten seconds. Six million short frames took over a minute. Now it looks only as far as frames have really been reordered: 0.36 s until the limit stops them.
