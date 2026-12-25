@@ -455,3 +455,23 @@ fn a_film_played_in_the_background_rests() {
     let second: u32 = count(&mut d).parse().unwrap();
     assert!(second <= first + 2, "{first} {second}");
 }
+
+/// A script that waits for each picture of a film gets none in a covered window, and doesn't keep the decoder at work there.
+#[test]
+fn callbacks_for_pictures_stop_in_a_covered_window() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v src=a.mp4 muted loop autoplay width=160></video><script>
+        var calls = 0;
+        (function next() { calls++; v.requestVideoFrameCallback(next); })();
+    </script>"));
+    until(&mut d, "calls > 5");
+    run(&mut d, "cover on\nwatch 3");
+    let both = "js calls + ' ' + v.getVideoPlaybackQuality().totalVideoFrames";
+    let first = run(&mut d, both);
+    run(&mut d, "watch 1.5");
+    assert_eq!(run(&mut d, both), first);
+    run(&mut d, "cover off\njs calls = 0");
+    until(&mut d, "calls > 5");
+}
