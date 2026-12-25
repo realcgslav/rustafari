@@ -60,11 +60,12 @@ pub fn memory() -> Option<u64> {
     s.lines().find_map(|l| l.strip_prefix("Pss:"))?.trim().trim_end_matches(" kB").parse().ok()
 }
 
-/// Processor time used by the whole program, in seconds.
+/// Processor time used by the whole program, also by threads that have ended, in seconds. The system counts it in hundredths.
 pub fn cpu() -> Option<f32> {
-    let tasks = std::fs::read_dir("/proc/self/task").ok()?;
-    let spent = |t: std::fs::DirEntry| std::fs::read_to_string(t.path().join("schedstat")).ok()?.split(' ').next()?.parse::<u64>().ok();
-    Some(tasks.flatten().filter_map(spent).sum::<u64>() as f32 / 1e9)
+    let s = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The name of the program, in brackets, may contain anything.
+    let ticks: Vec<u64> = s.rsplit_once(')')?.1.split_whitespace().skip(11).take(2).filter_map(|v| v.parse().ok()).collect();
+    Some(ticks.iter().sum::<u64>() as f32 / 100.0)
 }
 
 /// Folders the browser uses. Without a data folder it saves nothing, and without a download folder it downloads nothing.

@@ -43,7 +43,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use world::{R, World, world, wrap};
@@ -53,6 +53,13 @@ const LIMIT: Duration = Duration::from_secs(5);
 /// Po tylu przerwaniach strona działa dalej bez skryptów.
 const STRIKES: u32 = 3;
 const MEMORY: usize = 512 << 20;
+
+static PAUSE: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// `f` is called again and again while scripts run, also between two of them. No page is being changed then.
+pub fn on_pause(f: fn() -> bool) {
+    let _ = PAUSE.set(f);
+}
 
 /// Pola zdarzenia z wejścia. Wartości idą wprost do zdarzenia.
 #[derive(Clone, Debug)]
@@ -85,7 +92,9 @@ pub struct Agent {
 impl Agent {
     /// `console` włącza wypisywanie komunikatów na standardowe wyjście błędów.
     pub fn new(console: bool) -> Rc<Agent> {
-        Agent::beside(Arc::default(), console)
+        let a = Agent::beside(Arc::default(), console);
+        a.vm.borrow_mut().set_pause(PAUSE.get().copied());
+        a
     }
 
     /// An engine that shares channels and `blob:` addresses with others.
@@ -251,6 +260,7 @@ impl Runtime {
                 scripts::finish_quietly(&w);
                 return None;
             }
+            PAUSE.get().map(|f| f());
             // Strona mogła w tym czasie usunąć samą siebie razem z ramką.
             if more == Some(false) || w.detached() {
                 return self.wait();
