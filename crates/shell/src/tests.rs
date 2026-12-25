@@ -87,7 +87,7 @@ const x = c.getContext('2d'); x.fillStyle = '#0f0'; x.fillRect(0, 0, 100, 100);
 c.toBlob(async (png) => {
   const u = URL.createObjectURL(png), l = document.createElement('link'), i = new Image, w = new Worker(url(`import('${url('export default 3', 'text/javascript')}').then((m) => postMessage(m.default), () => postMessage('failed'))`)), told = new Promise((ok) => { w.onmessage = (e) => ok(e.data); });
   a.style.background = `url(${u})`; b.src = u; out.push(await load(b));
-  Object.assign(l, { rel: 'stylesheet', href: url('body { background: blue }', 'text/css') }); document.head.append(l); out.push(await load(l));
+  Object.assign(l, { rel: 'stylesheet', href: url('body { background: blue }', 'text/css') }); document.head.append(l); out.push(await load(l) + l.sheet.cssRules.length);
   i.src = u; await i.decode(); x.clearRect(0, 0, 100, 100); x.drawImage(i, 0, 0); out.push(x.getImageData(5, 5, 1, 1).data.join());
   const none = new Image; none.src = 'blob:null/none'; out.push(await load(none));
   const f = document.createElement('iframe'); f.src = url('<p>framed', 'text/html'); document.body.append(f); out.push(await load(f), f.contentDocument.body.textContent);
@@ -1032,7 +1032,7 @@ fn what_a_page_made_itself_can_be_shown() {
             break;
         }
     }
-    assert_eq!(js(&mut d, "out.join(' ')"), "loaded loaded 0,255,0,255 failed loaded framed 3 4");
+    assert_eq!(js(&mut d, "out.join(' ')"), "loaded loaded1 0,255,0,255 failed loaded framed 3 4");
     let top = d.browser.top();
     assert_eq!([50.0, 150.0, 250.0].map(|y| d.pixel((50.0, top + y))), [0x00FF00, 0x00FF00, 0x0000FF]);
 }

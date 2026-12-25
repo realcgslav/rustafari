@@ -630,7 +630,7 @@ impl Shared {
         };
         let send = |r: Request| given.clone().unwrap_or_else(|| self.client.send(r, &cancel).ok()).filter(|r| r.status < 400);
         // From another server, which hasn't been asked to let scripts read it.
-        let foreign = |cors: bool, r: Option<&Response>| !cors && r.is_some_and(|r| r.url.scheme != "data" && r.url.origin() != from.origin());
+        let foreign = |cors: bool, r: Option<&Response>| !cors && r.is_some_and(|r| !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
         Some(match job {
             Job::Document(request, saves) => {
                 let nested = !within.is_empty();
@@ -689,7 +689,7 @@ impl Shared {
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, (cors, credentials)) => {
                 let r = send(Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) });
-                let foreign = !cors && r.as_ref().is_some_and(|r| !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
+                let foreign = foreign(cors, r.as_ref());
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Ahead(ahead) => {
