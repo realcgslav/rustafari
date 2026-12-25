@@ -433,7 +433,22 @@ pub(crate) fn lower(s: &JsStr) -> JsStr {
         let low = |c: u8| if c.is_ascii_uppercase() || (0xC0..0xDF).contains(&c) && c != 0xD7 { c + 32 } else { c };
         return JsStr::latin1(&b.iter().map(|&c| low(c)).collect::<Vec<u8>>());
     }
-    by_chars(s.view(), str::to_lowercase)
+    lower_units(s).unwrap_or_else(|| by_chars(s.view(), str::to_lowercase))
+}
+/// Pages do this with the whole of their text, so every unit goes straight to its place. `None` when a letter needs more than that:
+/// half of a pair, a sigma, whose small form depends on its neighbours, or one that becomes two.
+fn lower_units(s: &JsStr) -> Option<JsStr> {
+    let View::W(units) = s.view() else { return None };
+    let low = |&u: &u16| {
+        if u < 0x80 {
+            return Some((u as u8).to_ascii_lowercase() as u16);
+        }
+        let mut small = char::from_u32(u as u32).filter(|&c| c != 'Σ')?.to_lowercase();
+        let one = small.next()?;
+        small.next().is_none().then_some(one as u16)
+    };
+    let out: Vec<u16> = units.iter().map(low).collect::<Option<_>>()?;
+    Some(if out == units { s.clone() } else { JsStr::wide(&out) })
 }
 pub(crate) fn upper(s: &JsStr) -> JsStr {
     if let View::L(b) = s.view()

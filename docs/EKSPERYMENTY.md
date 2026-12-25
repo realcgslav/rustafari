@@ -2206,7 +2206,7 @@ In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` 
 
 **What got worse:** a server that takes the connection and never answers holds up a page for up to 30 s, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
 
-## 107. A playing film: what a frame costs, and films nobody watches
+## 108. A playing film: what a frame costs, and films nobody watches
 
 Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`, processor time of all processes in percent of one core, films without sound. "Dailymotion" is the page of one film after refusing its trackers; its content differs from visit to visit, so take those figures as rough.
 
@@ -2238,7 +2238,48 @@ Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`
 
 Still open: a page in a hidden tab doesn't know that it is hidden (`document.hidden` is always false), so a script that asks for every picture of a film keeps the decoder busy there. After uncovering, the old picture stays for about 0.4 s until the decoder has started.
 
-## 108. The display list: places first, paint only near the window, and a first picture from the start of the page
+## 109. Long stops: what stood in the reader's way for more than a tenth of a second
+
+**The question.** Scrolling a news portal was smooth most of the time, and then stood still for a tenth of a second or more. What ran in those frames? A sampler took the stack of the main thread every 4 ms, with a mark at each frame, while the live pages were scrolled for 22 s with all their scripts, ads and frames.
+
+**The causes, and what was done.**
+
+- *A frame decoded pictures, or waited for the thread that was decoding one* (up to 380 ms). Now a frame takes any pixels that are ready, decodes at most a million pixels itself, and leaves the rest to the loader.
+- *A layout asked for by a script* (100 to 350 ms, two thirds of it building boxes with their styles). The new boxes are built behind the old ones, so every 32 elements the old page can be lent to the window, scrolled and painted. Only scrolling the page itself is served then. The bar, clicks and areas that scroll on their own wait for the end of the layout.
+- *A frame laid the page out while it was being drawn*, where nobody could be served. The layout now comes before the drawing.
+- *A page that listens for the wheel* and lays itself out in the listener held up the next movements of the wheel (214 ms on wp.pl). The wheel is now served like clicks.
+- *`getComputedStyle(x)[i]`* built the list of all property names again for every `i` (up to 230 ms on interia.pl).
+- *Parsing a large script* (50 to 92 ms) and *many calls of native functions in a row* gave nobody the word. Now they do, every 64 statements and every 100 calls.
+- *`toLowerCase`* of long strings outside Latin-1 went letter by letter (about 100 ms on gazeta.pl).
+
+**The live pages**, 1280x860, profile `pomiar`, `ride` for 22 s, the browser before and after this work in turns on a shared computer (load 8 to 20), all three rounds given. Both programs measure with the same code. By a mistake in the build, "before" already had the changes in the JavaScript engine (the parser, native calls, `toLowerCase`), so the table shows the rest of the work and says nothing about those three.
+
+| | Worst stop, before | Worst stop, now | 95% between frames, before | 95%, now |
+|---|---|---|---|---|
+| wp.pl | 124, 164, 133 ms | 48, 51, 47 ms | 35, 35, 35 ms | 34, 33, 33 ms |
+| gazeta.pl | 388, 48, 50 ms | 47, 43, 57 ms | 29, 30, 26 ms | 27, 26, 31 ms |
+| interia.pl | 126, 50, 95 ms | 78, 54, 52 ms | 63, 36, 37 ms | 36, 36, 35 ms |
+| onet.pl | 102, 59, 104 ms | 73, 43, 94 ms | 33, 33, 36 ms | 35, 27, 34 ms |
+| bbc.com | 93, 89, 41 ms | 40, 55, 44 ms | 29, 32, 26 ms | 26, 30, 32 ms |
+
+7 of 15 rides had a stop over 100 ms, and now none has. The rare long stops went away. The usual frame is as quick as it was: 8 to 25% of the frames still take over 20 ms. Chrome was not measured in this way.
+
+**What it costs.** Nothing measurable. Loading copies of onet.pl, bbc.com and a Wikipedia article without scripts takes 1,527, 1,673 and 2,174 M instructions (before 1,620, 1,688 and 2,176 M). Scrolling onet.pl and bbc.com through 1200 frames takes the same to 0.1%. An empty window shows its first frame after 57 ms on the loaded computer (before 56 ms) and holds 26.8 MB (before 26.7 MB). The pictures of the three copies are the same as before, except for the moving dots of onet.pl.
+
+**What got worse.** When the reader scrolls faster than the loader decodes, a picture of more than a million pixels, or one beyond the million of its frame, comes in a moment after the rest. Before, the page stood still until it was ready.
+
+**Tried and dropped.** A limit for each picture (131,072 pixels) in place of one for the whole frame. After a jump, an ordinary picture of 600x600 was missing from the first frame, and many small ones could still make a frame late.
+
+**Measurements that were wrong at first.**
+
+- *Stops of 1 to 2 s with nothing in them* came from the measuring. The trace was written to a file, and an append to a busy disk blocked for up to 1.2 s. With the output in memory there was no such hole.
+- *The top and the bottom of a page* counted as stops, because nothing moves there.
+- *The first comparison was unfair.* The older program counted the ends of the page, loading and the pauses between rides as stops, and the newer one did not. The table comes from an older browser built with the new measuring code, and shows a smaller gain (interia.pl had seemed to go from 930 to 99 ms).
+- *Saved copies of onet.pl and bbc.com* end in their own error screen when they are opened from a file, so instruction counts taken on them say nothing about the pages. The counts above come from copies without scripts. Earlier sections that used "a saved onet.pl" should be read with that in mind.
+
+**What is left.** Each new style sheet still builds the whole cascade again (36 to 64 ms on wp.pl). Joining the kept parts of a layout, placing the boxes and making the display list can't be interrupted (10 to 45 ms each).
+
+## 110. The display list: places first, paint only near the window, and a first picture from the start of the page
 
 After 103 the largest cost of a layout on long pages was the display list, built whole each time, also when a script only asked for a position.
 
@@ -2276,7 +2317,11 @@ The first content is ahead of Chromium on all five, `load` is behind on all five
 
 **What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
 
-**Tests.** WPT CSS: nothing fixed and nothing broken. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes, with the same result. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
+**Tests.** WPT CSS: nothing fixed and nothing broken. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes: nothing broken in the 13,113 tests of the first two groups; the third group didn't finish, so it says nothing. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
+
+**Together with 109.** During a layout the reader is shown the old page only when its paint commands are ready and reach two windows further. When a script asks for two layouts with nearly nothing between them, the second one has only places to show, and the reader waits for it.
+
+**A mistake on the way.** Making the commands moved the areas once more, and whatever followed a sticky box took that as a scroll and asked for a new layout, after every frame. The page never rested. The tests of anchors showed it by never ending, and a summary that counts only finished groups hid it: 13,113 tests instead of 24,466.
 
 **A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
 

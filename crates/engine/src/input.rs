@@ -139,6 +139,11 @@ impl Page {
     pub(crate) fn hit(&mut self, at: (f32, f32)) -> Option<Hit> {
         // What can be hit is known only together with the paint commands.
         self.completed();
+        self.hit_ready(at)
+    }
+
+    /// The same among what is ready to be painted.
+    pub(crate) fn hit_ready(&self, at: (f32, f32)) -> Option<Hit> {
         let (tree, list) = self.view.as_ref()?;
         list.hit(tree, at, self.scroll)
     }
@@ -1083,6 +1088,7 @@ impl Page {
         if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy, Mods::default()) {
             return true;
         }
+        self.completed();
         let target = self.scroller_at(at, dx, dy);
         let (dx, dy) = if target.is_none() && !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
@@ -1100,8 +1106,9 @@ impl Page {
     }
 
     /// The innermost area under the point that can still move in the given direction. `None` means the page itself.
-    fn scroller_at(&mut self, at: (f32, f32), dx: f32, dy: f32) -> Option<NodeId> {
-        let mut clip = self.hit(at).map_or(0, |h| {
+    /// It looks only at what is ready to be painted: call `completed` first, unless the page is just being laid out.
+    pub(crate) fn scroller_at(&self, at: (f32, f32), dx: f32, dy: f32) -> Option<NodeId> {
+        let mut clip = self.hit_ready(at).map_or(0, |h| {
             // Puste miejsce w przewijanym pudełku należy do niego, a nie do obszaru, w którym ono leży.
             let own = |c: &rf_render::Clip| matches!(&c.motion, Motion::Scroll(s) if s.id == h.id);
             self.view.as_ref().and_then(|v| v.1.clips.iter().position(own)).map_or(h.clip, |i| i as u32)
@@ -1128,6 +1135,7 @@ impl Page {
         if self.wheel_kid(at, |p, at| p.fling(at, v)) {
             return true;
         }
+        self.completed();
         let target = self.scroller_at(at, v.0, v.1);
         let v = if target.is_none() && !wide(self.reader_room()[1]) { self.along(v.0, v.1) } else { v };
         let (from, room) = (self.offset(target), self.reader_room());

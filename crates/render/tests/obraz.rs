@@ -19,7 +19,7 @@ fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32>
     list.fill(&tree, &window, &fonts, &|_| None, &|_| None, &mut ());
     list.settle(&window);
     let mut frame = Frame::new(W, W);
-    let view = View { whole: true, scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None, inner: None, bars: [None; 2] };
+    let view = View { decode: u64::MAX, scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None, inner: None, bars: [None; 2] };
     render(&list, &tree, &fonts, &mut Glyphs::default(), view, &mut frame);
     at.iter().map(|&(x, y)| frame.px[y * W + x] & 0xFF_FFFF).collect()
 }
