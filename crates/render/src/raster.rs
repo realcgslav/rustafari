@@ -1234,7 +1234,13 @@ impl Lower<'_> {
                     {
                         // Grupę rysujemy bez obrotu, a potem próbkujemy.
                         // Płaszczyzna widziana prawie z boku sięga nieskończenie daleko, a tam i tak nic nie widać.
-                        let source = zones.map(|z| if z.is_empty() { Rect::default() } else { inverse.bounds(&z).and(&z.grow([z.w().max(z.h()) * 4.0; 4])) });
+                        // The limit lies around the point that is seen in the middle, which may be far from where it is on the screen.
+                        let limit = |z: &Rect| {
+                            let (x, y) = ((z.x0 + z.x1) / 2.0, (z.y0 + z.y1) / 2.0);
+                            let (u, v) = inverse.apply((x, y)).filter(|_| forward.flat()).map_or((0.0, 0.0), |p| (p.0 - x, p.1 - y));
+                            Rect { x0: z.x0 + u, y0: z.y0 + v, x1: z.x1 + u, y1: z.y1 + v }.grow([z.w().max(z.h()) * 4.0; 4])
+                        };
+                        let source = zones.map(|z| if z.is_empty() { Rect::default() } else { inverse.bounds(&z).and(&limit(&z)) });
                         // Perspective packs a big plane into a few pixels while its near end stays large, so it needs a finer grid.
                         let room = self.room;
                         if !forward.flat() {

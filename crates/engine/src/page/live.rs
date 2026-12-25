@@ -219,6 +219,11 @@ impl Page {
         own(self) || self.any_nook(own)
     }
 
+    /// Whether a synchronous request got no answer only because nobody looked at the page.
+    pub fn starved(&self) -> bool {
+        self.nest().is_some_and(|n| n.agent.get().is_some_and(|a| a.starved()))
+    }
+
     /// Tells the scripts whether the reader can see the page. The timers of a hidden one rest, unless it plays a sound.
     pub fn noticed(&self, visible: bool) {
         if let Some(a) = self.nest().and_then(|n| n.agent.get().cloned()) {
@@ -277,7 +282,7 @@ impl Page {
                 if !quiet {
                     r.flush();
                 }
-                let wait = r.work(end.saturating_duration_since(Instant::now()));
+                let wait = r.work(end.saturating_duration_since(Instant::now()), || loader.events.oldest());
                 // Obrazy poznajemy dopiero z układu, a `load` ma na nie poczekać.
                 (wait, !r.is_loaded() && !r.is_parsing() && !r.is_dead())
             });
@@ -727,6 +732,24 @@ impl Page {
         self.boxes().get(&n).copied()
     }
 
+    /// The box of a node, from the table if there is one now.
+    pub(crate) fn known_box(&self, n: NodeId) -> Option<Id> {
+        match self.live.as_ref().and_then(|l| l.boxes.as_ref()) {
+            Some(b) => b.get(&n).copied(),
+            None => self.view.as_ref()?.0.box_of(n),
+        }
+    }
+
+    /// The computed style for a question about the property `name`, and whether it was worked out without a layout.
+    fn style_for(&mut self, n: NodeId, name: &str) -> Option<(Rc<Style>, bool)> {
+        let early = if self.behind() && !USED.contains(&name) { self.style_now(n).filter(|s| !needs_layout(name, s)) } else { None };
+        if let Some(s) = early {
+            return Some((s, true));
+        }
+        self.fresh();
+        Some((self.style_of(n)?, false))
+    }
+
     /// Styl obliczony, także elementu ukrytego.
     pub(crate) fn style_of(&mut self, n: NodeId) -> Option<Rc<Style>> {
         let own = |p: &mut Self, n: NodeId| p.box_id(n).map(|id| &p.view.as_ref().unwrap().0.boxes[id]).filter(|b| !b.opened).map(|b| b.style.clone());
@@ -904,8 +927,8 @@ impl Page {
         let (rects, clip) = if matches!(b.kind, Kind::Inline | Kind::Break) {
             let mut clip = None;
             let mut out = Vec::new();
-            for (i, b) in tree.boxes.iter().enumerate() {
-                for f in b.lines.iter().flat_map(|l| &l.frags) {
+            for i in self.homes(tree, id, &[]) {
+                for f in tree.boxes[i].lines.iter().flat_map(|l| &l.frags) {
                     if let Frag::Box { owner, x, y, w, h, .. } = f
                         && *owner == id
                     {
@@ -1303,12 +1326,7 @@ impl Host for Stage {
             return Some(rf_css::four(sides.map(Option::unwrap_or_default))).filter(|v| !v.trim().is_empty());
         }
         let p = &mut self.0;
-        let early = if p.behind() && !USED.contains(&name) { p.style_now(n).filter(|s| !needs_layout(name, s)) } else { None };
-        let now = early.is_some();
-        let mut style = early.or_else(|| {
-            p.fresh();
-            p.style_of(n)
-        })?;
+        let (mut style, now) = p.style_for(n, name)?;
         let which = match pseudo.trim_start_matches(':') {
             "" => None,
             "before" => Some(Pseudo::Before),
@@ -1376,6 +1394,9 @@ impl Host for Stage {
         self.0.fresh();
     }
 
+    fn position(&mut self, n: NodeId) -> Option<(Position, bool)> {
+        self.0.style_for(n, "position").map(|(s, _)| (s.position, s.anchors()))
+    }
     fn has_box(&mut self, n: NodeId) -> bool {
         // Element widoczny przy ostatnim układzie zwykle nadal jest widoczny. Pełny układ przy każdym `focus()`
         // zajmował połowę czasu strony, która po każdym klawiszu wraca do pola.

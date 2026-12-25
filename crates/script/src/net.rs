@@ -265,6 +265,7 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     if sync && w.worker.get().is_none() {
         let agent = w.agent.upgrade().expect("the engine runs");
         if !may_wait(&agent) {
+            agent.starved.set(true);
             return refuse(vm, "A page that nobody looks at has waited too long for synchronous requests.");
         }
         let from = Url::parse("about:blank").expect("an address");
@@ -327,9 +328,12 @@ pub(crate) fn wait(vm: &mut Vm, a: Args) -> R {
         });
         count();
         if reply.is_none() {
-            // Another page may have used the patience up, and that is not held against this one.
-            if agent.reader() == Reader::Elsewhere && agent.share.get().left() < LOOK {
-                agent.barred.set(Some(Instant::now()));
+            if agent.reader() == Reader::Elsewhere {
+                agent.starved.set(true);
+                // Another page may have used the patience up, and that is not held against this one.
+                if agent.share.get().left() < LOOK {
+                    agent.barred.set(Some(Instant::now()));
+                }
             }
             w.print("error", "A script waited too long for synchronous requests, and gets no more time");
         }
