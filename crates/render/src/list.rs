@@ -5,7 +5,7 @@ use crate::{
     Defs, Images, Picture, Replaced,
     effect::{Effect, effects},
     figure::{box_shape, clip_path, clip_shape, margin_shape},
-    hit::Target,
+    hit::{Index, Target},
     path::Path,
     scroll::{Clip, Follower, Motion, Scroll, Sticky, wide},
     shape::{Rect, Shape},
@@ -25,7 +25,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{OnceLock, atomic::{AtomicU64, Ordering}},
 };
 
 /// Przekształcenie afiniczne w kolejności z CSS: a, b, c, d, e, f.
@@ -200,6 +200,7 @@ pub struct List {
     /// Lewy górny róg treści. Bywa ujemny w piśmie, które biegnie od prawej albo w górę.
     pub start: (f32, f32),
     pub(crate) targets: Vec<Target>,
+    pub(crate) index: OnceLock<Index>,
     /// Elementy i teksty leżące w przyklejonych elementach śródliniowych i ich obszary.
     pub stuck: HashMap<Id, u32>,
 }
@@ -418,7 +419,7 @@ pub fn build(tree: &Tree, fonts: &Fonts, images: Images, replaced: Replaced, def
         images,
         replaced,
         defs,
-        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new() },
+        list: List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), index: OnceLock::new(), stuck: HashMap::new() },
         clip_of: vec![0; n],
         within: HashMap::new(),
         unfixed: HashSet::new(),

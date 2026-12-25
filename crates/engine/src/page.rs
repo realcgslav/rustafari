@@ -899,9 +899,7 @@ impl Page {
         let lazy = self.lazy.get_or_insert_with(|| {
             let nodes: HashSet<NodeId> = self.later.keys().filter_map(|k| self.assumed.get(k)).flat_map(|a| a.keys().copied()).collect();
             let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_)) && b.node.is_some_and(|n| nodes.contains(&n)));
-            let ids: HashSet<Id> = boxes.map(|(id, _)| id).collect();
-            let mut found = list.places(&ids);
-            ids.into_iter().map(|id| (id, found.remove(&id).unwrap_or_default())).collect()
+            boxes.map(|(id, _)| (id, list.place_of(id).unwrap_or_default())).collect()
         });
         let reached = |(id, place): &&(Id, rf_render::Place)| {
             let b = &tree.boxes[*id];
