@@ -2206,7 +2206,7 @@ In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` 
 
 **What got worse:** a server that takes the connection and never answers holds up a page for up to 30 s, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
 
-## 107. A playing film: what a frame costs, and films nobody watches
+## 108. A playing film: what a frame costs, and films nobody watches
 
 Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`, processor time of all processes in percent of one core, films without sound. "Dailymotion" is the page of one film after refusing its trackers; its content differs from visit to visit, so take those figures as rough.
 
@@ -2237,6 +2237,152 @@ Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`
 - A covered window still painted every film frame, because each new picture marked the window as changed. Nothing is painted there now, and uncovering always paints once: otherwise a resting film would have waited for a frame that nobody asked for.
 
 Still open: a page in a hidden tab doesn't know that it is hidden (`document.hidden` is always false), so a script that asks for every picture of a film keeps the decoder busy there. After uncovering, the old picture stays for about 0.4 s until the decoder has started.
+
+## 109. Long stops: what stood in the reader's way for more than a tenth of a second
+
+**The question.** Scrolling a news portal was smooth most of the time, and then stood still for a tenth of a second or more. What ran in those frames? A sampler took the stack of the main thread every 4 ms, with a mark at each frame, while the live pages were scrolled for 22 s with all their scripts, ads and frames.
+
+**The causes, and what was done.**
+
+- *A frame decoded pictures, or waited for the thread that was decoding one* (up to 380 ms). Now a frame takes any pixels that are ready, decodes at most a million pixels itself, and leaves the rest to the loader.
+- *A layout asked for by a script* (100 to 350 ms, two thirds of it building boxes with their styles). The new boxes are built behind the old ones, so every 32 elements the old page can be lent to the window, scrolled and painted. Only scrolling the page itself is served then. The bar, clicks and areas that scroll on their own wait for the end of the layout.
+- *A frame laid the page out while it was being drawn*, where nobody could be served. The layout now comes before the drawing.
+- *A page that listens for the wheel* and lays itself out in the listener held up the next movements of the wheel (214 ms on wp.pl). The wheel is now served like clicks.
+- *`getComputedStyle(x)[i]`* built the list of all property names again for every `i` (up to 230 ms on interia.pl).
+- *Parsing a large script* (50 to 92 ms) and *many calls of native functions in a row* gave nobody the word. Now they do, every 64 statements and every 100 calls.
+- *`toLowerCase`* of long strings outside Latin-1 went letter by letter (about 100 ms on gazeta.pl).
+
+**The live pages**, 1280x860, profile `pomiar`, `ride` for 22 s, the browser before and after this work in turns on a shared computer (load 8 to 20), all three rounds given. Both programs measure with the same code. By a mistake in the build, "before" already had the changes in the JavaScript engine (the parser, native calls, `toLowerCase`), so the table shows the rest of the work and says nothing about those three.
+
+| | Worst stop, before | Worst stop, now | 95% between frames, before | 95%, now |
+|---|---|---|---|---|
+| wp.pl | 124, 164, 133 ms | 48, 51, 47 ms | 35, 35, 35 ms | 34, 33, 33 ms |
+| gazeta.pl | 388, 48, 50 ms | 47, 43, 57 ms | 29, 30, 26 ms | 27, 26, 31 ms |
+| interia.pl | 126, 50, 95 ms | 78, 54, 52 ms | 63, 36, 37 ms | 36, 36, 35 ms |
+| onet.pl | 102, 59, 104 ms | 73, 43, 94 ms | 33, 33, 36 ms | 35, 27, 34 ms |
+| bbc.com | 93, 89, 41 ms | 40, 55, 44 ms | 29, 32, 26 ms | 26, 30, 32 ms |
+
+7 of 15 rides had a stop over 100 ms, and now none has. The rare long stops went away. The usual frame is as quick as it was: 8 to 25% of the frames still take over 20 ms. Chrome was not measured in this way.
+
+**What it costs.** Nothing measurable. Loading copies of onet.pl, bbc.com and a Wikipedia article without scripts takes 1,527, 1,673 and 2,174 M instructions (before 1,620, 1,688 and 2,176 M). Scrolling onet.pl and bbc.com through 1200 frames takes the same to 0.1%. An empty window shows its first frame after 57 ms on the loaded computer (before 56 ms) and holds 26.8 MB (before 26.7 MB). The pictures of the three copies are the same as before, except for the moving dots of onet.pl.
+
+**What got worse.** When the reader scrolls faster than the loader decodes, a picture of more than a million pixels, or one beyond the million of its frame, comes in a moment after the rest. Before, the page stood still until it was ready.
+
+**Tried and dropped.** A limit for each picture (131,072 pixels) in place of one for the whole frame. After a jump, an ordinary picture of 600x600 was missing from the first frame, and many small ones could still make a frame late.
+
+**Measurements that were wrong at first.**
+
+- *Stops of 1 to 2 s with nothing in them* came from the measuring. The trace was written to a file, and an append to a busy disk blocked for up to 1.2 s. With the output in memory there was no such hole.
+- *The top and the bottom of a page* counted as stops, because nothing moves there.
+- *The first comparison was unfair.* The older program counted the ends of the page, loading and the pauses between rides as stops, and the newer one did not. The table comes from an older browser built with the new measuring code, and shows a smaller gain (interia.pl had seemed to go from 930 to 99 ms).
+- *Saved copies of onet.pl and bbc.com* end in their own error screen when they are opened from a file, so instruction counts taken on them say nothing about the pages. The counts above come from copies without scripts. Earlier sections that used "a saved onet.pl" should be read with that in mind.
+
+**What is left.** Each new style sheet still builds the whole cascade again (36 to 64 ms on wp.pl). Joining the kept parts of a layout, placing the boxes and making the display list can't be interrupted (10 to 45 ms each).
+
+## 110. JavaScript: no single thing makes the collector stop scripts for long, and cheaper promises
+
+`--profile pomiar` on the shared computer, load 10 to 22, so stops are in the processor time of the thread. "Before" is `main` at 7b775d3.
+
+**The question.** Section 94 cut the collector's work into steps, but a step could not end inside one object. An array of millions of elements was read whole, and read again after every `push`.
+
+**What changed**
+
+- *Big arrays, dictionaries, maps and sets are read in parts* of 1024 entries. The collector goes on from where it stopped.
+- *Putting one value into an object only tells the collector about that value.* Before, the whole object was read again. This covers `push`, `pop`, overwriting elements and fields, new keys of a dictionary, and maps. `shift` needs a new look only when the array has been read in part, because elements move from the unread part to the read one. Everything else (`splice`, `sort`, `reverse`) still has the object read again.
+- *The clock ends a step, not only the count of bytes*: 2 ms, or 4 ms when a script allocates faster than the collector marks. The same number of bytes took from 1 to 14 ms, depending on where they lay in memory.
+- *Weak maps lose their dead entries in steps*, and memory goes back to the system in steps. Until a weak map is clean, new objects don't take the places of its dead keys.
+
+| Longest stop | before | after |
+|---|---:|---:|
+| 500,000 `push` to an array of 3 million | 16.5, 18.4 ms | 4.1 to 4.2 ms |
+| 1.2 million objects, replaced one by one | 8.6, 9.1 ms | 1.1 ms |
+| A dictionary with 300,000 keys, growing | 6.1 ms | 1.0 ms |
+| A map with 500,000 keys | 14.9, 15.2 ms | 1.1 ms |
+| A `WeakMap` with 300,000 keys, all replaced | 132, 134 ms | 4.9 to 5.0 ms |
+| Buffers of 8 MB one after another | 23, 24 ms | 3.9 to 4.4 ms |
+| wp.pl | 4.1 ms | 2.9 ms |
+| gazeta.pl | 3.4 ms | 2.2 ms |
+
+By the clock the two portals showed up to 19 ms earlier. Most of that was waiting for a core: with the load at 22 the clock still shows 13 ms after this change.
+
+| Instructions in millions, whole program | before | after |
+|---|---:|---:|
+| 500,000 `push` | 28,209 | 2,930 |
+| Objects replaced one by one | 24,138 | 3,147 |
+| Map | 36,457 | 4,825 |
+| Dictionary | 11,306 | 2,459 |
+| Buffers | 14,866 | 6,410 |
+| Our microbenchmarks | 43,539 | 43,604 (+0.1%) |
+
+**Promises.** The two functions given to `new Promise` keep their values in fields of the function object, under private names. A promise lies in its object, and one `await` on it needs no allocation. A function with one parameter, like `resolve => ...`, can't see `reject`, so `reject` isn't made for it. `then` doesn't ask for `constructor` and `Symbol.species` when nobody has changed them.
+
+| Instructions for one, with the loop | before | after | node 24 `--jitless` |
+|---|---:|---:|---:|
+| `new Promise(r => r(1))` | 3,890 | 2,300 | 1,030 |
+| `.then(f)` | 3,250 | 2,370 | 1,070 |
+| `await` of a number in a loop | 1,670 | 1,310 | 1,540 |
+| `await` of an async function that awaits too | 5,130 | 4,240 | 2,850 |
+| `for await` over an async generator | 5,800 | 4,920 | 3,750 |
+| `Promise.all`, for each of 10 | 6,370 | 4,030 | 1,470 |
+
+Our own streams gain only 6% of instructions (17,608 → 16,499 million for the page that sends 50,000 and 20,000 chunks three times), and their time stayed within the noise. So promises are not their main cost; what is has not been profiled.
+
+**Checked.** test262 passes as before (44,496 of 44,545), and with a collection at every occasion one test runs out of time, as before. A new test changes long lists while they are being marked. Five parts of the new code were switched off one at a time, and each was noticed.
+
+**What did not work**
+
+- That test first missed three of the five. Its other changes had the whole list read again, which hid the fault, and its steps were too small or too big to stop inside a list.
+- While weak maps are being cleaned, new objects go to the end of the tables. When that happened after every collection, the tables doubled: 32 → 46 MB for the streams page. Now a map is cleaned at once if that takes under 1 ms, and the page takes 34 MB.
+
+**What got worse.** Memory, where a script allocates faster than the collector marks: 97 → 135 MB for the buffers of 8 MB, 128 → 151 MB for the big `WeakMap`. wp.pl, gazeta.pl, a blank page and a small page with a script stay within the noise.
+
+**What is left.** `shift` on a long array moves all of it: 100,000 calls on 100,000 elements take 3.4 s. The last look at the entries of a weak map with unmarked keys happens in one go, so millions of them would still pass 5 ms.
+
+## 111. The display list: places first, paint only near the window, and a first picture from the start of the page
+
+After 103 the largest cost of a layout on long pages was the display list, built whole each time, also when a script only asked for a position.
+
+**What is there now:**
+
+- Building has two steps. After a layout only the geometry is found: areas, groups, the size of the page and how far each box paints. Paint commands and hit targets are made before a frame, before a search under the mouse, and before `load` is declared, because backgrounds are ordered there.
+- Commands exist only for boxes within four windows of the visible part. They are made again when less than two windows remain. Boxes that move by themselves (transforms, sticky, followers of anchors) are always in. Where a box is no longer comes from a search through the hit targets, but from the geometry.
+- A `data:` picture is no longer copied character by character when its address is parsed.
+- In pages with vertical text or `::first-line`, where trees can't be joined, new colours are put into the finished tree (`tint.rs`), also next to `::before` and `::after`.
+- A page of over 12,000 elements gets its first picture from its first 4,000. The whole layout follows right after that frame, and always before a script can ask for a position.
+
+**Medians of 3 live runs in turns, `pomiar`, before (103) → after (without the last merge of `main`):**
+
+| | layouts, ms | list, ms (places + commands) | PSS, MB |
+|---|---:|---:|---:|
+| wp.pl | 1443 → 1170 | 397 → 118 + 73 | 109.0 → 103.9 |
+| gazeta.pl | 1085 → 933 | 358 → 132 + 57 | 111.8 → 112.1 |
+| Wikipedia ("Polska") | 2758 → 1910 | 775 → 304 + 60 | 115.3 → 113.0 |
+
+"After" also has work merged from `main` in the meantime, so not every millisecond is from here. The split alone, without the limit to a few windows, gained nothing on Wikipedia: nearly every layout there is followed by a frame.
+
+**A colour under the mouse, no trees to join, `pomiar`:** on a page of 6,000 paragraphs with one vertical heading 366 to 429 → 24 to 30 ms. On Wikipedia with a `::first-line` rule added 589 to 1025 → 25 to 88 ms. What stays slow is an element whose `::before` and `::after` are both in the middle of an animation: Wikipedia has one, so with a vertical heading added a hover there still costs a whole layout.
+
+**First content / `load`, ms, medians of 5, `pomiar`, load average 8 to 20:**
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| Wikipedia | 1012 / 3349 | 518 / 2910 | 724 / 2042 |
+| gazeta.pl | 630 / 5099 | 476 / 5108 | 616 / 1246 |
+| wp.pl | 521 / 2266 | 396 / 2086 | 864 / 1829 |
+| GitHub | 929 / 2845 | 903 / 2609 | 1092 / 1790 |
+| MDN | 251 / 1042 | 235 / 1364 | 552 / 671 |
+
+The first content is ahead of Chromium on all five, `load` is behind on all five. On MDN it came later than before: in the one pair of traces compared, the live example's frame now starts and `load` waits for it. The first picture of Wikipedia, held still, differs from the finished page only in its scroll bars.
+
+**What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
+
+**Tests.** WPT CSS: nothing fixed and nothing broken. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes: nothing broken in the 13,113 tests of the first two groups; the third group didn't finish, so it says nothing. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
+
+**Together with 109.** During a layout the reader is shown the old page only when its paint commands are ready and reach two windows further. When a script asks for two layouts with nearly nothing between them, the second one has only places to show, and the reader waits for it.
+
+**A mistake on the way.** Making the commands moved the areas once more, and whatever followed a sticky box took that as a scroll and asked for a new layout, after every frame. The page never rested. The tests of anchors showed it by never ending, and a summary that counts only finished groups hid it: 13,113 tests instead of 24,466.
+
+**A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
 
 ## Do zbadania
 

@@ -1181,6 +1181,16 @@ impl Style {
     /// Whether the styles differ only in what [`List::recolor`] in the painting crate can replace: colours, lines at the text
     /// and the place of the background, which placeholders of content move all the time.
     pub fn same_but_ink(&self, o: &Style) -> bool {
+        self.inked(o) == *o
+    }
+
+    /// Whether the colours and the lines at the text are the same.
+    pub fn same_ink(&self, o: &Style) -> bool {
+        *self == self.inked(o)
+    }
+
+    /// The style with the colours and the lines at the text of another one.
+    pub fn inked(&self, o: &Style) -> Style {
         let mut s = self.clone();
         (s.color, s.bg_color, s.decoration_color) = (o.color, o.bg_color, o.decoration_color);
         (s.decoration_line, s.decoration_style, s.decoration_thickness) = (o.decoration_line, o.decoration_style, o.decoration_thickness);
@@ -1189,7 +1199,7 @@ impl Style {
         }
         s.lay_ground(o);
         (s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color) = (o.border_top_color, o.border_right_color, o.border_bottom_color, o.border_left_color);
-        s == *o
+        s
     }
 
     fn lay_ground(&mut self, o: &Style) {

@@ -239,8 +239,8 @@ mod tests {
     #[test]
     fn recolored_list() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-        // The style of a first line is only known to a fresh tree, so a page which has one never keeps its list.
-        for (lead, least, patched) in [("", 90, 250), ("#f::first-line { color: green }", 0, 60)] {
+        // Without joining trees fewer changes are known to be only colours.
+        for (lead, least, patched) in [("", 90, 250), ("#f::first-line { color: green }", 60, 200), ("#f { writing-mode: vertical-rl }", 60, 200)] {
             let mut p = scripted(
                 &format!("<!doctype html><style>div, td {{ border: 1px solid; background: #eee }} .r {{ color: red }} .g {{ background: #0a0 }} .b {{ border-color: blue }} .n {{ background: none }} .s {{ box-shadow: 0 0 5px }} .w {{ width: 90px }}
                     a {{ text-decoration: none }} .l {{ text-decoration: underline }} .d {{ text-decoration: overline double red; text-underline-offset: 4px }} .t {{ text-decoration: line-through }} .v {{ text-decoration: underline wavy }}
@@ -263,7 +263,7 @@ mod tests {
                     parts += frame.fresh.is_some() as usize;
                     let quick = whole(&mut p, &fonts, false);
                     assert_eq!(differing(&quick, &frame), 0, "patches, {id}: {class}");
-                    assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
+                    assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{lead} {id}: {class}");
                 }
             }
             p.eval("c.checked = true").unwrap();
@@ -376,7 +376,7 @@ mod tests {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         let mut p = scripted(
             "<!doctype html><style>*, ::before, ::after { box-sizing: border-box } .w { container-type: inline-size } @container (width > 300px) { i { height: 9px } }
-                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s } #i:empty, #o:empty { min-width: 8px }</style>
+                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s } #i:empty, #o:empty { min-width: 8px } #q:has(+ .b) { max-width: 70px } #o:has(> :not(.b)) { max-width: 60px }</style>
                 <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div id=e></div><p id=f>z</p><div><u id=u>1</u><u id=v>2</u></div><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><div id=o></div><script></script>",
             &loader,
         );
@@ -395,6 +395,11 @@ mod tests {
             ("w.style.width = '100px'", "i.offsetHeight", "0"),
             ("i.append(document.createElement('style'))", "getComputedStyle(i).minWidth", "0px"),
             ("i.textContent = ''", "getComputedStyle(i).minWidth", "8px"),
+            ("e.className = 'b'", "getComputedStyle(q).maxWidth", "70px"),
+            ("window.x = document.createElement('u'); q.after(x)", "getComputedStyle(q).maxWidth", "none"),
+            ("x.remove()", "getComputedStyle(q).maxWidth", "70px"),
+            ("o.append(x)", "getComputedStyle(o).maxWidth", "60px"),
+            ("x.remove()", "getComputedStyle(o).maxWidth", "none"),
             ("o.append(' ')", "getComputedStyle(o).minWidth", "0px"),
         ];
         for (change, ask, want) in steps {
@@ -432,6 +437,43 @@ mod tests {
         while p.scripts_loading() {
             assert!(p.work(SIZE, &fonts).is_some() || !p.scripts_loading(), "nothing would wake the page");
         }
+    }
+
+    /// Making the paint commands must not ask for another layout, or the page never rests.
+    #[test]
+    fn a_follower_of_a_sticky_box_rests() {
+        let (mut p, fonts) = (page("<!doctype html><style>:root { padding: 40px; block-size: 200% } body { height: 100% } #s { position: sticky; top: 0; anchor-name: --s } #a { position: absolute; position-anchor: --s; position-area: bottom span-right } #b { position: absolute; position-anchor: --s; top: anchor(outside); right: anchor(inside) }</style><div id=s>s</div><div id=a>a</div><div id=b>b</div>"), Fonts::system());
+        p.update(SIZE, &fonts, None);
+        p.scroll_to((0.0, 100.0));
+        for _ in 0..3 {
+            p.update(SIZE, &fonts, None);
+        }
+        assert!(!p.outdated());
+    }
+
+    /// The first picture of a long page comes from its start, and nobody but the reader notices.
+    #[test]
+    fn the_start_of_a_long_page_comes_first() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let html = format!("<!doctype html><style>p:last-child {{ color: red }}</style><body>{}<script></script>", "<p>one <b>two</b></p>".repeat(9000));
+        let mut p = scripted(&html, &loader);
+        while p.scripts_loading() {
+            p.work(SIZE, &fonts);
+        }
+        // `load` has asked for a layout, which in the window comes after the first picture.
+        (p.view, p.dirty) = (None, true);
+        p.update(SIZE, &fonts, Some(&loader));
+        assert!(p.is_early() && p.outdated());
+        let part = p.height();
+        let start = whole(&mut p, &fonts, false);
+        // A script asks about the whole page.
+        let asked: f32 = p.eval("document.body.offsetHeight + ''").unwrap().parse().unwrap();
+        assert!(asked > 3.0 * part && !p.is_early(), "{asked} {part}");
+        p.update(SIZE, &fonts, Some(&loader));
+        assert!(!p.outdated());
+        assert_eq!(differing(&start, &whole(&mut p, &fonts, false)), 0);
+        p.dirty = true;
+        assert_eq!(p.eval("document.body.offsetHeight + ''").unwrap().parse::<f32>().unwrap(), asked);
     }
 
     /// Rules with every reach that a change can have.

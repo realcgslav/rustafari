@@ -19,6 +19,7 @@ mod quotes;
 mod reuse;
 mod size;
 mod table;
+mod tint;
 mod tree;
 mod trim;
 mod turn;
@@ -102,23 +103,55 @@ pub fn difference(a: &Tree, b: &Tree) -> Option<String> {
     walk(a, b, a.root, b.root, &mut Vec::new())
 }
 
+/// The layout before this one.
+#[derive(Default)]
+pub struct Old<'a> {
+    pub tree: Tree,
+    /// What has changed since then. `None` when it could be anything.
+    pub changes: Option<&'a Changes>,
+    /// Whether nothing of it holds, because letters have other sizes now. It can still be shown.
+    pub void: bool,
+    /// See `Rest`.
+    pub rest: Option<Rest<'a>>,
+}
+
+/// Called every millisecond or two while the boxes are being built, the longest part of a layout. The old ones still lie in their
+/// places then, untouched, so whoever kept the old picture can go on showing it.
+pub type Rest<'a> = &'a mut dyn FnMut(&mut Tree);
+
 /// Lays the document out in a window of the size `cascade.viewport`. `natural` gives the sizes of pictures and `outline` the shapes
 /// to flow around. `scrolled` tells how far an element, or the whole page (`None`), is scrolled, which moves what stands next to anchors.
 ///
 /// Whatever is equal in the `old` tree keeps its boxes and finished layout, so the result is the same as without it, only sooner.
 /// With the changes since then even the boxes of the rest are not built. When just the look of some boxes changed, `Tree::painted` lists them.
-pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<(Tree, Option<&Changes>)>) -> Option<Tree> {
+pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<Old>) -> Option<Tree> {
+    layout_start(doc, cascade, state, fonts, natural, outline, scrolled, old, usize::MAX)
+}
+
+/// [`layout`] of only the first `most` elements, as if the rest of the document were still on its way.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_start(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Fonts, natural: NaturalOf, outline: OutlineOf, scrolled: ScrolledOf, old: Option<Old>, most: usize) -> Option<Tree> {
     let viewport = cascade.viewport;
     // In text written downwards the layout rebuilds the tree, and first lines have styles of their own.
     let joins = |t: &Tree| !t.vertical && t.leads.is_empty();
-    let (mut tree, changes) = old.filter(|(t, c)| joins(t) && (c.is_some() || !t.annotated)).unwrap_or_default();
+    let Old { mut tree, mut changes, void, rest } = old.unwrap_or_default();
+    if let Some(c) = changes.filter(|c| c.looks && !void && !joins(&tree) && tree.viewport == viewport && tree.given.is_empty())
+        && tint::tint(&mut tree, doc, cascade, state, c)
+    {
+        return Some(tree);
+    }
+    let mut aside = None;
+    if void || !joins(&tree) || changes.is_none() && tree.annotated {
+        (aside, changes) = (Some(std::mem::take(&mut tree)), None);
+    }
     let (was, start, before) = (tree.root, tree.boxes.len(), tree.viewport);
     let anchored = !tree.given.is_empty();
     for (id, style) in tree.given.drain() {
         tree.boxes[id].style = style;
     }
-    tree::build(&mut tree, doc, cascade, state, natural, changes)?;
-    let anew = |cascade: &mut Cascade| layout(doc, cascade, state, fonts, natural, outline, scrolled, None);
+    tree::build(&mut tree, doc, cascade, state, natural, changes, most, rest, &mut aside)?;
+    drop(aside);
+    let anew = |cascade: &mut Cascade| layout_start(doc, cascade, state, fonts, natural, outline, scrolled, None, most);
     if start > 0 && !joins(&tree) {
         return anew(cascade);
     }

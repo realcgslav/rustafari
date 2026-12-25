@@ -288,6 +288,51 @@ fn weak_collections_survive_their_dead_entries() {
     )]);
 }
 
+/// Long lists are looked through in parts between which scripts change them. The check that comes with every collection
+/// finds what was missed.
+#[test]
+fn long_lists_change_while_they_are_marked() {
+    check(&[(
+        "const N = 3000, a = [], d = {}, m = new Map, s = new Set, w = new WeakMap, keys = [];
+        for (let i = 0; i < N; i++) { a.push({ i }); d['k' + i] = { i }; m.set({ i }, [i]); s.add('s' + i); keys.push({ i }); w.set(keys[i], { i }); }
+        let sum = 0;
+        for (let i = 0; i < 1500; i++) {
+            // From the part that waits to the part that was seen, and the other way round.
+            a.push(a.shift()); a[i] = { i: a[i].i, n: [i] }; a.push({ i: a.pop().i });
+            a.splice(i, 1, { i: 0 }); if (i % 100 == 0) a.reverse();
+            d['n' + i] = [i]; delete d['k' + i]; d['k' + (N - 1 - i)] = { i };
+            const k = m.keys().next().value; m.delete(k); m.set({ i: k.i }, [k.i]);
+            s.delete('s' + i); s.add('t' + i);
+            const old = keys[i]; keys[i] = { i }; w.set(keys[i], { i: w.get(old).i }); w.set(keys[N - 1 - i], [i]);
+        }
+        for (const x of a) sum += x.i >= 0;
+        for (const x in d) sum += d[x] !== undefined;
+        for (const [k, v] of m) sum += k.i === v[0];
+        for (const x of s) sum += x.length > 1;
+        for (const k of keys) sum += typeof w.get(k) == 'object';
+        [sum, a.length, m.size, s.size].join()",
+        "15000,3000,3000,3000",
+    )]);
+    // One kind of change at a time, because another one would have the whole list looked through again.
+    check(&[
+        (
+            "const q = []; for (let i = 0; i < 30000; i++) q.push({ i }); for (let i = 0; i < 9000; i++) { q.shift(); q.push({ i }); }
+            let sum = 0; for (const x of q) sum += x.i >= 0; sum",
+            "30000",
+        ),
+        (
+            "const d = {}; for (let i = 0; i < 9000; i++) d['name' + i] = i; let sum = 0; for (const k in d) sum += k == 'name' + d[k]; sum",
+            "9000",
+        ),
+        // A new object must not find what a dead one with the same number has left.
+        (
+            "const w = new WeakMap; let found = 0;
+            for (let i = 0; i < 40000; i++) { const o = {}; found += w.has(o); if (i % 20000 < 9000) w.set(o, i); } found",
+            "0",
+        ),
+    ]);
+}
+
 #[test]
 fn bledy_ze_stosem() {
     let mut vm = Vm::new();
@@ -515,6 +560,30 @@ fn stara_strona_ramki_znika() {
     }
     vm.collect_garbage();
     assert_eq!((vm.realms_alive(), kept.obj(&vm)), (2, Some(window)));
+}
+
+/// Nothing but reading the text of a big script takes a tenth of a second, and the host has something to do meanwhile.
+#[test]
+fn the_host_gets_a_word_while_a_script_is_parsed() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    let mut vm = Vm::new();
+    vm.set_pause(Some(|| ASKED.fetch_add(1, Ordering::Relaxed) == u32::MAX));
+    // Without a deadline a running script asks nobody, so only the parser is left.
+    let src = format!("function big() {{ {} }} 7", "if (a) { b(function () { c = 1; }); }".repeat(1000));
+    assert_eq!(text(&mut vm, &src), "7");
+    assert!(ASKED.load(Ordering::Relaxed) >= 40, "{ASKED:?}");
+}
+
+/// The short way of lower-casing gives the same as the full one, for every letter alone and next to others.
+#[test]
+fn lower_case_by_units() {
+    let mut vm = Vm::new();
+    let src = "let bad = []; for (let c = 0x80; c < 0x10000; c++) { const t = String.fromCharCode(c); \
+        const alone = t.toLowerCase(), long = ('Zażółć ' + t + ' GĘŚLĄ').toLowerCase(), pair = ('Zażółć ' + t + ' GĘŚLĄ \\u{1F600}').toLowerCase(); \
+        if (long != 'zażółć ' + alone + ' gęślą' || pair != long + ' \\u{1F600}') bad.push(c.toString(16)) } \
+        [bad.join(), 'ΑΣ ΣΑΣ'.toLowerCase(), 'İŻ'.toLowerCase().length, 'ŻÓŁĆ'.toLowerCase()].join('|')";
+    assert_eq!(text(&mut vm, src), "|ας σας|3|żółć");
 }
 
 /// Inside a function `var` may repeat the name of a function, in a module as well. Only at the top of a module it may not.

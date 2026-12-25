@@ -1,6 +1,6 @@
 //! Drzewo pudełek: DOM i style zamienione na strukturę, którą da się układać.
 
-use crate::{bidi, quotes::pairs, turn::Turn};
+use crate::{Rest, bidi, quotes::pairs, turn::Turn};
 use rf_css::{
     Cascade, Color, Len, Paint, Pseudo, State, Style,
     cascade::blockify,
@@ -486,9 +486,17 @@ pub struct Builder<'a> {
     item: bool,
     odd: Odd,
     kept: Option<Kept<'a>>,
+    /// How many elements to take, from the start of the document.
+    most: usize,
     /// Whether the current element may use old boxes of its children.
     grafts: bool,
+    /// Whom to show the old tree, and the tree. When the new one is built behind it, its boxes stand at the front of `boxes`.
+    rest: Option<(&'a mut Tree, Rest<'a>)>,
+    behind: bool,
 }
+
+/// `Rest` is called every so many elements.
+const BREATH: usize = if cfg!(debug_assertions) { 1 } else { 32 };
 
 fn lays_items(s: &Style) -> bool {
     matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes)
@@ -509,6 +517,8 @@ pub struct Changes {
     pub nodes: HashSet<NodeId>,
     /// Elements to look at again with everything inside.
     pub deep: HashSet<NodeId>,
+    /// Whether only their styles could have changed, and not what is in them.
+    pub looks: bool,
 }
 
 /// Boxes of the old tree that the new one can use as they are.
@@ -546,14 +556,19 @@ impl Kept<'_> {
 }
 
 /// Builds the boxes of the page behind those already in the tree. With `changes` it uses the old boxes of whatever stayed the same.
-pub(crate) fn build(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, changes: Option<&Changes>) -> Option<()> {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, changes: Option<&Changes>, most: usize, rest: Option<Rest>, aside: &mut Option<Tree>) -> Option<()> {
     let html = doc.children(NodeId::ROOT).find(|&n| doc.element_name(n).is_some())?;
     let kept = changes.map(|c| Kept::new(doc, tree, c));
     let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
-    let mut b = Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept };
+    let mut b = Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most, rest: None, behind: aside.is_none() };
+    if let Some(r) = rest {
+        b.rest = Some((aside.as_mut().unwrap_or(tree), r));
+    }
     let mut out = Vec::new();
     b.child(html, None, &mut out);
-    (tree.boxes, tree.counts, tree.odd, tree.leads, tree.vertical, tree.annotated) = (b.boxes, b.counts, b.odd, b.leads, b.vertical, b.annotated);
+    let Builder { boxes, counts, odd, leads, vertical, annotated, .. } = b;
+    (tree.boxes, tree.counts, tree.odd, tree.leads, tree.vertical, tree.annotated) = (boxes, counts, odd, leads, vertical, annotated);
     let [root] = out[..] else { return None };
     tree.root = root;
     if tree.boxes[root].kind == Kind::Inline {
@@ -568,7 +583,7 @@ fn hex(s: &str) -> Option<Color> {
 }
 
 /// Przenosi wartość z klona stylu, gdy trzeba zmienić pojedyncze pole.
-fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
+pub(crate) fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
     if style.display == display { style.clone() } else { Rc::new(Style { display, ..(**style).clone() }) }
 }
 
@@ -655,6 +670,9 @@ impl Builder<'_> {
         } else {
             let doc = self.doc;
             for c in doc.flat_children(n) {
+                if self.elements >= self.most {
+                    break;
+                }
                 match self.doc.data(c) {
                     NodeData::Text(_) => {
                         let id = self.text(Some(c), style, self.doc.text(c).unwrap());
@@ -688,6 +706,15 @@ impl Builder<'_> {
         }
         let style = self.cascade.style(self.doc, n, parent, self.state);
         self.elements += 1;
+        if let Some((old, rest)) = self.rest.as_mut().filter(|_| self.elements.is_multiple_of(BREATH)) {
+            if self.behind {
+                std::mem::swap(&mut old.boxes, &mut self.boxes);
+            }
+            rest(old);
+            if self.behind {
+                std::mem::swap(&mut old.boxes, &mut self.boxes);
+            }
+        }
         let (touched, counted) = (std::mem::replace(&mut self.touched, usize::MAX), std::mem::replace(&mut self.counted, usize::MAX));
         if let Some(id) = self.graft(n, &style) {
             self.count(Some(n), &style);

@@ -63,8 +63,17 @@ impl Photo {
         self.ready.lock().unwrap().levels.first().cloned()
     }
 
-    /// Piksele, w razie potrzeby od razu rozkodowane. Uszkodzony plik daje jeden przezroczysty piksel.
+    /// Whether the picture has at most `most` pixels and nobody is decoding it, so that nobody has to be waited for.
+    pub fn quick(&self, most: u64) -> bool {
+        most == u64::MAX || self.w as u64 * self.h as u64 <= most && self.busy.try_lock().is_ok()
+    }
+
+    /// The pixels, decoded at once when they are missing. A damaged file gives one transparent pixel.
     pub fn get(&self, level: u32) -> Arc<Pixels> {
+        // Another thread may be decoding a different size for a long time.
+        if let Some(p) = self.find(level) {
+            return p;
+        }
         let _one = self.busy.lock().unwrap();
         if let Some(p) = self.find(level) {
             return p;
@@ -166,5 +175,31 @@ mod tests {
         assert_eq!(bad.get(0).data, [0]);
         bad.trim(Some(2));
         assert_eq!(bad.find(2).unwrap().data, [0]);
+    }
+
+    /// A big picture takes up to half a second, and a frame must not stand behind the thread that decodes it.
+    #[test]
+    fn a_frame_does_not_wait_for_another_size() {
+        use std::sync::mpsc::{Receiver, channel};
+        static HOLD: Mutex<Option<Receiver<()>>> = Mutex::new(None);
+        let p = Photo::new((37, 21), Arc::default(), |b, level| {
+            if level == 0 {
+                HOLD.lock().unwrap().take().unwrap().recv().unwrap();
+            }
+            decode(b, level)
+        });
+        p.get(1);
+        assert!(p.quick(37 * 21) && !p.quick(37 * 21 - 1));
+        let (go, hold) = channel();
+        *HOLD.lock().unwrap() = Some(hold);
+        std::thread::scope(|s| {
+            s.spawn(|| p.get(0));
+            while p.quick(1000) {
+                std::thread::yield_now();
+            }
+            assert_eq!(p.get(1).w, 18, "what is ready is given at once");
+            go.send(()).unwrap();
+        });
+        assert_eq!(p.find(0).unwrap().w, 37);
     }
 }

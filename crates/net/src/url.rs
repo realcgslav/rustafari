@@ -1,5 +1,6 @@
 //! Adresy URL w zakresie potrzebnym przeglądarce.
 
+use std::borrow::Cow;
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -78,7 +79,10 @@ impl Url {
     }
 
     pub fn parse(s: &str) -> Option<Url> {
-        let s: String = s.trim_matches(|c| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+        let s = s.trim_matches(|c| c <= ' ');
+        let gaps = |c| matches!(c, '\t' | '\n' | '\r');
+        // A picture written into its address may be hundreds of kilobytes long, and is seldom broken into lines.
+        let s = if s.contains(gaps) { Cow::Owned(s.replace(gaps, "")) } else { Cow::Borrowed(s) };
         let (scheme, rest) = s.split_once(':')?;
         if !scheme.starts_with(|c: char| c.is_ascii_alphabetic()) || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)) {
             return None;

@@ -8,7 +8,7 @@ use crate::{
 };
 use rf_engine::Key;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
@@ -190,11 +190,14 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if path == "/line" {
                         return echo(r, &key, "");
                     }
-                    if path == "/wolna" {
+                    if path == "/wolna" || path.starts_with("/slow/") {
                         std::thread::sleep(Duration::from_millis(400));
                     }
                     let html: Vec<u8> = match path.as_str() {
                         p if p.starts_with("/obraz/") => picture(&p[7..]),
+                        p if p.starts_with("/slow/") => picture(&p[6..]),
+                        "/late" => late_picture("/slow/1", "/obraz/2").into(),
+                        "/late-drawing" => late_picture("/icons.svg", "/slow/2").into(),
                         "/galeria" => {
                             let list: String = (0..40).map(|i| format!("<img src=/obraz/{i} style='display:block;width:300px;height:300px;margin-bottom:200px'>")).collect();
                             format!("<!doctype html><title>Galeria</title><style>body{{margin:0}}</style>{list}<img src=/obraz/zly width=9 height=9>").into()
@@ -280,6 +283,12 @@ fn echo(mut r: BufReader<std::net::TcpStream>, key: &str, more: &str) {
         data.iter_mut().zip(head[2..].iter().cycle()).for_each(|(b, m)| *b ^= m);
         let _ = r.get_mut().write_all(&[&[head[0], data.len() as u8], &data[..]].concat());
     }
+}
+
+/// A page that writes down the order in which a lazy picture, an ordinary one and the page itself have loaded.
+fn late_picture(lazy: &str, plain: &str) -> String {
+    format!("<!doctype html><script>const log = []; onload = () => log.push('page')</script>\
+        <img loading=lazy src={lazy} width=50 height=50 onload=\"log.push('lazy')\"><img src={plain} width=50 height=50 onload=\"log.push('plain')\">")
 }
 
 /// A PNG picture of 600 by 600 whose colour comes from its number. Any other name gives a file cut in half.
@@ -570,6 +579,10 @@ fn during(d: &mut Driver, code: &str, reader: impl Fn(&mut Browser) + 'static) -
     let (seen, more) = (done.clone(), waiting.clone());
     waiting.store(true, Ordering::Relaxed);
     d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+        // The scripts here lay the page out too, and what the reader does in the tests is more than scrolling.
+        if b.glancing() {
+            return;
+        }
         more.store(false, Ordering::Relaxed);
         assert!(b.in_script());
         reader(b);
@@ -602,6 +615,72 @@ fn the_reader_scrolls_while_a_script_runs() {
     // What the reader has scrolled is added to the place the script chose.
     during(&mut d, "long(30); scrollTo(0, 70)", |b| b.wheel(0.0, 300.0, true));
     assert_eq!(js(&mut d, "scrollY"), "370");
+    // A page that listens for the wheel and takes long holds up nothing but itself.
+    js(&mut d, "addEventListener('wheel', () => { wheels++; long(60) }, { passive: true }); wheels = 0");
+    let (shown, waiting) = (Rc::new(Cell::new(0.0)), d.browser.meanwhile.waiting.clone());
+    let out = shown.clone();
+    waiting.store(true, Ordering::Relaxed);
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+        if !b.glancing() && waiting.swap(false, Ordering::Relaxed) {
+            b.wheel(0.0, 200.0, true);
+            out.set(b.page().unwrap().scroll_y());
+        }
+    }));
+    d.browser.wheel(0.0, 100.0, true);
+    d.browser.meanwhile.desk = None;
+    assert_eq!(shown.get(), 570.0, "the second movement is on the screen while the page thinks about the first");
+    assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,1");
+}
+
+/// A layout asked for by a script is one long piece of work, and the page still moves under the reader's fingers.
+#[test]
+fn the_reader_scrolls_during_a_layout() {
+    let (mut d, base, _) = open("/busy");
+    let fill = format!("b.insertAdjacentHTML('afterend', '<div id=box style=\"position:absolute;left:0;top:200px;width:300px;height:300px;overflow:auto\"><p style=\"height:900px\">in</div><iframe src={base}/zielona style=\"position:absolute;left:400px;top:100px;border:0\"></iframe>' + '<p>word <b>bold</b>'.repeat(3000)); const again = () => {{ document.body.style.fontSize = 10 + again.n++ % 5 + 'px'; return b.offsetHeight }}; again.n = 0; 1");
+    js(&mut d, &fill);
+    run(&mut d, "wait");
+    let green = |px: &[u32], w: usize, x: usize| px.iter().skip(x).step_by(w).filter(|&&c| c & 0x00FF_FFFF == 0x0000_FF00).count();
+    // The mouse is over the page, then over an area that scrolls by itself, then over the frame, which has nowhere to scroll.
+    for (at, moves) in [((700.0, 400.0), true), ((100.0, 300.0), false), ((450.0, 200.0), true)] {
+        run(&mut d, &format!("js scrollTo(0, 0)\nmove {} {}", at.0, at.1));
+        let seen = Rc::new(RefCell::new((0, 0, vec![])));
+        let (out, waiting) = (seen.clone(), d.browser.meanwhile.waiting.clone());
+        waiting.store(true, Ordering::Relaxed);
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+            if !b.glancing() {
+                return;
+            }
+            let (layouts, frames, rows) = &mut *out.borrow_mut();
+            *layouts += 1;
+            assert_eq!(b.can_glance(), moves);
+            if !moves || *layouts % 8 != 0 {
+                return;
+            }
+            b.wheel(0.0, 2.0, *layouts % 16 != 0);
+            let (w, h) = b.pixels();
+            let mut px = vec![0; w * h];
+            b.draw(&mut px, 0);
+            *frames += 1;
+            rows.push((b.page().unwrap().scroll_y(), green(&px, w, 450)));
+        }));
+        let told = js(&mut d, "again(); again(); scrollY");
+        d.browser.meanwhile.desk = None;
+        let (stops, frames, rows) = &*seen.borrow();
+        assert_eq!(told, "0", "the script sees a page that stands still");
+        assert!(*stops > 100, "{stops}");
+        assert_eq!(*frames > 0, moves);
+        if moves {
+            assert!(rows.is_sorted_by(|a, b| a.0 <= b.0) && rows.last().unwrap().0 > 20.0, "{rows:?}");
+            // The frame leaves the window with the page and never goes missing.
+            assert!(rows.iter().all(|r| r.1 >= 100 && r.1 <= 150), "{rows:?}");
+            let y = js(&mut d, "scrollY").parse::<f32>().unwrap();
+            assert!(y >= rows.last().unwrap().0 - 1.0, "a glide goes on after the layout: {y} {rows:?}");
+        }
+        run(&mut d, "wait");
+        let after = d.px.clone();
+        js(&mut d, "again.n--; again(); document.body.style.zoom = 2; b.offsetHeight; document.body.style.zoom = ''; 1");
+        assert!(d.px == after, "the picture is the same as after a layout that nobody interrupted");
+    }
 }
 
 #[test]
@@ -671,6 +750,9 @@ fn scripts_order_and_layout() {
     assert_eq!(js(&mut d, "el('nowe').innerHTML = 'a <i style=\"visibility: hidden\">b</i> <span style=\"text-transform: uppercase\">c</span>'; el('nowe').innerText"), "a C");
     // A layout computed in the middle of a script sees the change at once.
     assert_eq!(js(&mut d, "el('kolor').style.width = '30px'; el('kolor').getBoundingClientRect().width + getComputedStyle(el('kolor')).width + el('potem').offsetTop"), "44" .to_owned() + "30px64");
+    // Scripts walk computed styles by number, thousands of times.
+    let walk = "(s => { let n = 0; for (let i = 0; i < s.length; i++) n += s[i] == s.item(i) && s[s[i]] !== undefined; return [n == s.length, n > 300, s.includes, s[n]].join() })(getComputedStyle(el('kolor')))";
+    assert_eq!(js(&mut d, walk), "true,true,,");
     assert_eq!(js(&mut d, "el('potem').className = 'ukryty'; [el('potem').offsetWidth, el('potem').offsetParent, getComputedStyle(el('potem')).display, el('f').offsetTop].join()"), "0,,none,64");
 }
 
@@ -1566,6 +1648,15 @@ fn icons_can_be_seen_on_the_bar() {
     assert!(!ui::lost(&black, &fonts));
     assert!(ui::lost(&svg("<circle cx='8' cy='8' r='7' fill='#fff'/>"), &fonts));
     assert!(!ui::lost(&svg("<rect width='16' height='16' fill='#fff'/><circle cx='8' cy='8' r='5' fill='#f60'/>"), &fonts));
+}
+
+#[test]
+fn load_waits_for_ordinary_pictures_only() {
+    for (path, order) in [("/late", "plain,page,lazy"), ("/late-drawing", "lazy,plain,page")] {
+        let (mut d, ..) = open(path);
+        run(&mut d, "watch 1");
+        assert_eq!(run(&mut d, "js log.join()"), order, "{path}");
+    }
 }
 
 #[test]

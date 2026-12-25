@@ -119,6 +119,8 @@ pub(crate) struct Realm {
     pub object_shape: u32,
     pub array_shape: u32,
     pub function_shape: u32,
+    /// Classes of native functions by the number of values that they capture.
+    pub capturing_shapes: Vec<u32>,
     /// The class of objects `{value, done}`.
     pub result_shape: u32,
     /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
@@ -156,6 +158,7 @@ impl Realm {
             object_shape: NONE,
             array_shape: NONE,
             function_shape: NONE,
+            capturing_shapes: Vec::new(),
             result_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
@@ -179,6 +182,7 @@ impl Realm {
         for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
             m.shape(s, h);
         }
+        self.capturing_shapes.iter().for_each(|&s| m.shape(s, h));
     }
 }
 
@@ -231,7 +235,6 @@ pub struct Vm {
     /// Where the last interrupted script was.
     pub(crate) stopped: Trace,
     pub(crate) interrupt: Arc<AtomicBool>,
-    pub(crate) pause: Option<fn() -> bool>,
     pub(crate) handles: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) weak: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) rejections: Vec<ObjId>,
@@ -256,6 +259,9 @@ pub struct Vm {
 }
 
 const FUEL: i32 = 5_000;
+/// A native function may take a hundred times longer than a turn of a loop, and one that asks the page about
+/// its styles 50 µs. A hundred of them in a row is as much as whoever waits outside should wait for.
+const NATIVE_FUEL: i32 = FUEL / 100;
 pub(crate) const MAX_FRAMES: usize = 9_000;
 const MAX_STACK: usize = 1 << 20;
 /// What a 16-bit register number can reach. The fast loop sees a frame as an array of exactly this many values, so no
@@ -488,14 +494,6 @@ impl Vm {
                     let realm = self.native_realm(&n, at);
                     return self.call_native(n.f, realm, fo, at, argc, nt).map(Some);
                 }
-                Kind::NativeWith(n) => {
-                    let n = n.n;
-                    if ctor && !n.ctor {
-                        return Err(self.not_callable(f, true));
-                    }
-                    let realm = self.native_realm(&n, at);
-                    return self.call_native(n.f, realm, fo, at, argc, nt).map(Some);
-                }
                 Kind::HostFn(h) => {
                     let (g, n) = (h.f.clone(), h.n);
                     if ctor && !n.ctor {
@@ -582,6 +580,7 @@ impl Vm {
         new_target: Value,
     ) -> JsResult {
         self.guard()?;
+        self.heap.fuel -= NATIVE_FUEL;
         let (top, old_realm, mark) = (self.top, self.realm, self.heap.temp.len());
         self.top = at + 2 + argc;
         self.realm = realm as usize;
@@ -771,7 +770,7 @@ impl Vm {
         self.heap.fuel = self.heap.fuel.max(if self.gc_stress { 5 } else { FUEL });
         // The time the host takes for itself is not the script's fault.
         if let Some(began) = self.deadline.map(|_| Instant::now())
-            && self.pause.is_some_and(|f| f())
+            && self.heap.pause.is_some_and(|f| f())
         {
             self.deadline = self.deadline.map(|d| d + began.elapsed());
         }
@@ -804,8 +803,9 @@ impl Vm {
         let start = Instant::now();
         let mut size = self.heap.step_size();
         if self.gc_stress {
+            self.heap.until = None;
             // Every size, from a single object to everything.
-            size = [1, 1, 200, 5_000, 100_000, usize::MAX][self.gc_gap as usize % 6];
+            size = [1, 1, 200, 5_000, 100_000, 100_000, 100_000, usize::MAX][self.gc_gap as usize % 8];
         }
         if !self.heap.sweep_step(size) {
             self.mark_step(size);
@@ -815,6 +815,7 @@ impl Vm {
     /// A whole collection on demand.
     pub fn collect_garbage(&mut self) {
         self.heap.forget_marking();
+        self.heap.until = None;
         self.mark_step(usize::MAX);
         while self.heap.sweep_step(usize::MAX) {}
     }
@@ -1987,7 +1988,7 @@ impl Vm {
         {
             self.heap.note_cached(before);
             self.heap.remember(ic, Ic { shape: before, slot, ..Ic::new(key) });
-            self.heap.objs[o.0].slots[slot as usize] = v;
+            self.heap.store(o, v).slots[slot as usize] = v;
             return Ok(());
         }
         let fields = self.heap.objs[o.0].slots.len();
