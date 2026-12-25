@@ -2,8 +2,10 @@
 html, body, address, article, aside, blockquote, center, dialog, dd, details, dir, div, dl, dt, fieldset, figcaption, figure,
 footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, listing, main, menu, nav, ol, optgroup, option, p, plaintext,
 pre, search, section, summary, ul, xmp { display: block }
-area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title, noscript,
-dialog:not([open]), [popover]:not([data-rf-popover-open], dialog[open]), [hidden], input[type=hidden], audio:not([controls]) { display: none }
+area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script, style, template, title,
+dialog:not([open]), [popover]:not([data-rf-popover-open], dialog[open]), [hidden], audio:not([controls]) { display: none }
+/* Pages give all their inputs a `display`, and the hidden ones must stay hidden. */
+input[type=hidden], noscript { display: none !important }
 slot { display: contents }
 body { margin: 8px }
 p, blockquote, figure, listing, plaintext, pre, xmp, dl, dir, menu, ol, ul { margin-block: 1em }

@@ -2,6 +2,7 @@
 
 use crate::{
     host::Reply,
+    locks::{self, News},
     messages::{self, Letter, Load},
     events,
     world::{R, World, world, wrap},
@@ -46,6 +47,8 @@ enum Task {
     Parcel(u32),
     /// A message to a channel, with the origin of the sender.
     Cast(u32, Load, Arc<str>),
+    /// News about a lock, and what they say.
+    Lock(u32, News, Box<str>),
     /// An answer to a request that needed no network.
     Reply(u64, Reply),
     /// More of an answer came.
@@ -112,6 +115,9 @@ impl Timers {
     }
     pub fn flow(&mut self, id: u64) {
         self.tasks.push_back(Task::Flow(id));
+    }
+    pub fn lock(&mut self, id: u32, news: News, note: Box<str>) {
+        self.tasks.push_back(Task::Lock(id, news, note));
     }
     pub fn cast(&mut self, channel: u32, load: Load, origin: Arc<str>) {
         self.tasks.push_back(Task::Cast(channel, load, origin));
@@ -198,6 +204,7 @@ pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
         Some(Task::Mail(l)) => return messages::deliver(vm, l).map(|_| true),
         Some(Task::Parcel(port)) => return messages::receive(vm, port).map(|_| true),
         Some(Task::Cast(channel, load, origin)) => return messages::heard(vm, channel, load, &origin).map(|_| true),
+        Some(Task::Lock(id, news, note)) => return locks::heard(vm, id, news, &note).map(|_| true),
         Some(Task::Reply(id, r)) => return crate::net::deliver(vm, id, r).map(|_| true),
         Some(Task::Flow(id)) => return crate::net::flowed(vm, id).map(|_| true),
         Some(Task::Shown) => {

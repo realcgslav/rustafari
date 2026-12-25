@@ -1,7 +1,7 @@
 //! Interfejsy napisane w JavaScripcie. Plik wczytuje się przy pierwszym użyciu czegokolwiek z niego.
 
 use crate::{
-    media, motion, mse, storage, window,
+    locks, media, motion, mse, storage, window,
     world::{R, world},
 };
 use rf_js::{Args, INTERNAL, Value, Vm};
@@ -63,12 +63,13 @@ WritableStreamDefaultController TransformStream TransformStreamDefaultController
 Lock LockManager Scheduler scheduler",
         "clipboard geolocation mediaDevices permissions storage userActivation locks opened"
     ),
-    chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports"),
+    chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports state"),
     chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
     chunk!("idb.js", "indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory", ""),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
-    chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection highlights createTreeWalker createNodeIterator"),
+    chunk!("xpath.js", "XPathResult XPathExpression XPathEvaluator", "xpathEvaluate xpathExpression"),
+    chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer", "moved createRange selection highlights createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",
         "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
@@ -104,6 +105,7 @@ pub(crate) fn export(vm: &mut Vm, name: &str) -> R {
         primitives(vm)
     } else {
         let c = CHUNKS.iter().find(|c| has(c.public, name) || has(c.private, name)).unwrap_or_else(|| panic!("nieznany eksport {name}"));
+        let since = std::time::Instant::now();
         let f = vm.eval(c.src, &format!("{INTERNAL}{}", c.name))?;
         let (tools, g) = (export(vm, "$")?, vm.global().into());
         let out = vm.call(f, Value::UNDEFINED, &[tools, g])?.as_obj().unwrap();
@@ -112,6 +114,7 @@ pub(crate) fn export(vm: &mut Vm, name: &str) -> R {
             let v = vm.get(out, k)?;
             w.exports.borrow_mut().insert(n.to_owned(), v);
         }
+        rf_net::trace(Some(since), || format!("own {} for {name}", c.name));
         return Ok(w.exports.borrow()[name]);
     };
     w.exports.borrow_mut().insert(name.to_owned(), v);
@@ -128,7 +131,7 @@ pub(crate) fn forward(vm: &mut Vm, a: Args, name: &str) -> R {
 /// Obiekt `$`: to, czego pliki JS nie zrobią same.
 fn primitives(vm: &mut Vm) -> Value {
     let o = vm.object();
-    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(storage::PRIMITIVES).chain(media::PRIMITIVES).chain(mse::PRIMITIVES) {
+    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(storage::PRIMITIVES).chain(locks::PRIMITIVES).chain(media::PRIMITIVES).chain(mse::PRIMITIVES) {
         vm.add_method(o, name, len, f);
     }
     let f = vm.native_fn("use", 1, |vm, a| {

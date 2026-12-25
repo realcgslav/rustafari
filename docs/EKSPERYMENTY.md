@@ -2149,16 +2149,16 @@ Measured once each, with a load of about 11 from other work. Not compared with o
 | processor | 90 to 93% of a core | 47% |
 | frames a second | 32 to 45 | 58 to 59 |
 
-**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts:
+**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts and no network:
 
 | | instructions, million | memory, MB |
 |---|---|---|
 | a page of one paragraph | 29.0, now 29.1 | 25.0, now 25.5 |
 | Hacker News | 117.2, now 117.4 | 27.0, now 27.8 |
 | Wikipedia | 1892, now 1897 | 83.8, now 84.6 |
-| onet.pl | 6581, now 6768 | 114.7, now 117.5 |
+| onet.pl | 380 to 391, now 373 to 384 | 34.1 to 34.7, now 34.4 to 34.9 |
 
-The program grew by at least 0.3 MB, to 31.1 MB. Why onet.pl pays 3% was not looked into.
+The program grew by at least 0.3 MB, to 31.1 MB. At first onet.pl seemed to cost 2.8% more. The saved page fetches advertisements from the live network, and each run gets others: the same two programs then differed by 2% the other way. `unshare -rn` cuts the network off, and three rounds in turns gave the numbers above.
 
 **What did not work, and what was wrong at first.**
 
@@ -2236,7 +2236,7 @@ Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`
 - Short clips that play in a loop never rested, because every new start began the countdown again. That is the most common kind of silent film.
 - A covered window still painted every film frame, because each new picture marked the window as changed. Nothing is painted there now, and uncovering always paints once: otherwise a resting film would have waited for a frame that nobody asked for.
 
-What was still open here, hidden pages that don't know it and the old picture after uncovering, is in section 112.
+What was still open here, hidden pages that don't know it and the old picture after uncovering, is in section 113.
 
 ## 109. Long stops: what stood in the reader's way for more than a tenth of a second
 
@@ -2384,7 +2384,44 @@ The first content is ahead of Chromium on all five, `load` is behind on all five
 
 **A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
 
-## 112. Pages nobody sees
+## 112. Everyday pages, second round: what the first one cost, and twelve new pages
+
+**The questions.** Did the first round (106) make gazeta.pl 8% dearer, as the live measurements said? And do its fixes hold on pages nobody had looked at?
+
+**gazeta.pl.** A saved copy, without a network, release against release:
+
+| Million instructions | before round 1 | with round 1 |
+|---|---:|---:|
+| without scripts | 735.5 | 737.4 |
+| with the page's own scripts | 1204 | 1230 |
+| the scripts alone | 184.8 | 184.5 |
+
+So neither the interpreter, nor storage, nor cloning had become dearer. The 2% came from one walk over the whole document before every script, to look for new sheets. Now the parser says when it added one: 400 empty scripts among 3,000 paragraphs went from 2339 to 516 million. An animation that changes nothing in the look also built the display list again in every frame (16 lists in 6 seconds, now 1 or 2).
+
+The rest of the live difference is not work we added. The consent script of that page goes ten times over some 700 vendors with a search inside a search, and does exactly the same ten passes in the browser from before round 1, in the one after it, and in Chrome. A pass takes about 250 ms here and 80 ms in Chrome. The profile of the loop is flat (47% interpreter, 16% searching, 9% calls back), so there was nothing cheap to win. The saved copy of onet.pl has the page's HTML, sheets and inline scripts, but no outside scripts, so it says nothing about those.
+
+**Twelve new pages:** meteo.pl, e-podroznik.pl, biedronka.pl, castorama.pl, mbank.pl, podatki.gov.pl, um.warszawa.pl, elektroda.pl, kwestiasmaku.com, geoportal.gov.pl, otomoto.pl, pepper.pl. What they showed:
+
+- *Hidden inputs were seen* when a page gives all inputs a `display`, as Bootstrap does: seven white squares above the search on e-podroznik.pl, a search form in pieces on um.warszawa.pl. The specification has `!important` there.
+- *The browser aborted* on meteo.pl, in one visit out of about twenty. `getElementById` followed a note about an element that was freed, whose place at the end of the document was gone.
+- *The scroll bar of a carousel lay over an open menu* (castorama.pl). It waited for the end of the whole stacking context, and now only for the last element of its own box.
+- geoportal.gov.pl stops at 40%, because its loader needs synchronous `XMLHttpRequest`.
+- pepper.pl asks both browsers for a proof of being human. elektroda.pl refused both. castorama.pl, um.warszawa.pl and otomoto.pl refused the Chromium used for comparison, so there our picture was judged alone.
+
+**Tried and dropped.** otomoto.pl asks for the places of its elements in every frame, and half of the time went into walks through the display list. An index of the list, made at the first question, took a page with 5,000 such questions from 6644 to 697 million instructions, and otomoto.pl from 33 to 43 ms of processor time a frame to 12. At the same time 111 made places come from the geometry, without the list. That is simpler, so the index went away at the merge.
+
+SVG pictures were also made before the frame's scripts instead of during the layout, in the hope of the numbers on meteo.pl described below. It changed nothing there, and a local page that draws such a picture in its first frame still drew nothing, so it was taken back.
+
+**What was wrong at first.**
+
+- onet.pl was said to cost 2.8% more. It was the advertisements (see 106).
+- The missing numbers under a chart on meteo.pl looked like an effect of our refusing the position. Chrome with the position refused draws them all the same.
+- The panic was first put down to a thread at the end of the program. Only the whole output, kept from twenty runs, showed the main thread.
+- `git checkout --theirs` takes the whole file and not only the places in conflict. It silently threw away earlier work in `page.rs`; comparing with `main` showed it.
+
+**What is left.** On meteo.pl the chance of rain is missing under the chart, and the map opens closer than in Chrome, without the weather on it. The numbers are SVG pictures drawn on a canvas by Chart.js. The data are there, and calling `draw()` on the finished chart shows them, so they were drawn before the pictures were ready and never again.
+
+## 113. Pages nobody sees
 
 **The question.** A page in a hidden tab was told that it is visible, and one in a covered window ran all its timers as if somebody watched. What does that cost, and what do pages do once they know?
 

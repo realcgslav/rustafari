@@ -641,7 +641,7 @@ impl Builder<'_> {
         if self.doc.control(n) == Some(Control::File)
             && let Some(s) = self.cascade.pseudo(self.doc, n, Pseudo::FileButton, style, self.state).filter(|s| s.display != Display::None)
         {
-            let label = self.text(None, &s, if self.doc.attr(n, "multiple").is_some() { "Choose files" } else { "Wybierz plik" });
+            let label = self.text(None, &s, if self.doc.attr(n, "multiple").is_some() { "Choose files" } else { "Choose file" });
             self.container(None, s, vec![label], &mut out);
         }
         if self.slider(n, style, &mut out) {

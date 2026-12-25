@@ -23,6 +23,8 @@ pub(crate) enum Waiting {
     Js { call: Value, blind: bool, strict: bool, tap: Option<Tap> },
     /// The script has the answer without its content, and `ask` waits for a part of that or, with `true`, for the whole.
     Body { tap: Tap, ask: Option<(Value, bool)> },
+    /// A long calculation in the background. The function gets its bytes, or `null` when it can't be done.
+    Work(Value),
     /// A WebSocket. The function gets all that happens to it.
     Socket { call: Value, hand: Handset },
 }
@@ -31,7 +33,7 @@ impl Waiting {
     pub fn value(&self) -> Option<Value> {
         match self {
             Waiting::Body { ask, .. } => ask.map(|a| a.0),
-            Waiting::Js { call, .. } | Waiting::Socket { call, .. } => Some(*call),
+            Waiting::Js { call, .. } | Waiting::Socket { call, .. } | Waiting::Work(call) => Some(*call),
             _ => None,
         }
     }
@@ -228,6 +230,10 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
         Waiting::Module { url, ty, stay } => {
             let reply = reply.and_then(|r| if stay && !(near(&url, &r) && worker::good(&r)) { Err("not a script of this server".into()) } else { Ok(r) });
             scripts::module_arrived(vm, url, ty, reply)
+        }
+        Waiting::Work(call) => {
+            let out = reply.map_or(Value::NULL, |r| vm.uint8_array(r.body.to_vec()).into());
+            vm.call(call, Value::UNDEFINED, &[out]).map(drop)
         }
         Waiting::Js { call, blind, strict, tap } => {
             // The end can come before the news that it began. A connection that broke after that is still an answer.

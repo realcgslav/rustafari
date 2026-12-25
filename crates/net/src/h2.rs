@@ -142,10 +142,10 @@ impl Stream {
 
     /// Koniec odpowiedzi według serwera.
     fn complete(&mut self) -> Result<(), &'static str> {
-        let (status, headers) = self.head.as_ref().ok_or("odpowiedź bez nagłówków")?;
+        let (status, headers) = self.head.as_ref().ok_or("an answer without headers")?;
         let length = find(headers, "content-length").filter(|_| !self.head_only && !matches!(status, 204 | 304));
         if length.is_some_and(|l| l.trim().parse() != Ok(self.got)) {
-            return Err("odpowiedź ma inną długość niż zapowiedziana");
+            return Err("the answer is not as long as announced");
         }
         self.finish(Ok(()));
         Ok(())
@@ -206,8 +206,8 @@ fn unpad(flags: u8, data: &[u8]) -> Result<&[u8], Broken> {
     if flags & PADDED == 0 {
         return Ok(data);
     }
-    let (&pad, rest) = data.split_first().ok_or((code::SIZE, "pusta ramka z wypełnieniem"))?;
-    rest.len().checked_sub(pad as usize).map(|n| &rest[..n]).ok_or((code::PROTOCOL, "za długie wypełnienie"))
+    let (&pad, rest) = data.split_first().ok_or((code::SIZE, "an empty frame with padding"))?;
+    rest.len().checked_sub(pad as usize).map(|n| &rest[..n]).ok_or((code::PROTOCOL, "too much padding"))
 }
 
 /// Status i nagłówki odpowiedzi. `None` oznacza odpowiedź niezgodną ze specyfikacją.
@@ -273,7 +273,7 @@ impl State {
     fn reply(&mut self, kind: u8, data: &[u8]) -> Result<(), Broken> {
         self.replies += 1;
         if self.replies > MAX_FLOOD {
-            return Err((code::FLOOD, "serwer zalewa połączenie ramkami"));
+            return Err((code::FLOOD, "the server floods the connection with frames"));
         }
         frame(&mut self.out, kind, ACK, 0, data);
         Ok(())
@@ -285,11 +285,11 @@ impl State {
         while let Some((h, tail)) = rest.split_at_checked(9) {
             let len = number(&h[..3]) as usize;
             if len > MAX_FRAME {
-                return Err((code::SIZE, "za długa ramka"));
+                return Err((code::SIZE, "a frame that is too long"));
             }
             let Some((payload, tail)) = tail.split_at_checked(len) else { break };
             if !self.greeted && (h[3] != kind::SETTINGS || h[4] & ACK != 0) {
-                return Err((code::PROTOCOL, "serwer nie zaczął od ustawień"));
+                return Err((code::PROTOCOL, "the server didn't begin with settings"));
             }
             self.greeted = true;
             self.frame(h[3], h[4], number(&h[5..]) & 0x7FFF_FFFF, payload)?;
@@ -302,51 +302,51 @@ impl State {
 
     fn frame(&mut self, kind: u8, flags: u8, id: u32, data: &[u8]) -> Result<(), Broken> {
         if self.block.as_ref().is_some_and(|b| kind != kind::CONTINUATION || id != b.id) {
-            return Err((code::PROTOCOL, "przerwany blok nagłówków"));
+            return Err((code::PROTOCOL, "a broken block of headers"));
         }
         let whole = matches!(kind, kind::SETTINGS | kind::PING | kind::GOAWAY);
         let stream = matches!(kind, kind::DATA | kind::HEADERS | kind::PRIORITY | kind::RESET | kind::CONTINUATION);
         // Strumieni parzystych nie ma, bo nie zgadzamy się na odpowiedzi bez pytania.
         let unknown = id != 0 && (id % 2 == 0 || id >= self.next) && kind != kind::PRIORITY;
         if whole && id != 0 || stream && id == 0 || unknown && (stream || kind == kind::WINDOW) {
-            return Err((code::PROTOCOL, "ramka dla złego strumienia"));
+            return Err((code::PROTOCOL, "a frame for a wrong stream"));
         }
         match kind {
             kind::DATA => self.data(flags, id, data)?,
             kind::HEADERS => {
                 let data = unpad(flags, data)?;
                 let skip = if flags & WITH_PRIORITY != 0 { 5 } else { 0 };
-                let data = data.get(skip..).ok_or((code::SIZE, "za krótka ramka"))?.to_vec();
+                let data = data.get(skip..).ok_or((code::SIZE, "a frame that is too short"))?.to_vec();
                 self.block = Some(Block { id, last: flags & END_STREAM != 0, data, frames: 1 });
                 self.headers(flags)?;
             }
             kind::CONTINUATION => {
-                let b = self.block.as_mut().ok_or((code::PROTOCOL, "ciąg dalszy bez początku"))?;
+                let b = self.block.as_mut().ok_or((code::PROTOCOL, "a continuation without a beginning"))?;
                 b.data.extend(data);
                 b.frames += 1;
                 if b.data.len() > MAX_HEADERS as usize || b.frames > MAX_FLOOD {
-                    return Err((code::FLOOD, "za długie nagłówki"));
+                    return Err((code::FLOOD, "the headers are too long"));
                 }
                 self.headers(flags)?;
             }
             kind::RESET => {
                 if data.len() != 4 {
-                    return Err((code::SIZE, "zła długość ramki"));
+                    return Err((code::SIZE, "a frame of a wrong length"));
                 }
                 if let Some(s) = self.streams.get_mut(&id) {
                     let (again, text) = match number(data) {
-                        code::REFUSED => (Again::Safe, "serwer nie przyjął żądania"),
-                        code::USE_HTTP1 => (Again::Http1, "serwer żąda HTTP/1.1"),
-                        _ => (Again::Never, "serwer przerwał odpowiedź"),
+                        code::REFUSED => (Again::Safe, "the server refused the request"),
+                        code::USE_HTTP1 => (Again::Http1, "the server wants HTTP/1.1"),
+                        _ => (Again::Never, "the server broke off its answer"),
                     };
                     s.finish(Err(Fail::new(again, ErrorKind::ConnectionReset, text)));
                 }
             }
             kind::SETTINGS => self.settings(flags, data)?,
-            kind::PUSH => return Err((code::PROTOCOL, "odpowiedź bez pytania")),
+            kind::PUSH => return Err((code::PROTOCOL, "an answer nobody asked for")),
             kind::PING => {
                 if data.len() != 8 {
-                    return Err((code::SIZE, "zła długość ramki"));
+                    return Err((code::SIZE, "a frame of a wrong length"));
                 }
                 if flags & ACK == 0 {
                     self.reply(kind::PING, data)?;
@@ -354,29 +354,29 @@ impl State {
             }
             kind::GOAWAY => {
                 if data.len() < 8 {
-                    return Err((code::SIZE, "zła długość ramki"));
+                    return Err((code::SIZE, "a frame of a wrong length"));
                 }
                 self.leaving = true;
                 let last = number(data) & 0x7FFF_FFFF;
                 for (_, s) in self.streams.iter_mut().filter(|s| *s.0 > last) {
-                    s.finish(Err(Fail::new(Again::Safe, ErrorKind::ConnectionAborted, "serwer kończy połączenie")));
+                    s.finish(Err(Fail::new(Again::Safe, ErrorKind::ConnectionAborted, "the server is closing the connection")));
                 }
             }
             kind::WINDOW => {
                 if data.len() != 4 {
-                    return Err((code::SIZE, "zła długość ramki"));
+                    return Err((code::SIZE, "a frame of a wrong length"));
                 }
                 let more = (number(data) & 0x7FFF_FFFF) as i64;
                 let full = |now: i64| more == 0 || now + more > i32::MAX as i64;
                 if id == 0 {
                     if full(self.send) {
-                        return Err((code::FLOW, "złe okno połączenia"));
+                        return Err((code::FLOW, "a wrong window of the connection"));
                     }
                     self.send += more;
                     self.streams.values().for_each(|s| s.ready.notify_all());
                 } else if let Some(s) = self.streams.get_mut(&id) {
                     if full(s.send) {
-                        self.reset(id, code::FLOW, Fail::bad("złe okno strumienia"));
+                        self.reset(id, code::FLOW, Fail::bad("a wrong window of a stream"));
                     } else {
                         s.send += more;
                         s.ready.notify_all();
@@ -393,7 +393,7 @@ impl State {
         // Do okna liczy się też wypełnienie i dane żądań, z których zrezygnowaliśmy.
         self.unread += data.len();
         if self.unread > WINDOW {
-            return Err((code::FLOW, "serwer przekroczył okno połączenia"));
+            return Err((code::FLOW, "the server overran the window of the connection"));
         }
         if self.unread >= WINDOW / 2 {
             frame(&mut self.out, kind::WINDOW, 0, 0, &(self.unread as u32).to_be_bytes());
@@ -404,15 +404,15 @@ impl State {
         s.unread += data.len();
         let last = flags & END_STREAM != 0;
         let fault = if s.head.is_none() {
-            Some((code::PROTOCOL, "treść przed nagłówkami"))
+            Some((code::PROTOCOL, "content before headers"))
         } else if s.unread > STREAM_WINDOW {
-            Some((code::FLOW, "serwer przekroczył okno strumienia"))
+            Some((code::FLOW, "the server overran the window of a stream"))
         } else if s.taken {
             None
         } else if s.body.len() + body.len() > MAX_BODY as usize {
-            Some((code::CANCEL, "odpowiedź jest za duża"))
+            Some((code::CANCEL, "the answer is too large"))
         } else if !s.share.grow(body.len(), s.head.as_ref().and_then(|h| find(&h.1, "content-length")?.trim().parse().ok())) {
-            Some((code::CANCEL, "za dużo danych naraz"))
+            Some((code::CANCEL, "too much data at once"))
         } else {
             None
         };
@@ -445,7 +445,7 @@ impl State {
         }
         let Some(b) = self.block.take() else { return Ok(()) };
         // Także nagłówki porzuconej odpowiedzi zmieniają tablicę, więc trzeba je rozkodować.
-        let fields = self.decoder.decode(&b.data, MAX_HEADERS as usize).ok_or((code::COMPRESSION, "złe nagłówki"))?;
+        let fields = self.decoder.decode(&b.data, MAX_HEADERS as usize).ok_or((code::COMPRESSION, "wrong headers"))?;
         let Some(s) = self.streams.get_mut(&b.id).filter(|s| s.end.is_none()) else { return Ok(()) };
         s.progress = Instant::now();
         let fine = if s.head.is_some() {
@@ -463,7 +463,7 @@ impl State {
                 }
             }
         };
-        let end = if !fine { Err("nieprawidłowe nagłówki") } else if b.last { s.complete() } else { Ok(()) };
+        let end = if !fine { Err("invalid headers") } else if b.last { s.complete() } else { Ok(()) };
         if let Err(text) = end {
             self.reset(b.id, code::PROTOCOL, Fail::bad(text));
         }
@@ -473,19 +473,19 @@ impl State {
     fn settings(&mut self, flags: u8, data: &[u8]) -> Result<(), Broken> {
         let ack = flags & ACK != 0;
         if !data.len().is_multiple_of(6) || ack && !data.is_empty() {
-            return Err((code::SIZE, "zła długość ustawień"));
+            return Err((code::SIZE, "settings of a wrong length"));
         }
         for s in data.chunks_exact(6) {
             let value = number(&s[2..]);
             match number(&s[..2]) {
                 1 => self.encoder.limit(value as usize),
-                2 if value != 0 => return Err((code::PROTOCOL, "złe ustawienia")),
+                2 if value != 0 => return Err((code::PROTOCOL, "wrong settings")),
                 3 => self.max_streams = value as usize,
                 4 => {
                     let new = value as i64;
                     let change = new - self.stream_window;
                     if new > i32::MAX as i64 || self.streams.values().any(|s| s.send + change > i32::MAX as i64) {
-                        return Err((code::FLOW, "za duże okno"));
+                        return Err((code::FLOW, "a window that is too large"));
                     }
                     self.stream_window = new;
                     for s in self.streams.values_mut() {
@@ -493,7 +493,7 @@ impl State {
                         s.ready.notify_all();
                     }
                 }
-                5 if !(1 << 14..1 << 24).contains(&value) => return Err((code::PROTOCOL, "złe ustawienia")),
+                5 if !(1 << 14..1 << 24).contains(&value) => return Err((code::PROTOCOL, "wrong settings")),
                 _ => {}
             }
         }
@@ -543,7 +543,7 @@ impl Connection {
     }
 
     pub fn close(&self) {
-        self.part(self.lock(), code::NONE, Fail::lost("połączenie zamknięte"));
+        self.part(self.lock(), code::NONE, Fail::lost("the connection is closed"));
     }
 
     /// Kończy połączenie i podaje serwerowi powód. Może właśnie pisać inny wątek:
@@ -598,7 +598,7 @@ impl Connection {
             let ok = ok && (&self.sock).write_all(&sealed).is_ok();
             s = self.lock();
             if !ok {
-                self.kill(&mut s, Fail::lost("nie udało się wysłać danych"));
+                self.kill(&mut s, Fail::lost("the data could not be sent"));
                 break;
             }
         }
@@ -647,10 +647,10 @@ impl Connection {
             self.slots.notify_all();
             s = self.flush(s);
             if !open {
-                return self.kill(&mut s, Fail::lost("serwer zerwał połączenie"));
+                return self.kill(&mut s, Fail::lost("the server dropped the connection"));
             }
         }
-        self.kill(&mut self.lock(), Fail::lost("serwer zerwał połączenie"));
+        self.kill(&mut self.lock(), Fail::lost("the server dropped the connection"));
     }
 
     /// Wysyła jedno żądanie i czeka na całą odpowiedź. Przerwane kończy tylko swój strumień.
@@ -710,7 +710,7 @@ impl Connection {
         let mut chunk = Vec::new();
         loop {
             let (window, heard) = (s.send, s.heard);
-            let Some(st) = s.streams.get_mut(&id) else { return Err(Fail::bad("zgubiona odpowiedź")) };
+            let Some(st) = s.streams.get_mut(&id) else { return Err(Fail::bad("a lost answer")) };
             if st.end.is_some() {
                 break;
             }
@@ -767,14 +767,14 @@ impl Connection {
             if doubt && heard.at < now {
                 let alive = ALIVE.saturating_sub(now.elapsed());
                 if alive.is_zero() {
-                    self.kill(&mut s, Fail::lost("połączenie umarło po przerwie"));
+                    self.kill(&mut s, Fail::lost("the connection died during a break"));
                     break;
                 }
                 wait = wait.min(alive);
             }
             s = ready.wait_timeout(s, wait).unwrap().0;
         }
-        let Some(st) = s.streams.remove(&id) else { return Err(Fail::bad("zgubiona odpowiedź")) };
+        let Some(st) = s.streams.remove(&id) else { return Err(Fail::bad("a lost answer")) };
         *share = st.share;
         s.used = Moment::now();
         if left > 0 && matches!(st.end, Some(Ok(()))) {
@@ -798,15 +798,15 @@ impl Connection {
         match (st.end, st.head) {
             (Some(Ok(())), Some((status, headers))) => Ok(Raw { status, headers, body: st.body.into() }),
             (Some(Err(f)), _) => Err(f),
-            _ => Err(Fail::bad("odpowiedź bez nagłówków")),
+            _ => Err(Fail::bad("an answer without headers")),
         }
     }
 
     /// Odpowiedź utknęła. Gdy milczy całe połączenie, następne żądania mają dostać nowe.
     fn expire(&self, s: &mut State, id: u32) {
-        s.reset(id, code::CANCEL, Fail::new(Again::Never, ErrorKind::TimedOut, "serwer nie odpowiada"));
+        s.reset(id, code::CANCEL, Fail::new(Again::Never, ErrorKind::TimedOut, "the server doesn't answer"));
         if s.heard.elapsed() >= HEAD {
-            self.kill(s, Fail::new(Again::Never, ErrorKind::TimedOut, "serwer nie odpowiada"));
+            self.kill(s, Fail::new(Again::Never, ErrorKind::TimedOut, "the server doesn't answer"));
         }
     }
 
@@ -821,13 +821,13 @@ impl Connection {
                 break Err(Fail::cancelled());
             }
             if s.dead.is_some() || s.leaving || s.next >= 1 << 31 {
-                break Err(Fail::new(Again::Safe, ErrorKind::ConnectionAborted, "połączenie zamknięte"));
+                break Err(Fail::new(Again::Safe, ErrorKind::ConnectionAborted, "the connection is closed"));
             }
             if s.streams.len() < s.max_streams && !(late && s.urgent > 0) {
                 break Ok(());
             }
             if start.elapsed().min(s.heard.elapsed()) >= patience {
-                break Err(Fail::new(Again::Never, ErrorKind::TimedOut, "serwer nie przyjmuje żądań"));
+                break Err(Fail::new(Again::Never, ErrorKind::TimedOut, "the server takes no requests"));
             }
             if !late && !waits {
                 waits = true;
