@@ -1015,7 +1015,9 @@ pub(crate) fn report(vm: &mut Vm, t: Throw) -> R<()> {
     }
     let value = t.value();
     let f = describe(vm, t);
-    if world(vm).muted.borrow().contains(&f.file) {
+    // A plain value has no place in the code, but while a script runs for the first time, it is known which one that is.
+    let w = world(vm);
+    if w.is_muted(&f.file) || f.file.is_empty() && w.scripts.borrow().quiet {
         return failed(vm, Failure { shown: f.shown, ..Failure::plain("Script error.") }, Value::NULL);
     }
     failed(vm, f, value)
@@ -1096,7 +1098,7 @@ pub(crate) fn rejections(vm: &mut Vm) -> R<()> {
         let (p, r) = (promise.get(vm), reason.get(vm));
         let window = vm.global().into();
         let w = world(vm);
-        let muted = !w.muted.borrow().is_empty() && w.muted.borrow().contains(&vm.describe(Throw::new(r)).file);
+        let muted = !w.muted.borrow().is_empty() && w.is_muted(&vm.describe(Throw::new(r)).file);
         if muted || fire(vm, window, "PromiseRejectionEvent", "unhandledrejection", (false, true, false), &[("promise", p), ("reason", r)])? {
             let info = vm.describe(Throw::new(r));
             let shown = if info.stack.is_empty() { info.message } else { info.stack };

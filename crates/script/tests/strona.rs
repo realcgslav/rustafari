@@ -281,7 +281,10 @@ fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
     agent.attach(page.clone());
     let run = page.borrow().run.clone().unwrap();
     run.open(html, false);
-    for _ in 0..2000 {
+    // Workers may need more time than pages.
+    let mut turns = 0;
+    while turns < 40_000 {
+        turns += if run.has_workers() { 1 } else { 20 };
         let wait = run.work(Duration::from_millis(50));
         if run.wants_frame() {
             run.frame(run.clock());
@@ -392,6 +395,44 @@ fn workers_that_fall_over() {
     })()";
     let t = load(&format!("<script>{code}</script>"), &HashMap::from([("/good.js", "postMessage('works')".into())]));
     assert_eq!(t.run.eval("said"), Ok("300 works".into()), "{:?}", t.run.take_log());
+}
+
+/// A page that starts workers without end gets as many as are allowed, and errors for the rest.
+#[test]
+fn a_crowd_of_workers() {
+    let code = "good = bad = 0; all = []; for (let i = 0; i < 400; i++) { const w = new Worker('/echo.js'); w.onmessage = () => { good++; next(); }; w.onerror = () => { bad++; next(); }; all.push(w); }
+        next = () => { if (good + bad < 400) return; all.forEach((w) => w.terminate()); again(); };
+        again = () => { const w = new Worker('/echo.js'); w.onmessage = () => { good += ' and one more'; w.terminate(); }; w.onerror = () => setTimeout(again, 5); };";
+    let t = load(&format!("<script>{code}</script>"), &HashMap::from([("/echo.js", "postMessage(1)".into())]));
+    assert_eq!(t.run.eval("good + ', ' + bad"), Ok("256 and one more, 144".into()));
+}
+
+/// Memory without end, in the heap, in messages nobody takes or in many workers at once, costs only the workers that take it.
+#[test]
+fn greedy_workers() {
+    let files = HashMap::from([
+        ("/objects.js", "let a; for (;;) a = { a, b: [1] };".into()),
+        ("/buffers.js", "const a = []; for (;;) a.push(new Uint8Array(1 << 20));".into()),
+        ("/messages.js", "onmessage = (e) => { for (;;) e.data.postMessage('x'.repeat(1e6)); };".into()),
+        // Each of them is within its own limit.
+        ("/many.js", "const a = []; for (let i = 0; i < 300; i++) a.push(new Uint8Array(1 << 20)); postMessage('has 300 MB');".into()),
+    ]);
+    let code = "said = []; const c = new MessageChannel(), start = (f, n) => new Promise((ok) => {
+            const w = new Worker(f), over = (x) => { said[n].push(x); ok(w); };
+            (said[n] ??= []); w.onmessage = (e) => over(e.data); w.onerror = (e) => { e.preventDefault(); over(e.message.replace('The worker was stopped: ', '')); };
+            if (n === 2) w.postMessage(c.port1, [c.port1]);
+        });
+        (async () => {
+            for (const [n, f] of ['/objects.js', '/buffers.js', '/messages.js'].entries()) (await start(f, n)).terminate();
+            (await Promise.all(Array.from({ length: 6 }, () => start('/many.js', 3)))).forEach((w) => w.terminate());
+            said[3] = said[3].sort().map((x) => x[0]).join(''); if (/^h{1,3}o{3,5}$/.test(said[3])) said[3] = 'some';
+            last = new Worker('/many.js'); last.onmessage = (e) => { said.push(e.data); last.terminate(); }; last.onerror = () => { said.push('no place'); };
+        })();";
+    let t = load(&format!("<script>{code}</script>"), &files);
+    assert_eq!(t.run.eval("said.join('; ')"), Ok("out of memory; out of memory; out of memory; some; has 300 MB".into()));
+    // A page that floods a worker is stopped like any other that takes too much, and goes on after that.
+    _ = t.run.eval("w = new Worker('/many.js'); for (;;) w.postMessage('x'.repeat(1e6))");
+    assert_eq!(t.run.eval("w.terminate(); 'alive'"), Ok("alive".into()));
 }
 
 /// The stack of a worker is smaller than that of a page, and running out of it would end the whole program.

@@ -9,6 +9,7 @@ mod chunks;
 mod document;
 mod element;
 mod events;
+mod flow;
 mod frames;
 mod host;
 mod html;
@@ -30,8 +31,10 @@ mod url;
 mod window;
 mod worker;
 mod world;
+mod zip;
 
 pub use canvas::size as canvas_size;
+pub use flow::Flow;
 pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Travel, find_frame};
 pub use rf_dom::NodeId;
@@ -60,6 +63,13 @@ static PAUSE: OnceLock<fn() -> bool> = OnceLock::new();
 /// `f` is called again and again while scripts run, also between two of them. No page is being changed then.
 pub fn on_pause(f: fn() -> bool) {
     let _ = PAUSE.set(f);
+}
+
+static RELEASED: OnceLock<fn()> = OnceLock::new();
+
+/// `f` is called when a worker with a large heap has ended, so that the allocator can give the memory back.
+pub fn on_release(f: fn()) {
+    let _ = RELEASED.set(f);
 }
 
 /// Pola zdarzenia z wejścia. Wartości idą wprost do zdarzenia.

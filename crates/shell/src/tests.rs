@@ -1574,3 +1574,84 @@ fn a_full_screen_belongs_to_the_page() {
     run(&mut d, "light");
     assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x00FF00, 0xF1F1EF));
 }
+
+/// Reads the head of a request and gives its path.
+fn asked(s: &std::net::TcpStream) -> String {
+    let mut lines = BufReader::new(s).lines().map_while(Result::ok);
+    let first = lines.next().unwrap_or_default();
+    lines.take_while(|l| !l.is_empty()).for_each(drop);
+    first.split(' ').nth(1).unwrap_or_default().to_owned()
+}
+
+/// A script reads an answer while the server is still sending it, and the server waits for a script that doesn't read.
+#[test]
+fn answers_come_in_parts() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (count, go) = (sent.clone(), Arc::new((Mutex::new(false), std::sync::Condvar::new())));
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let (count, go) = (count.clone(), go.clone());
+            std::thread::spawn(move || {
+                let path = asked(&s);
+                let open = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\n";
+                _ = match &*path {
+                    "/drip" => {
+                        _ = write!(s, "{open}Transfer-Encoding: chunked\r\n\r\n3\r\none\r\n");
+                        // The rest comes only when the page has asked for something after reading the beginning.
+                        let (l, bell) = &*go;
+                        drop(bell.wait_timeout_while(l.lock().unwrap(), Duration::from_secs(10), |g| !*g).unwrap());
+                        write!(s, "3\r\ntwo\r\n0\r\n\r\n")
+                    }
+                    "/go" => {
+                        *go.0.lock().unwrap() = true;
+                        go.1.notify_all();
+                        write!(s, "{open}Content-Length: 0\r\n\r\n")
+                    }
+                    "/cut" => write!(s, "{open}Content-Length: 100000\r\n\r\n{}", "x".repeat(70000)),
+                    "/endless" => {
+                        _ = write!(s, "{open}\r\n");
+                        let part = [b'x'; 64 << 10];
+                        while s.write_all(&part).is_ok() {
+                            count.fetch_add(part.len(), Ordering::SeqCst);
+                        }
+                        count.store(usize::MAX, Ordering::SeqCst);
+                        Ok(())
+                    }
+                    _ => write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: 32\r\n\r\n<!doctype html><script></script>"),
+                };
+            });
+        }
+    });
+    let mut d = Driver::new((900.0, 600.0), 1.0, Dirs::default());
+    run(&mut d, &format!("open {base}/"));
+    let mut js = |code: &str, over: &str| {
+        run(&mut d, &format!("js {}", code.replace('\n', " ")));
+        for _ in 0..400 {
+            std::thread::sleep(Duration::from_millis(5));
+            d.browser.tick(Instant::now());
+            if run(&mut d, &format!("js String(!!({over}))")) == "true" {
+                break;
+            }
+        }
+        run(&mut d, "js out.join()")
+    };
+    let read = "var out = [], text = (x) => new TextDecoder().decode(x.value), r";
+    let drip = format!("{read}; (async () => {{ r = (await fetch('/drip')).body.getReader(); out.push(text(await r.read())); await fetch('/go'); out.push(text(await r.read()), (await r.read()).done); }})(); 0");
+    assert_eq!(js(&drip, "out.length > 2"), "one,two,true");
+    let cut = "var out = []; (async () => { const a = await fetch('/cut'), b = a.clone(); for (const x of [a, b]) await x.text().catch((e) => out.push(a.status, e.name)); })(); 0";
+    assert_eq!(js(cut, "out.length > 3"), "200,TypeError,200,TypeError");
+    let far = format!("var out = []; fetch('{}/drip').catch((e) => out.push(e.name)); 0", base.replace("127.0.0.1", "localhost"));
+    assert_eq!(js(&far, "out.length"), "TypeError");
+    let stop = "var out = [], c = new AbortController(); (async () => { const a = await fetch('/endless', { signal: c.signal }); r = a.body.getReader(); await r.read(); out.push(1); })(); 0";
+    assert_eq!(js(stop, "out.length"), "1");
+    let now = || sent.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1500));
+    let much = now();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(now() == much && much < 48 << 20, "{much} B sent to a page that doesn't read, then {}", now());
+    assert_eq!(js("var out = []; (async () => { try { for (;;) { await r.read(); c.abort(); } } catch (e) { out.push(e.name); } })(); 0", "out.length"), "AbortError");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(now(), usize::MAX, "the connection is closed");
+}

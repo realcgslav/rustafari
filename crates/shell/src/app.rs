@@ -83,6 +83,7 @@ pub fn run(start: Option<&str>) {
         }
     });
     rf_engine::on_pause(meanwhile::pause);
+    rf_engine::on_release(system::trim_memory);
     let mut browser = Browser::new(Loader::new(move || {
         let _ = tx.send(Msg::Wake);
     }), Dirs::own());

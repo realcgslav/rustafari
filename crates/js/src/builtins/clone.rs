@@ -62,6 +62,27 @@ pub struct Packed {
     root: Item,
 }
 
+impl Packed {
+    /// About how much memory it takes.
+    pub fn bytes(&self) -> usize {
+        let fields = |f: &Fields| f.len() * size_of::<(Name, Item)>();
+        let part = |p: &Part| match p {
+            Part::Object(f) | Part::Array(_, f) => fields(f),
+            Part::Map(l) => l.len() * size_of::<(Item, Item)>(),
+            Part::Set(l) => l.len() * size_of::<Item>(),
+            Part::Buffer { data, .. } => data.len(),
+            _ => 0,
+        };
+        let text = |t: &Text| match t {
+            Text::Latin1(b) => b.len(),
+            Text::Wide(b) => b.len() * 2,
+        };
+        let parts: usize = self.parts.iter().map(|p| size_of::<Part>() + part(p)).sum();
+        let texts: usize = self.texts.iter().map(|t| size_of::<Text>() + text(t)).sum();
+        size_of::<Packed>() + parts + texts + self.bigs.iter().map(BigInt::bytes).sum::<usize>()
+    }
+}
+
 /// What the host does with an object the engine can't copy: its number in a list of the host, or `None` when it can't
 /// be copied.
 pub type HostPack<'a> = &'a mut dyn FnMut(&mut Vm, ObjId) -> JsResult<Option<usize>>;
@@ -251,7 +272,10 @@ impl Vm {
                 *d = data;
             }
         }
-        Ok(Packed { parts: p.parts, texts: p.texts, bigs: p.bigs, root })
+        let p = Packed { parts: p.parts, texts: p.texts, bigs: p.bigs, root };
+        // A loop that only sends messages also has to come to a safepoint.
+        self.heap.charge(p.bytes());
+        Ok(p)
     }
 
     /// Puts a value together from objects of the current realm.
