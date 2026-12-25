@@ -2236,7 +2236,7 @@ Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`
 - Short clips that play in a loop never rested, because every new start began the countdown again. That is the most common kind of silent film.
 - A covered window still painted every film frame, because each new picture marked the window as changed. Nothing is painted there now, and uncovering always paints once: otherwise a resting film would have waited for a frame that nobody asked for.
 
-Still open: a page in a hidden tab doesn't know that it is hidden (`document.hidden` is always false), so a script that asks for every picture of a film keeps the decoder busy there. After uncovering, the old picture stays for about 0.4 s until the decoder has started.
+What was still open here, hidden pages that don't know it and the old picture after uncovering, is in section 113.
 
 ## 109. Long stops: what stood in the reader's way for more than a tenth of a second
 
@@ -2420,6 +2420,34 @@ SVG pictures were also made before the frame's scripts instead of during the lay
 - `git checkout --theirs` takes the whole file and not only the places in conflict. It silently threw away earlier work in `page.rs`; comparing with `main` showed it.
 
 **What is left.** On meteo.pl the chance of rain is missing under the chart, and the map opens closer than in Chrome, without the weather on it. The numbers are SVG pictures drawn on a canvas by Chart.js. The data are there, and calling `draw()` on the finished chart shows them, so they were drawn before the pictures were ready and never again.
+
+## 113. Pages nobody sees
+
+**The question.** A page in a hidden tab was told that it is visible, and one in a covered window ran all its timers as if somebody watched. What does that cost, and what do pages do once they know?
+
+**What it is now.** `document.hidden`, `visibilityState`, `hasFocus()` and `visibilitychange` tell the truth, in frames too, for a tab in the background and for a window that is covered or minimised. No frame is drawn there, so neither `requestAnimationFrame` nor `requestVideoFrameCallback` runs. Timers rest on one beat, a second apart and common to all tabs, so ten pages wake the processor once and not ten times. Chrome's exceptions hold: a page that plays a sound keeps its full pace (994 ticks of a 50 ms timer in 50 s), and one with an open WebSocket runs once a second but isn't frozen (51 ticks). Any other page in a hidden tab is still frozen after 30 s. That is stricter than Chrome, which waits for minutes, and a page may notice it. There is no `AudioContext` in the engine yet, so there is nothing to make an exception for.
+
+One page in a covered window, seconds 2 to 17, on a computer that other work kept busy. The portals stood behind their questions about consent, which nobody answered, and each was measured once:
+
+| page | before: core | woke per second | after: core | woke per second |
+|---|---|---|---|---|
+| own page: ten intervals, a chain of 10 ms timers, a frame loop | 2.00% | 170 | 0.26% | 1 |
+| gazeta.pl | 0.47% | 13 | 0.19% | 1 |
+| wp.pl | 5.44% | 3 | 0.00% | 1 |
+| theguardian.com | 0.07% | 5 | 0.00% | 1 |
+
+**Ten portals in hidden tabs gained almost nothing.** They already ran at most once a second and froze after 30 s: 0.0 to 0.5% of a core after 45 s, before and after. The first 15 s say nothing, 0.2 to 28% before and 0.4 to 14% after, because that is the end of loading and the adverts are different each time. Our own busy page in ten tabs went from 1.59% to 1.50% in the first 15 s. Only one run in a few stood out, with a steady 1.2% that never ended, and its cause was a film.
+
+**A film played in the background.** An advert that was paused out of sight and that a script started later was never counted as unseen, so its decoder worked until the tab was closed. Now it rests like any other. A test sees 63 pictures become 88 without the change.
+
+**The old picture after uncovering.** Most of it is decoding from the last key picture up to now. On that way the decoder leaves out the pictures that no other one needs: 42% less processor time for our 720p file and 23% less for the 1080p60 one, measured with the `ffmpeg` program. On the clock it is much less certain. Medians of eight tries were 205 and 226 ms before, 203 and 144 ms after with the 720p file, and 174 and 237 against 220 and 178 ms with a key picture every two seconds, where there is little to leave out. The load of the computer moves these numbers more than the change does. Up to 0.7 s is still possible when the last key picture is far away.
+
+**What went wrong on the way.** The first version spun at 57 to 77% of a core as soon as a *blank* tab was in the background: it was given a time to wake at, and without a page nothing ever cleared it. All tests passed. Only the measurement of a covered window showed it, and now a test counts the wake-ups.
+
+**Three causes behind `document.open()`**, found with the same test pages:
+- `location = 'blob:...'` in a frame did nothing. It opens the blob now, but only for the same origin.
+- A frame written in its own `load` was told of a second one, which could go on for ever. The next `load` is kept from it, as the specification asks.
+- A page didn't always wait for a frame that `document.open()` had started anew, because it could look before the frame's turn to notice. One such test passed 9 times out of 24, now 24 out of 24.
 
 ## 114. Signing in
 

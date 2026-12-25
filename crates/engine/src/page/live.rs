@@ -202,6 +202,19 @@ impl Page {
         own(self) || self.any_nook(own)
     }
 
+    /// Whether the page has an open connection to talk over, in itself or in a frame.
+    pub fn talks(&self) -> bool {
+        let own = |p: &Page| p.live.as_ref().is_some_and(|l| l.loader.talks(p.id));
+        own(self) || self.any_nook(own)
+    }
+
+    /// Tells the scripts whether the reader can see the page. The timers of a hidden one rest, unless it plays a sound.
+    pub fn noticed(&self, visible: bool) {
+        if let Some(a) = self.nest().and_then(|n| n.agent.get().cloned()) {
+            a.show(visible, !visible && self.sounds());
+        }
+    }
+
     /// Czy jest co pokazać: są style, a strona wczytywana kawałkami ma już treść.
     pub fn ready(&self) -> bool {
         let content = || {

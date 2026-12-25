@@ -24,7 +24,7 @@ const fails = (p) => p.then(() => 'ok', (e) => e.name);
   check('DataTransfer', [t.types, t.files.length, t.files[0].name, t.items[1].kind, t.getData('text/html'), t.getData('url')], [['text/html', 'Files'], 1, 'x.txt', 'file', '<b>', '']);
 
   const w = open('https://example.com/other');
-  check('open', [w.closed, typeof w.focus, w.opener, w.document, w.location.href], [false, 'function', null, undefined, 'about:blank']);
+  check('open', [w.closed, typeof w.focus, w.opener, w.document.URL, w.location.href], [false, 'function', null, 'about:blank', 'about:blank']);
   check('open without a tie', ['noopener', 'width=100, noreferrer', 'noopener=yes'].map((f) => open('https://example.com/other', '_blank', f)), [null, null, null]);
   check('open with one', [open('https://example.com/other', '', 'noopener=0,width=5') === null], [false]);
 

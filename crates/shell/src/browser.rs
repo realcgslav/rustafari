@@ -9,7 +9,7 @@ use crate::{
     touchpad::Touchpad,
     ui::{self, Look, Strip},
 };
-use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Order, Page, Patch, Rect, Request, State};
+use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Order, Page, Patch, Rect, Request, State, beat};
 use rf_net::{Response, Url};
 use rf_text::{Fonts, Spec};
 use std::{
@@ -22,7 +22,7 @@ use std::{
 const SLEEP: Duration = Duration::from_secs(30);
 /// How long the ready parts of a picture wait for another frame.
 const SPARE: Duration = Duration::from_secs(2);
-/// A background tab runs the timers of its scripts at most this often, and a sleeping one never.
+/// A page whose scripts go on for twice as long after its `load` counts as done all the same.
 const REST: Duration = Duration::from_secs(1);
 /// How long results from the network may be handled before the window gets its turn.
 const SLICE: Duration = Duration::from_millis(12);
@@ -110,11 +110,6 @@ impl Tab {
     /// Nothing is open here and nothing is on its way.
     fn blank(&self) -> bool {
         self.page.is_none() && self.pending.is_none() && self.later.is_none()
-    }
-
-    /// When a tab in the background goes to sleep. One that waits for a window it opened doesn't.
-    fn sleeps_at(&self) -> Option<Instant> {
-        self.hidden.filter(|_| !self.loading() && !rf_engine::is_opener(self.id)).map(|h| h + SLEEP)
     }
 
     fn loading(&self) -> bool {
@@ -646,7 +641,8 @@ impl Browser {
     pub fn switch(&mut self, to: usize) {
         self.leave();
         if let Some(t) = self.tabs.get_mut(self.at).filter(|_| self.at != to) {
-            t.hidden = Some(Instant::now());
+            // Its scripts hear about it at once.
+            (t.hidden, t.due) = (Some(Instant::now()), Some(Instant::now()));
         }
         self.at = to;
         let tab = &mut self.tabs[to];
@@ -734,8 +730,10 @@ impl Browser {
     fn sleep(&mut self, now: Instant) {
         let mut freed = false;
         for t in &mut self.tabs {
-            if t.sleeps_at().is_some_and(|at| now >= at) {
-                (t.hidden, freed) = (None, true);
+            if t.hidden.is_some_and(|h| now >= h + SLEEP) && !t.loading() {
+                freed = true;
+                // Scripts that play a sound, talk to a server or wait for a window they opened go on, and only what can be made again goes away.
+                t.hidden = t.page.as_ref().is_some_and(|p| p.sounds() || p.talks() || rf_engine::is_opener(t.id)).then_some(now);
                 t.page.iter_mut().for_each(Page::sleep);
             }
         }
@@ -1107,7 +1105,11 @@ impl Browser {
             if !front && (t.hidden.is_none() || !t.loading() && t.due.is_none_or(|d| d > now)) {
                 continue;
             }
-            let Some(p) = &mut t.page else { continue };
+            let Some(p) = &mut t.page else {
+                // A blank tab has nothing to do, and a time left here would wake us over and over.
+                t.due = None;
+                continue;
+            };
             let title = p.title.clone();
             // The first picture comes before further scripts, which may take long.
             if front && !p.shown && p.ready() && !self.covered {
@@ -1116,6 +1118,7 @@ impl Browser {
                 continue;
             }
             let loading = p.loading();
+            p.noticed(front && !self.covered);
             let id = t.id;
             let wait = self.busy(i, |p, fonts| p.work(view, fonts)).flatten();
             // The reader may have switched, opened or moved tabs in the meantime.
@@ -1123,8 +1126,9 @@ impl Browser {
             let front = i == self.at;
             let t = &mut self.tabs[i];
             let Some(p) = &mut t.page else { continue };
-            let wait = wait.map(|w| if front || p.scripts_loading() { w } else { w.max(REST) });
-            t.due = wait.map(|w| now + w);
+            // Pages nobody sees all take their turn at the same moment, once a second.
+            let rests = !(front && !self.covered || p.scripts_loading() || p.sounds());
+            t.due = wait.map(|w| if rests { beat(now + w.max(Duration::from_millis(1))) } else { now + w });
             if p.loading() {
                 t.loaded = None;
             } else {
@@ -2444,6 +2448,8 @@ impl Browser {
     pub fn cover(&mut self, on: bool) {
         self.covered = on;
         self.stale[0] |= !on;
+        // The scripts of the page hear about it at once.
+        self.tabs[self.at].due = Some(Instant::now());
     }
 
     /// Whether a new frame has to be shown. Nobody sees a covered window, so what has changed waits until it is uncovered.
@@ -2458,7 +2464,7 @@ impl Browser {
 
     /// When to wake the browser if nothing else happens.
     pub fn wake_at(&self) -> Option<Instant> {
-        let sleep = self.tabs.iter().filter_map(Tab::sleeps_at).min();
+        let sleep = self.tabs.iter().filter(|t| !t.loading()).filter_map(|t| t.hidden).min().map(|h| h + SLEEP);
         let refresh = self.tabs.iter().filter_map(|t| t.refresh.as_ref()).map(|r| r.0).min();
         let scripts = self.tabs.iter().enumerate().filter(|(i, t)| *i == self.at || t.hidden.is_some()).filter_map(|(_, t)| t.due).min();
         let now = Instant::now();
