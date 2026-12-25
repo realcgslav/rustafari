@@ -2449,6 +2449,64 @@ One page in a covered window, seconds 2 to 17, on a computer that other work kep
 - A frame written in its own `load` was told of a second one, which could go on for ever. The next `load` is kept from it, as the specification asks.
 - A page didn't always wait for a frame that `document.open()` had started anew, because it could look before the frame's turn to notice. One such test passed 9 times out of 24, now 24 out of 24.
 
+## 114. Keys, areas inside the page and letters while the page is busy
+
+**The question.** The wheel no longer waited for scripts and layouts (section 109). Everything else a reader does still did: arrow keys and Page Down, scrolling an area inside the page, typing in a search field.
+
+**What was done.**
+
+- *Keys scroll at once, during scripts and layouts.* A page may want a key for itself, and it can't be asked in the middle of its own script. So its last answer counts: a key that nobody listens for, or that the page let scroll the last time, scrolls now, and the page hears about it afterwards. A key it has not answered yet waits. So does every key while a field has the focus.
+- *Areas inside the page scroll during a layout.* The layout has already asked where they are, so they move only in the picture, go back before it continues, and are moved for good at its end.
+- *The page hears about the wheel* that moved it during a script: one event for all the movements. Before, it heard nothing.
+- *A letter is painted before the page's own reaction to it.* The scripts that answer a letter can take many times longer than the letter.
+- *What moves on a page costs its own boxes.* Every animated frame walked the whole tree to find them. They are now remembered until the next layout.
+- *No second layout after a layout forced by a script.* The list of a forced layout has no paint commands yet. An animation took that for a list it could not change, and asked for a new one. On Wikipedia, where a dot pulses, every forced layout was paid for with another 14 to 27 ms.
+- *The element under the wheel* is looked up only when somebody listens for the wheel.
+
+**The live pages**, 1280x860, profile `pomiar`, on a shared computer, `main` and this work in turns. Wait from the movement to the finished picture, medians of the rounds:
+
+| | arrow held, 95% before | now | worst before | now | wheel, worst before | now |
+|---|---|---|---|---|---|---|
+| gazeta.pl (4 rounds) | 290 ms | 21 ms | 423 ms | 46 ms | 80 ms | 34 ms |
+| onet.pl (4) | 31 ms | 21 ms | 56 ms | 37 ms | 121 ms | 31 ms |
+| wp.pl (4) | 38 ms | 39 ms | 62 ms | 79 ms | 134 ms | 34 ms |
+| Wikipedia, "Polska" (8) | 78 ms | 56 ms | 108 ms | 77 ms | 86 ms | 85 ms |
+
+The arrow on wp.pl got no better: the worst waits were 61, 77, 63, 51 ms before and 45, 113, 155, 40 ms now. The portals were measured just before the last change (the element under the wheel), Wikipedia after it.
+
+**Letters**, eight a second, wait until each is seen, medians of 4 rounds:
+
+| | median before | now | worst before | now |
+|---|---|---|---|---|
+| onet.pl | 40 ms | 19 ms | 106 ms | 46 ms |
+| gazeta.pl | 157 ms | 194 ms | 441 ms | 719 ms |
+| Wikipedia | 1,082 ms | 1,111 ms | 1,457 ms | 1,194 ms |
+
+Only onet.pl gained. On Wikipedia a letter waits for the scripts of the letters before it: the first ones load the search, and then each makes several layouts of the whole page (36,000 boxes, 45 to 80 ms each) because a hidden element changes its style. That needs layouts that cost as much as the change.
+
+**At rest.** Wikipedia with its dot: 3.5 to 4.5% of a core, before 10 to 12%. For 20 s after the ride and the letters: gazeta.pl 35% (before 50%), Wikipedia 21% (23%), wp.pl 19% (20%), onet.pl 11% (11%).
+
+**Chrome**, headless, without a graphics card, one run each (on Wikipedia the arrow and the letters were measured twice), consent dialogs removed by a script. Its times end when the picture is presented, ours when it is finished in memory, so ours leave out a part of the way, and small differences mean nothing:
+
+| | arrow, 95% | arrow, worst | letters, median | at rest, 20 s |
+|---|---|---|---|---|
+| gazeta.pl | 52 ms | 63 ms | not reported | 12% |
+| onet.pl | 56 ms | 64 ms | 26 ms | 18% |
+| wp.pl | 89 ms | 107 ms | no field found | 64% |
+| Wikipedia | 38, 55 ms | 45, 70 ms | 42, 59 ms | 9% |
+
+The scripts and adverts of a portal differ from visit to visit and between browsers, so the numbers at rest don't show who is better at the same work. Typing on Wikipedia is where Chrome is far ahead, and gazeta.pl at rest takes us three times as much.
+
+**What got worse.** A page that changes its mind about a key sees one step of scrolling before its answer counts. A script that measures the scroll position in its own `wheel` listener hears about the movements made during another script late, and all at once.
+
+**What still waits.** The browser's bar, and frames that scroll by themselves, wait for the end of a layout that is being made: mostly under 100 ms, several hundred for the first ones of a very long page. Clicks on the page wait for its script, because the script may be changing what is under the mouse.
+
+**Measurements that were wrong at first.**
+
+- *Keys that a script held up were not counted* by the drive command, which took "no new picture" for the end of the page. The older browser looked better than this work until that was put right.
+- *Chrome on gazeta.pl looked perfect*, because the consent dialog had locked the page and nothing moved.
+- *Three rounds on Wikipedia said that the wheel got worse* (worst 111 to 151 ms, before 67 to 98). Eight short rounds in changing order said that nothing had changed.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

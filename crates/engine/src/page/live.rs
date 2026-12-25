@@ -171,7 +171,7 @@ impl Page {
         Some(self.lend(|| f(&run)))
     }
 
-    pub(super) fn runtime(&self) -> Option<Runtime> {
+    pub(crate) fn runtime(&self) -> Option<Runtime> {
         self.live.as_ref()?.run.clone()
     }
 
