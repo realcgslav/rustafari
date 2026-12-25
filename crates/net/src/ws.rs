@@ -328,7 +328,7 @@ impl Client {
         if !protocols.is_empty() {
             head += &format!("Sec-WebSocket-Protocol: {}\r\n", protocols.join(", "));
         }
-        for (n, v) in self.headers(req).iter().filter(|h| ["User-Agent", "Accept-Language", "Cookie"].contains(&&*h.0)) {
+        for (n, v) in self.headers(req).iter().filter(|h| ["User-Agent", "Accept-Language", "Cookie", "Authorization"].contains(&&*h.0)) {
             head += &format!("{n}: {v}\r\n");
         }
         head += "\r\n";

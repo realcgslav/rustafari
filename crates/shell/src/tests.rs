@@ -2792,3 +2792,84 @@ fn tabs_in_the_background_let_the_processor_sleep() {
     let n = wakes(&mut d);
     assert!(n <= 4, "{n} times a second under a cover");
 }
+
+/// Wants a name and a password for everything but `/open` and pages of a stranger, and notes what it got.
+fn router() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let mut lines = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+            let path = lines.next().unwrap_or_default().split(' ').nth(1).unwrap_or("/").to_owned();
+            let login = lines.filter_map(|l| l.strip_prefix("Authorization: ").map(str::to_owned)).last().unwrap_or("-".into());
+            seen.lock().unwrap().push(format!("{path} {login}"));
+            // "admin:tajne".
+            let (status, more, body) = match path.as_str() {
+                "/digest" => ("401 x", "WWW-Authenticate: Digest realm=\"x\"\r\n", "<title>no way</title>".to_owned()),
+                p if p.starts_with("/stranger?") => ("200 OK", "", format!("<title>stranger</title><img src='{0}/img'><iframe src='{0}/frame'></iframe><a id=l href='{0}/link'>link</a><script>fetch('{0}/fetch', {{ credentials: 'include', mode: 'no-cors' }})</script>", &p[10..])),
+                p if p.starts_with("/off?") => ("302 x", &*format!("Location: {}/landed\r\n", &p[5..]), String::new()),
+                _ if login == "Basic YWRtaW46dGFqbmU=" => ("200 OK", "", "<title>inside</title><img src=/own.png><script>1</script>".into()),
+                _ => ("401 x", "WWW-Authenticate: Basic realm=\"Type your bank password\"\r\n", "<title>refused</title>".into()),
+            };
+            let _ = write!(&s, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\n{more}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    (base, log)
+}
+
+#[test]
+fn signing_in_to_a_router() {
+    let ((a, seen), (b, other), place) = (router(), router(), Place::new("login"));
+    let mut d = place.driver();
+    let title = |d: &Driver| d.browser.page().unwrap().title.clone();
+    let asked = |d: &Driver| {
+        let l = d.browser.tabs[d.browser.at].login.as_ref().filter(|_| d.browser.locate("password").is_some())?;
+        Some((l.url.origin(), l.refused))
+    };
+    let got = |log: &Arc<Mutex<Vec<String>>>, path: &str| log.lock().unwrap().iter().filter_map(|l| l.strip_prefix(path)?.strip_prefix(' ').map(str::to_owned)).last();
+    // The answer of the server is on the screen, and above it a question about its address.
+    run(&mut d, &format!("open {a}/x\nwait"));
+    assert_eq!((asked(&d), title(&d)), (Some((a.clone(), false)), "refused".into()));
+    // A wrong password brings it back, and says so.
+    run(&mut d, "type admin\nkey Enter\ntype zle\nkey Enter\nwait");
+    assert_eq!(asked(&d), Some((a.clone(), true)));
+    // It waits for the reader who looks into another tab.
+    run(&mut d, "key Ctrl+t");
+    assert!(asked(&d).is_none());
+    run(&mut d, "key Ctrl+w\nwait");
+    run(&mut d, "type admin\nkey Tab\ntype tajne\nkey Enter\nwait");
+    assert_eq!((title(&d), asked(&d)), ("inside".into(), None));
+    assert_eq!(got(&seen, "/own.png").as_deref(), Some("Basic YWRtaW46dGFqbmU="));
+    // It goes nowhere else, not even after a redirect. The question of the other server is about the other server.
+    run(&mut d, &format!("open {a}/off?{b}\nwait"));
+    assert_eq!(got(&other, "/landed").as_deref(), Some("-"));
+    assert_eq!(asked(&d), Some((b.clone(), false)));
+    run(&mut d, "key Escape\nwait");
+    assert!(asked(&d).is_none() && title(&d) == "refused");
+    // Nothing on a page of a stranger gets it or asks for it.
+    run(&mut d, &format!("open {b}/stranger?{a}\nwait\nwatch 0.3"));
+    for path in ["/img", "/frame", "/fetch"] {
+        assert_eq!(got(&seen, path).as_deref(), Some("-"), "{path}");
+    }
+    assert!(asked(&d).is_none());
+    // The other way of signing in isn't ours to answer.
+    run(&mut d, &format!("open {b}/digest\nwait"));
+    assert!(asked(&d).is_none() && title(&d) == "no way");
+    // Nothing of it stays on the disk or after the program.
+    d.browser.finish();
+    let files = |dir: &std::path::Path| std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).collect::<Vec<_>>();
+    let mut list = files(&place.0);
+    while let Some(f) = list.pop() {
+        if f.is_dir() {
+            list.extend(files(&f));
+        } else {
+            let data = std::fs::read(&f).unwrap();
+            assert!(["tajne", "YWRtaW46"].iter().all(|w| !data.windows(w.len()).any(|x| x == w.as_bytes())), "{f:?}");
+        }
+    }
+    let mut d = place.driver();
+    run(&mut d, &format!("open {a}/again\nwait"));
+    assert_eq!(got(&seen, "/again").as_deref(), Some("-"));
+}

@@ -1,6 +1,7 @@
 //! The browser without a window: tabs, navigation, input and the picture. The window and the tests drive it the same way.
 
 use crate::{
+    login::Login,
     meanwhile::Meanwhile,
     popup::{Popup, Section},
     settings::Settings,
@@ -84,6 +85,10 @@ pub struct Tab {
     opener: Option<u64>,
     /// Title of a tab from the last time that nobody has looked at yet. Its page is fetched when it is shown.
     later: Option<String>,
+    /// The server of the page wants a name and a password.
+    pub login: Option<Login>,
+    /// The page is being asked for with ones that the reader has just given.
+    pub signing: bool,
 }
 
 impl Tab {
@@ -629,7 +634,7 @@ impl Browser {
     fn add_tab(&mut self, id: u64, request: Option<Request>, show: bool) {
         self.held = None;
         let opener = self.tabs.get(self.at).filter(|_| request.is_some()).map(|t| t.id);
-        let tab = Tab { id, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None };
+        let tab = Tab { id, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None, login: None, signing: false };
         // A tab from a link goes after the one it came from, and after those that came from there before.
         let at = match opener {
             Some(id) => self.at + 1 + self.tabs[self.at + 1..].iter().take_while(|t| t.opener == Some(id)).count(),
@@ -663,6 +668,7 @@ impl Browser {
     /// Closes everything that belonged to the view of the page being left.
     fn leave(&mut self) {
         self.unpinch();
+        self.tabs.get_mut(self.at).and_then(|t| t.login.as_mut()).into_iter().for_each(Login::put_off);
         self.close_list();
         self.close_find();
         self.note = None;
@@ -788,7 +794,7 @@ impl Browser {
         // The old page stays visible until the new one comes.
         t.page.iter_mut().for_each(Page::detach);
         (t.turn, t.refresh, t.by_page, t.fresh) = (self.turn, None, false, true);
-        t.later = None;
+        (t.later, t.login, t.signing) = (None, None, false);
         let e = &mut t.history[t.at];
         e.doc = self.turn;
         t.pending = Some(e.request.url.clone());
@@ -1034,6 +1040,7 @@ impl Browser {
                     }
                     e => e,
                 };
+                t.login = if let Done::Document(Ok(r)) = &e.done { Login::wanted(r, t.signing) } else { None };
                 let good = matches!(&e.done, Done::Document(Ok(r)) if r.status < 400);
                 let mut page = Page::from_event(e, &url, &self.loader);
                 match page.as_mut().and_then(|p| p.refresh.take()) {
@@ -2529,6 +2536,7 @@ impl Browser {
     /// Results from the network and work that depends on the clock.
     pub fn tick(&mut self, now: Instant) {
         self.receive();
+        self.offer_login();
         self.sleep(now);
         if self.spare_until().is_some_and(|t| now >= t) {
             self.frames[0].rest();

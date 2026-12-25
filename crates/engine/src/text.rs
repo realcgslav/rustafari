@@ -6,7 +6,7 @@ use crate::{
 };
 use rf_css::{Style, style::Size};
 use rf_dom::{Control, NodeId};
-use rf_layout::{Frag, Id, Kind, Tree, backwards, clusters, spec, x_at};
+use rf_layout::{Frag, Id, Kind, Line, Tree, backwards, clusters, spec, x_at};
 use rf_render::{Motion, Rect};
 use rf_script::Fit;
 use rf_text::{Fonts, Run};
@@ -14,6 +14,16 @@ use std::{collections::HashMap, ops::Range};
 
 /// A stretch of the text of one box.
 pub(crate) type Piece = (Id, Range<usize>);
+
+/// The top and the height of the caret in a line of the box `id`. It is as tall as the font of the text box `owner`,
+/// or of the first text, however tall the line is.
+pub(crate) fn stem(tree: &Tree, fonts: &Fonts, id: Id, line: &Line, owner: Id) -> (f32, f32) {
+    let texts = || line.frags.iter().filter_map(|f| if let Frag::Text { owner, y, .. } = f { Some((*owner, *y)) } else { None });
+    let text = texts().find(|t| t.0 == owner).or_else(|| texts().next());
+    let m = fonts.metrics(&spec(&tree.boxes[text.map_or(id, |t| t.0)].style));
+    let h = m.ascent + m.descent;
+    (text.map_or(line.y + (line.h - h) / 2.0, |t| t.1 - m.ascent), h)
+}
 
 /// Miejsce w tekście strony. Bajt liczy się w tekście po złączeniu białych znaków, więc przeżywa przeliczenie układu.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -117,7 +127,8 @@ impl Page {
         if at > row.end && at <= rows.text.len() {
             x += fonts.width(&rows.text[row.end..at].replace('\n', ""), &spec(&tree.boxes[rows.owner].style));
         }
-        Some((rows.id, turn.rect((x, line.y, 1.0, line.h)).into()))
+        let (y, h) = stem(tree, fonts, rows.id, line, rows.owner);
+        Some((rows.id, turn.rect((x, y, 1.0, h)).into()))
     }
 
     pub(crate) fn caret(&self, fonts: &Fonts) -> Option<(Id, Rect)> {

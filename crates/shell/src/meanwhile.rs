@@ -247,15 +247,20 @@ impl Browser {
         self.close_list();
         self.meanwhile.answer = None;
         let host = self.page().map_or(String::new(), |p| p.url.host.to_string());
+        self.show_sheet(Kind::Ask, ui::question(&host, text, q, again), if matches!(q, Question::Text(_)) { "query" } else { "ok" });
+    }
+
+    /// Shows a question at the top of the page, as tall as its text, with the keyboard in its element `first`.
+    pub fn show_sheet(&mut self, kind: Kind, html: String, first: &str) {
         let (top, size) = (self.top(), self.size);
         let (w, most) = (420.0f32.min(size.0 - 16.0), (size.1 - top - 24.0).max(1.0));
         let rect = |h: f32| Rect::new(((size.0 - w) / 2.0).max(0.0), top + 8.0, w, h);
-        self.show_popup(Kind::Ask, 0, ui::question(&host, text, q, again), rect(most));
+        self.show_popup(kind, 0, html, rect(most));
         if let Some(l) = &mut self.list {
             l.page.update((w, most), &self.fonts, None);
             let tall = l.page.by_id("all").and_then(|n| l.page.window_rect(n)).map_or(most, |r| r.h() + 2.0);
             l.rect = rect(tall.min(most));
-            l.page.focus_on(if matches!(q, Question::Text(_)) { "query" } else { "ok" });
+            l.page.focus_on(first);
         }
     }
 
