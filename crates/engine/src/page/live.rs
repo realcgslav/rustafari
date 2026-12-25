@@ -361,6 +361,18 @@ impl Page {
         self.note(Note::Scroll(n));
     }
 
+    /// Whether the page may want to keep the reader who leaves it. Only one where the reader has done something is asked at all.
+    pub fn may_object(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.acted && l.run.as_ref().is_some_and(|r| r.wants("beforeunload"))) || self.any_kid(Page::may_object)
+    }
+
+    /// Tells the page and its frames that the reader wants to leave. Returns whether one of them has something unsaved.
+    pub fn objects(&mut self) -> bool {
+        let mut any = self.may_object() && self.script(|r| !r.dispatch(None, "BeforeUnloadEvent", "beforeunload", (false, true, false), &[])) == Some(true) && self.live.as_ref().is_some_and(|l| l.acted);
+        self.each_kid(|p| any |= p.objects());
+        any
+    }
+
     /// Obserwatory mają sprawdzić, co się przesunęło.
     fn look(&mut self) {
         if let Some(r) = self.live.as_ref().and_then(|l| l.run.as_ref()) {
@@ -1423,6 +1435,14 @@ impl Host for Stage {
     }
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
         self.0.unshared()
+    }
+    fn selected_text(&mut self) -> Option<String> {
+        let p = &mut self.0;
+        p.fresh();
+        if p.marked.chosen.is_some() {
+            p.remark();
+        }
+        p.view.is_some().then(|| p.marked_text())
     }
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>) {
         let p = &mut self.0;

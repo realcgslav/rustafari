@@ -54,7 +54,7 @@ pub struct Tab {
     pub page: Option<Page>,
     /// Number of the navigation, and the address we are waiting for.
     turn: u64,
-    pending: Option<Url>,
+    pub pending: Option<Url>,
     /// Whether the page started this navigation and not the user.
     by_page: bool,
     /// A navigation planned by `<meta http-equiv="refresh">`.
@@ -662,9 +662,15 @@ impl Browser {
             self.close_list();
             return self.put_off(move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
         }
-        if self.tabs.len() == 1 && !self.may_quit() {
-            return;
-        }
+        let i = if self.tabs.len() == 1 {
+            if !self.may_quit() {
+                return;
+            }
+            i
+        } else {
+            let Some(i) = self.let_go(i, |b, i| b.close(i)) else { return };
+            i
+        };
         self.remember(i);
         let tab = self.tabs.remove(i);
         self.loader.cancel(tab.turn);
@@ -732,6 +738,8 @@ impl Browser {
     }
 
     fn open_in(&mut self, i: usize, request: Request, by_page: bool) {
+        let later = request.clone();
+        let Some(i) = self.let_go(i, move |b, i| b.open_in(i, later, by_page)) else { return };
         self.record(i, Entry { request, scroll: 0.0, doc: 0 });
         self.load(i);
         self.tabs[i].by_page = by_page;
@@ -793,6 +801,14 @@ impl Browser {
 
     fn go_in(&mut self, i: usize, step: isize) {
         let Some(to) = self.tabs[i].at.checked_add_signed(step).filter(|&t| t < self.tabs[i].history.len()) else { return };
+        let t = &self.tabs[i];
+        let same = t.history[to].doc == t.turn && t.pending.is_none();
+        let i = if same {
+            i
+        } else {
+            let Some(i) = self.let_go(i, move |b, i| b.go_in(i, step)) else { return };
+            i
+        };
         self.remember(i);
         let t = &mut self.tabs[i];
         t.at = to;
@@ -815,6 +831,7 @@ impl Browser {
 
     pub fn reload_in(&mut self, i: usize) {
         if !self.tabs[i].history.is_empty() {
+            let Some(i) = self.let_go(i, |b, i| b.reload_in(i)) else { return };
             self.remember(i);
             let t = &mut self.tabs[i];
             t.history[t.at].request.reload = true;
@@ -912,8 +929,20 @@ impl Browser {
         self.stale = [true; 2];
     }
 
-    /// Whether the program may close. The first time, it warns that this will interrupt a download.
+    /// Whether the program may close. Pages with something unsaved ask first. The first time, it warns that this will interrupt a download.
     pub fn may_quit(&mut self) -> bool {
+        // Whoever closes the window while it asks means it.
+        if self.asks() {
+            return true;
+        }
+        for id in self.tabs.iter().map(|t| t.id).collect::<Vec<_>>() {
+            if let Some(i) = self.tabs.iter().position(|t| t.id == id)
+                && self.tabs[i].page.as_ref().is_some_and(Page::may_object)
+                && self.let_go(i, |b, _| b.quit = b.may_quit()).is_none()
+            {
+                return false;
+            }
+        }
         if self.running() == 0 || std::mem::replace(&mut self.warned, true) {
             return true;
         }
@@ -1138,6 +1167,8 @@ impl Browser {
                     self.jump(i, request);
                 } else {
                     if replace {
+                        let again = Act::Go { request: request.clone(), tab, replace };
+                        let Some(i) = self.let_go(i, move |b, i| b.act(i, Some(again), background)) else { return };
                         let t = &mut self.tabs[i];
                         t.history[t.at] = Entry { request, scroll: 0.0, doc: 0 };
                         self.load(i);

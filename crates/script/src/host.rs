@@ -409,6 +409,10 @@ pub trait Host {
     /// What the user selected on the page since the last question, from the place where they began to the other end.
     /// `Some(None)` when nothing is selected any more.
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>>;
+    /// The selected text with its lines as they are shown, or `None` when nothing is shown at all.
+    fn selected_text(&mut self) -> Option<String> {
+        None
+    }
     /// Selects a range of the document, given in its order, and tells whether it runs backwards.
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>);
     /// The ranges from `CSS.highlights` with their names, from the lowest one.

@@ -335,6 +335,8 @@ pub(crate) struct EventData {
     canceled: bool,
     passive: bool,
     busy: bool,
+    /// What a page says before it is left.
+    text: String,
 }
 
 impl EventData {
@@ -356,6 +358,7 @@ impl EventData {
             canceled: false,
             passive: false,
             busy: false,
+            text: String::new(),
         }
     }
 }
@@ -412,6 +415,20 @@ fn prevent(vm: &mut Vm, a: Args) -> R {
 fn set_allowed(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
     if vm.truthy(v) { Ok(Value::UNDEFINED) } else { prevent(vm, a) }
+}
+
+/// `returnValue` of `BeforeUnloadEvent` is a text, and any but an empty one keeps the reader on the page.
+fn leave_text(vm: &mut Vm, a: Args) -> R {
+    let s = data(vm, a.this)?.text.clone();
+    Ok(vm.string(s))
+}
+fn set_leave_text(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let s = vm.to_text(v)?;
+    let e = data(vm, a.this)?;
+    e.canceled |= !s.is_empty() && e.cancelable;
+    e.text = s;
+    Ok(Value::UNDEFINED)
 }
 
 fn stop(vm: &mut Vm, a: Args) -> R {
@@ -624,7 +641,7 @@ pub(crate) const KINDS: &[Iface] = &[
     Iface { name: "HashChangeEvent", fields: "oldURL='' newURL=''", ..EVENT },
     Iface { name: "PopStateEvent", fields: "state=null hasUAVisualTransition=false", ..EVENT },
     Iface { name: "PageTransitionEvent", fields: "persisted=false", ..EVENT },
-    Iface { name: "BeforeUnloadEvent", ..EVENT },
+    Iface { name: "BeforeUnloadEvent", attrs: &[&[("returnValue", leave_text, Some(set_leave_text))]], ..EVENT },
     Iface { name: "StorageEvent", fields: "key=null oldValue=null newValue=null url='' storageArea=null", ..EVENT },
     Iface { name: "IDBVersionChangeEvent", fields: "oldVersion=0 newVersion=null", ..EVENT },
     Iface { name: "AnimationEvent", fields: "animationName='' elapsedTime=0 pseudoElement=''", ..EVENT },
@@ -998,7 +1015,11 @@ fn call(vm: &mut Vm, callback: Value, this: Value, e: ObjId, name: &str, handler
         let out = if vm.is_function(callback) { vm.call(callback, this, &args) } else { Ok(Value::UNDEFINED) };
         out.map(|r| {
             let d = vm.host_data_mut::<EventData>(e).unwrap();
-            let stop = if args.len() > 1 { r == Value::TRUE } else { r == Value::FALSE };
+            let stop = match name {
+                "beforeunload" => !r.is_null() && !r.is_undefined(),
+                _ if args.len() > 1 => r == Value::TRUE,
+                _ => r == Value::FALSE,
+            };
             d.canceled |= stop && d.cancelable;
         })
     } else if vm.is_function(callback) {

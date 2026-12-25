@@ -265,6 +265,11 @@ impl Page {
             let secret = self.state.focus.is_some_and(|n| self.doc.control(n) == Some(Control::Password));
             return if secret { String::new() } else { e.selected().to_owned() };
         }
+        self.marked_text()
+    }
+
+    /// The marked text of the page itself, without its fields and frames.
+    pub(crate) fn marked_text(&self) -> String {
         let Some((tree, _)) = &self.view else { return String::new() };
         let picked: HashMap<Id, Range<usize>> = self.selection.map(|s| self.between(s)).into_iter().flatten().collect();
         if picked.is_empty() {

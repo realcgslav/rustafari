@@ -175,6 +175,9 @@ fn exec_command(vm: &mut Vm, a: Args) -> R {
 fn command_supported(vm: &mut Vm, a: Args) -> R {
     chunks::forward(vm, a, "supports")
 }
+fn command_state(vm: &mut Vm, a: Args) -> R {
+    chunks::forward(vm, a, "state")
+}
 fn caret_position(vm: &mut Vm, a: Args) -> R {
     chunks::forward(vm, a, "caretPosition")
 }
@@ -506,7 +509,7 @@ pub(crate) const METHODS: &[Method] = &[
     ("createRange", 0, create_range), ("createTreeWalker", 1, create_walker), ("createNodeIterator", 1, create_iterator), ("importNode", 1, import_node), ("adoptNode", 1, adopt_node),
     ("getElementsByTagName", 1, element::by_tag), ("getElementsByTagNameNS", 2, element::by_tag_ns), ("getElementsByClassName", 1, element::by_class), ("getElementsByName", 1, by_name), ("hasFocus", 0, has_focus),
     ("write", 0, write), ("writeln", 0, writeln), ("open", 0, open), ("close", 0, close), ("execCommand", 1, exec_command), ("queryCommandSupported", 1, command_supported), ("queryCommandEnabled", 1, command_supported), ("caretPositionFromPoint", 2, caret_position), ("caretRangeFromPoint", 2, caret_range),
-    ("queryCommandState", 1, hidden), ("exitFullscreen", 0, media::exit_full), ("webkitExitFullscreen", 0, media::exit_full), ("exitPointerLock", 0, skip), ("getSelection", 0, get_selection),
+    ("queryCommandState", 1, command_state), ("exitFullscreen", 0, media::exit_full), ("webkitExitFullscreen", 0, media::exit_full), ("exitPointerLock", 0, skip), ("getSelection", 0, get_selection),
 ];
 
 // --- DocumentOrShadowRoot ---

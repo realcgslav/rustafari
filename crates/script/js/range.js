@@ -281,7 +281,7 @@
     deleteFromDocument() { at()?.deleteContents(); }
     containsNode(n, part = false) { return !!at() && (part ? picked.intersectsNode(n) : picked.comparePoint(n, 0) === 0 && picked.comparePoint(n, size(n)) === 0); }
     modify(alter, way, unit) { $.use('modify')(alter, way, unit); }
-    toString() { return at() ? `${picked}` : ''; }
+    toString() { return at() ? $.selectedText() ?? `${picked}` : ''; }
   }
 
   // --- Highlight ---

@@ -74,6 +74,8 @@ pub enum Question {
     Tell,
     Sure,
     Text(String),
+    /// Whether to leave a page that has something unsaved. The browser asks, not a script.
+    Leave,
 }
 
 type Ask = fn(&str, &Question) -> Option<String>;

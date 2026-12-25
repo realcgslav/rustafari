@@ -832,7 +832,7 @@ impl Page {
     }
 
     /// Odkłada stronę do jej komórki na czas `f`, bo skrypty i ramki będą po nią sięgać.
-    pub(super) fn lend<T>(&mut self, f: impl FnOnce() -> T) -> T {
+    pub fn lend<T>(&mut self, f: impl FnOnce() -> T) -> T {
         let Some(cell) = self.cell() else { return f() };
         std::mem::swap(self, &mut cell.borrow_mut().0);
         let out = f();

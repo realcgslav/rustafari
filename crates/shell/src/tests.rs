@@ -858,6 +858,39 @@ fn writing_in_an_editable_element() {
     assert_eq!(html(&mut d, "list"), "<ul><li>a</li><li>b</li></ul><div>c</div> #text1");
 }
 
+/// Back and forth, and bold with its relatives, from keys and from `execCommand`.
+#[test]
+fn taking_changes_back_and_looks_of_text() {
+    let (mut d, _, _) = open("/editor");
+    let text = |d: &mut Driver, id: &str| run(d, &format!("js {id}.innerHTML"));
+    run(&mut d, "js plain.focus()\nkey Ctrl+z\ntype one \ntype two\nkey Enter\ntype x");
+    assert_eq!(text(&mut d, "plain"), "one two<div>x</div>");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "one two");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z\nkey Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "");
+    run(&mut d, "key Ctrl+y\nkey Ctrl+Shift+z\nkey Ctrl+y\nkey Ctrl+y\nkey Ctrl+y");
+    assert_eq!(text(&mut d, "plain"), "one two<div>x</div>");
+    // Something new after going back closes the way forth. What the page changed itself stays.
+    run(&mut d, "key Ctrl+z\ntype y\nkey Ctrl+y\njs plain.append(document.createElement('hr'))\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "one two<div><br></div><hr>");
+
+    // Bold over two paragraphs, a part of it back, and everything taken back.
+    let whole = "<p>one two</p><p>three <b>four</b></p>";
+    run(&mut d, "js rich.focus(); getSelection().setBaseAndExtent(rich.firstChild.firstChild, 4, rich.lastChild.firstChild, 5)\nkey Ctrl+b");
+    assert_eq!(text(&mut d, "rich"), "<p>one <b>two</b></p><p><b>three</b> <b>four</b></p>");
+    assert_eq!(run(&mut d, "js [getSelection() + '', document.queryCommandState('bold'), document.queryCommandState('italic')].join()"), "two\n\nthree,true,false");
+    run(&mut d, "js getSelection().setBaseAndExtent(rich.lastChild.lastChild.firstChild, 1, rich.lastChild.lastChild.firstChild, 3)\nkey Ctrl+b\nkey Ctrl+i\nkey Ctrl+u");
+    assert_eq!(text(&mut d, "rich"), "<p>one <b>two</b></p><p><b>three</b> <b>f</b><i><u>ou</u></i><b>r</b></p>");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z\nkey Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "rich"), whole);
+    // With nothing marked the next letters get the look. A button of the page works on the marked text too.
+    run(&mut d, "js rich.focus(); getSelection().collapse(rich.firstChild.firstChild, 7)\nkey Ctrl+b\ntype ab\nkey Ctrl+b\ntype c");
+    assert_eq!(text(&mut d, "rich"), "<p>one two<b>ab</b>c</p><p>three <b>four</b></p>");
+    assert_eq!(run(&mut d, "js getSelection().selectAllChildren(rich); rich.blur(); [document.execCommand('bold'), document.execCommand('bold'), rich.innerHTML, document.execCommand('undo'), document.execCommand('undo'), document.execCommand('undo'), rich.textContent].join()"),
+        "true,true,<p>one twoabc</p><p>three four</p>,true,true,true,one twothree four");
+}
+
 /// Scripts read margins and padding as lengths, whatever the style says.
 #[test]
 fn computed_margins_are_lengths() {
@@ -1250,7 +1283,7 @@ fn scripts_and_the_user_share_the_selection() {
     run(&mut d, &format!("click {at}"));
     assert_eq!(js(&mut d, "getSelection().type"), "Caret");
     run(&mut d, "key Ctrl+a");
-    assert_eq!(js(&mut d, "ends()"), "one|0|four|4| one two threefour");
+    assert_eq!(js(&mut d, "ends()"), "one|0|four|4|one two three four");
     assert!(js(&mut d, "told").parse::<u32>().unwrap() >= 2);
     js(&mut d, "getSelection().setBaseAndExtent(b.firstChild, 3, a.firstChild, 3)");
     run(&mut d, "wait 100");
@@ -1785,6 +1818,44 @@ fn a_script_waits_for_the_readers_answer() {
         b.answer_question("enough");
     });
     assert_eq!((out.as_str(), times.get()), ("false,false,false", 1));
+}
+
+/// A page with something unsaved may keep the reader, but only when the reader has done something there.
+#[test]
+fn leaving_a_page_with_something_unsaved() {
+    let (mut d, base, _) = open("/busy");
+    let times = Rc::new(Cell::new(0));
+    // The driver takes its own desk away after every wait, so ours is set before each step.
+    let answer = |d: &mut Driver, id: &'static str| {
+        let seen = times.clone();
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| if b.asks() { seen.set(seen.get() + 1); b.answer_question(id) }));
+    };
+    answer(&mut d, "no");
+    js(&mut d, "onbeforeunload = () => 'wait'; 0");
+    run(&mut d, &format!("open {base}/dalej\nopen {base}/busy"));
+    assert_eq!(times.get(), 0, "the reader did nothing there");
+    js(&mut d, "addEventListener('beforeunload', (e) => { e.returnValue = 'wait'; }); 0");
+    run(&mut d, "click 5 600");
+    for step in [&*format!("open {base}/dalej"), "key Ctrl+r", "key Alt+Left", "key Ctrl+q", "key Ctrl+w"] {
+        let before = times.get();
+        answer(&mut d, "no");
+        run(&mut d, step);
+        assert_eq!((times.get(), d.browser.quit), (before + 1, false), "{step}");
+        assert!(d.browser.tab().url().ends_with("/busy"), "{step}");
+    }
+    // Another tab can be closed, and this one asks also from the background.
+    answer(&mut d, "no");
+    run(&mut d, "key Ctrl+t\nkey Ctrl+w");
+    assert_eq!(times.get(), 5);
+    answer(&mut d, "no");
+    d.browser.new_tab(None, true);
+    d.browser.close_others(d.browser.tabs[1].id);
+    assert_eq!((d.browser.tabs.len(), d.browser.at, times.get()), (2, 0, 6), "the page that asks comes to the front");
+    answer(&mut d, "ok");
+    run(&mut d, &format!("open {base}/dalej"));
+    assert_eq!(times.get(), 7);
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    d.browser.meanwhile.desk = None;
 }
 
 #[test]
