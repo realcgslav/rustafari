@@ -3,13 +3,47 @@
 use rf_css::State;
 use rf_dom::{Document, NodeId};
 use rf_net::{Response, Url};
-use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Note, Runtime, Shared, Travel};
+use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Net, Note, Reply, Runtime, Shared, Travel};
 use std::{
     cell::RefCell,
     collections::HashMap,
     rc::{Rc, Weak},
+    sync::Arc,
     time::Duration,
 };
+
+/// Files of the server by their paths. The rest is 404.
+#[derive(Clone, Default)]
+struct Files(Arc<HashMap<String, String>>);
+
+impl Files {
+    fn answer(&self, f: Fetch) -> Reply {
+        let path = f.url.path.split('?').next().unwrap();
+        match self.0.get(path) {
+            _ if f.url.host == "down.example" => Err("no connection".into()),
+            // The HTTP client asks another server for permission.
+            _ if f.url.host == "closed.example" && f.cors => Err("no permission".into()),
+            Some(body) => {
+                let kind = if path.ends_with("js") { "text/javascript" } else { "text/plain" };
+                let headers = vec![("Content-Type".into(), kind.into()), ("Access-Control-Allow-Origin".into(), "*".into())];
+                let body = body.replace("$BODY", &format!("{} {}", f.method, String::from_utf8_lossy(&f.body)));
+                Ok(Response { url: f.url, status: 200, headers, body: body.into_bytes().into() })
+            }
+            None => Ok(Response { url: f.url, status: 404, headers: vec![], body: Vec::new().into() }),
+        }
+    }
+}
+
+impl Net for Files {
+    fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>) {
+        let me = self.clone();
+        std::thread::spawn(move || done(me.answer(f)));
+    }
+    fn abort(&self, _: u64) {}
+    fn fork(&self, _: &Url) -> Arc<dyn Net> {
+        Arc::new(self.clone())
+    }
+}
 
 /// Strona w pamięci: dokument, fokus i odpowiedzi serwera.
 struct Page {
@@ -24,6 +58,7 @@ struct Page {
     motion: rf_css::motion::Handle,
     window: Weak<Window>,
     run: Option<Runtime>,
+    files: Files,
 }
 
 /// Okno karty bez ramek.
@@ -61,13 +96,16 @@ impl Frame for Window {
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None, files: Files::default() }
     }
 }
 
 impl Host for Page {
     fn frame(&self) -> Option<Rc<dyn Frame>> {
         Some(self.window.upgrade()?)
+    }
+    fn net(&self, _: &Url) -> Option<Arc<dyn Net>> {
+        Some(Arc::new(self.files.clone()))
     }
     fn runtime(&self) -> Option<Runtime> {
         self.run.clone()
@@ -229,6 +267,8 @@ fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
     let page = Rc::new(RefCell::new(Page::new()));
     let window = Rc::new(Window(Rc::downgrade(&page)));
     page.borrow_mut().window = Rc::downgrade(&window);
+    let files = Files(Arc::new(files.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()));
+    page.borrow_mut().files = files.clone();
     let agent = Agent::new(false);
     agent.attach(page.clone());
     let run = page.borrow().run.clone().unwrap();
@@ -245,21 +285,12 @@ fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
         let quiet = all.is_empty() && steps.is_empty();
         // Odpowiedzi przychodzą w odwrotnej kolejności, żeby wykryć błędy szeregowania.
         for f in all.into_iter().rev() {
-            let reply = match files.get(&*f.url.path) {
-                _ if f.url.host == "down.example" => Err("brak połączenia".into()),
-                // Zgodę obcego serwera sprawdza klient HTTP.
-                _ if f.url.host == "closed.example" && f.cors => Err("brak zgody serwera".into()),
-                Some(body) => {
-                    let mut headers = vec![("Content-Type".to_owned(), if f.url.path.ends_with("js") { "text/javascript" } else { "text/plain" }.to_owned())];
-                    headers.push(("Access-Control-Allow-Origin".into(), "*".into()));
-                    Ok(Response { url: f.url, status: 200, headers, body: body.replace("$BODY", &format!("{} {}", f.method, String::from_utf8_lossy(&f.body))).into_bytes().into() })
-                }
-                None => Ok(Response { url: f.url, status: 404, headers: vec![], body: Vec::new().into() }),
-            };
-            run.deliver(f.id, reply);
+            let id = f.id;
+            run.deliver(id, files.answer(f));
         }
         match wait {
-            None if quiet && !run.wants_frame() => break,
+            None if quiet && !run.wants_frame() && !run.has_workers() => break,
+            None if quiet => std::thread::sleep(Duration::from_millis(1)),
             Some(t) => std::thread::sleep(t.min(Duration::from_millis(20))),
             None => {}
         }
@@ -289,7 +320,7 @@ fn strony() {
         let files = parts.filter_map(|p| p.split_once('\n')).map(|(k, v)| (k, v.trim_end().to_owned())).collect();
         let t = load(&html, &files);
         let name = path.file_name().unwrap().to_string_lossy();
-        let log: Vec<_> = t.run.take_log().into_iter().filter(|l| !(l.contains("celowy") || l.contains("brak"))).collect();
+        let log: Vec<_> = t.run.take_log().into_iter().filter(|l| !(l.contains("celowy") || l.contains("brak") || l.contains("no connection") || l.contains("no permission"))).collect();
         if !log.is_empty() {
             bad += &format!("{name}: konsola\n  {}\n", log.join("\n  "));
         }
@@ -320,6 +351,27 @@ fn answers_of_observers_survive_a_collection() {
     t.run.frame(t.run.clock());
     t.agent.set_gc_stress(false);
     assert_eq!(t.run.eval("[seen, bad].join()"), Ok("2000,0".into()), "{:?}", t.run.take_log());
+}
+
+/// A page that goes away takes its workers with it, also one that never stops.
+#[test]
+fn workers_end_with_the_page() {
+    let t = load("", &HashMap::new());
+    let made = "w = new Worker(URL.createObjectURL(new Blob(['postMessage(1); for (;;);']))); w.onmessage = () => { w.came = true; }; ''";
+    t.run.eval(made).unwrap();
+    while t.run.eval("!!w.came").unwrap() == "false" {
+        t.run.work(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Every worker holds a copy of the network of its page.
+    let files = t.page.borrow().files.0.clone();
+    assert_eq!(Arc::strong_count(&files), 3);
+    t.run.leave();
+    let start = std::time::Instant::now();
+    while Arc::strong_count(&files) > 2 {
+        assert!(start.elapsed() < Duration::from_secs(5), "the worker still runs");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]

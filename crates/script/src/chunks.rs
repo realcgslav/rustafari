@@ -28,7 +28,7 @@ static CHUNKS: &[Chunk] = &[
         "DOMRectReadOnly DOMRect DOMRectList DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix IntersectionObserver IntersectionObserverEntry ResizeObserver ResizeObserverEntry ResizeObserverSize",
         "rectList svgMatrix layoutTick"
     ),
-    chunk!("location.js", "URL URLSearchParams Location history History", "location hyperlink navigate historyStep importMap importResolve"),
+    chunk!("location.js", "URL URLSearchParams Location history History", "uuid location hyperlink navigate historyStep importMap importResolve"),
     chunk!("console.js", "", "inspect"),
     chunk!(
         "window.js",
@@ -43,6 +43,7 @@ Notification Image Audio Option",
         "timeline animate getAnimations motionTick motionEvents"
     ),
     chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobData blobType blobOf base64"),
+    chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
     chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection highlights createTreeWalker createNodeIterator"),
     chunk!(

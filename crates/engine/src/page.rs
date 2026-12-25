@@ -5,6 +5,7 @@ mod lent;
 mod live;
 mod motion;
 
+pub(crate) use frames::number;
 pub use lent::Lent;
 
 use crate::{
@@ -529,7 +530,7 @@ impl Page {
             let quiet = !self.fetching() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.behind() && !self.kids_behind() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
-                return quiet && wait.is_none() && self.moves_in().is_none();
+                return quiet && wait.is_none() && self.moves_in().is_none() && !self.has_workers();
             }
             if wait == Some(Duration::ZERO) {
                 continue;
@@ -579,6 +580,10 @@ impl Page {
             self.deliver(id, reply);
             return self.outdated();
         }
+        // The next call of `work` finds the mail.
+        if let Done::Mail = e.done {
+            return false;
+        }
         if let Done::FontsLate = e.done {
             let late = self.fonts.as_ref().is_some_and(|f| f.waiting());
             self.reflow |= late;
@@ -620,7 +625,7 @@ impl Page {
                     self.note(rf_script::Note::Fonts);
                 }
             }
-            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Icon(_) | Done::Fetch { .. } => return false,
+            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Mail | Done::Icon(_) | Done::Fetch { .. } => return false,
         }
         true
     }

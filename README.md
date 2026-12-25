@@ -162,7 +162,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 ## What is still missing
 
 - rounded window corners
-- smooth news portals: wp.pl and gazeta.pl still stutter with all their scripts running
+- calm news portals: wp.pl, gazeta.pl and onet.pl now scroll at a median of 16–18 ms between frames, also while their scripts run, but single frames still take 60–200 ms, their consent windows with a blurred background are slow, and wp.pl at rest keeps most of a core busy
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
 - video playback. YouTube now shows its home page and the page of a video, but the video doesn't play, and that page keeps one core busy for more than 12 seconds
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
@@ -227,7 +227,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 29.0 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 18.5 million instructions, 25 MB peak memory; the program is 29.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
