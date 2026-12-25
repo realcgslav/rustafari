@@ -4,7 +4,7 @@ mod common;
 
 use common::{Seen, able, file, until};
 use rf_media::{
-    mse::{Feed, Found},
+    mse::{Feed, Form, Found},
     player::{Player, Ready},
 };
 use std::{sync::Arc, time::Duration};
@@ -34,9 +34,9 @@ fn pieces_of_any_size_play_to_the_end() {
     if !able() {
         return;
     }
-    for (name, webm) in [("frag.mp4", false), ("vp9.webm", true)] {
+    for (name, form) in [("frag.mp4", Form::Mp4), ("vp9.webm", Form::Webm)] {
         let f = Arc::new(Feed::new());
-        let id = f.add(webm);
+        let id = f.add(form);
         let (p, seen) = start(&f);
         let data = file(name);
         assert!(f.append(id, &data[..data.len() / 2]));
@@ -71,7 +71,7 @@ fn buffered_follows_what_is_added_and_removed() {
         return;
     }
     let f = Feed::new();
-    let id = f.add(true);
+    let id = f.add(Form::Webm);
     let data = file("vp9.webm");
     feed(&f, id, &data);
     f.set_ended(true);
@@ -107,17 +107,17 @@ fn garbage_is_an_error_and_a_full_buffer_says_so() {
     if !able() {
         return;
     }
-    for webm in [false, true] {
+    for form in [Form::Mp4, Form::Webm] {
         let f = Feed::new();
-        let id = f.add(webm);
+        let id = f.add(form);
         f.append(id, &[7; 100]);
         assert!(f.parse(id).is_err());
-        let other = f.add(webm);
-        f.append(other, &file(if webm { "frag.mp4" } else { "vp9.webm" }));
+        let other = f.add(form);
+        f.append(other, &file(if form == Form::Webm { "frag.mp4" } else { "vp9.webm" }));
         assert!(f.parse(other).is_err());
     }
     let f = Feed::new();
-    let id = f.add(false);
+    let id = f.add(Form::Mp4);
     let data = file("frag.mp4");
     f.set_sequence(id, true);
     let mut n = 0;
@@ -135,17 +135,50 @@ fn a_better_stream_takes_over_in_the_middle() {
         return;
     }
     let f = Arc::new(Feed::new());
-    let id = f.add(false);
+    let id = f.add(Form::Mp4);
     let first = file("frag.mp4");
     feed(&f, id, &first);
     let (p, _) = start(&f);
     p.play();
     until(&p, |s| s.position > 300_000);
     // The same place again, in another container and with another decoder. The group being played goes on.
-    f.retype(id, true);
+    f.retype(id, Form::Webm);
     feed(&f, id, &file("vp9.webm"));
     f.set_ended(true);
     let s = until(&p, |s| s.ended || s.failure.is_some());
     assert_eq!(s.failure, None);
     assert!(s.dropped < 10 && s.shown > 30, "{s:?}");
+}
+
+/// Frames without a container say nothing about time: each piece follows the one before it.
+#[test]
+fn bare_sound_plays_in_the_order_it_comes() {
+    if !able() {
+        return;
+    }
+    for name in ["a.mp3", "a.aac"] {
+        let whole = file(name);
+        // Its length without the frame that only describes the file.
+        let lone = |data: &[u8], times: usize| {
+            let f = Arc::new(Feed::new());
+            let id = f.add(Form::Bare);
+            f.set_sequence(id, true);
+            (0..times).for_each(|_| feed(&f, id, data));
+            assert_eq!(f.buffered(id).len(), 1, "{name}");
+            (f.buffered(id)[0].1, f)
+        };
+        let (once, _) = lone(&whole, 1);
+        let (thrice, f) = lone(&whole, 3);
+        assert!((1.9..2.3).contains(&once) && (thrice - 3.0 * once).abs() < 0.001, "{name} {once} {thrice}");
+        // A title in front, and rubbish between frames.
+        let title = [&b"ID3\x04\0\0\0\0\x02\x05"[..], &[0xFF; 261]].concat();
+        let (titled, _) = lone(&[&title[..], &[1, 2, 3], &whole].concat(), 1);
+        assert_eq!(titled, once, "{name}");
+        f.set_ended(true);
+        let (p, _) = start(&f);
+        p.seek(5_500_000);
+        p.play();
+        let s = until(&p, |s| s.ended || s.failure.is_some());
+        assert_eq!((s.failure.clone(), s.content.unwrap().audio), (None, true), "{name}");
+    }
 }

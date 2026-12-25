@@ -7,7 +7,9 @@
   const cannot = (what, where, why, name = 'InvalidStateError') => err(`Failed to execute '${what}' on '${where}': ${why}`, name);
   const refuse = (where, name, why) => err(`Failed to set the '${name}' property on '${where}': ${why}`, 'InvalidStateError');
   const number = (v, where, name) => { v = +v; if (!Number.isFinite(v)) throw new TypeError(`Failed to set the '${name}' property on '${where}': The provided double value is non-finite.`); return v; };
-  const webm = (type) => /^\s*(video|audio)\/webm/i.test(type);
+  /** MP3 and AAC without a container say nothing about time, so only the order of the frames counts. */
+  const bare = (type) => /^\s*audio\/(mpeg|aac)\s*(;|$)/i.test(type);
+  const form = (type) => bare(type) ? 2 : /^\s*(video|audio)\/webm/i.test(type) ? 1 : 0;
   const key = {};
 
   class SourceBufferList extends EventTarget {
@@ -28,8 +30,9 @@
 
   class SourceBuffer extends EventTarget {
     /** `#run` changes when what was going on is called off. */
-    #source; #feed; #id; #run = 0; #updating = false; #removing = false; #gone = false; #active = false; #mode = 'segments'; #offset = 0; #start = 0; #end = Infinity; #buffered = null;
-    constructor(k, source, feed, type) { if (k !== key) throw new TypeError('Illegal constructor'); super(); this.#source = source; this.#feed = feed; this.#id = $.feedAdd(feed, webm(type)); }
+    #source; #feed; #id; #run = 0; #updating = false; #removing = false; #gone = false; #active = false; #mode = 'segments'; #offset = 0; #start = 0; #end = Infinity; #buffered = null; #bare = false;
+    constructor(k, source, feed, type) { if (k !== key) throw new TypeError('Illegal constructor'); super(); this.#source = source; this.#feed = feed; this.#id = $.feedAdd(feed, form(type)); this.#kind(type); }
+    #kind(type) { if ((this.#bare = bare(type))) { this.#mode = 'sequence'; $.feedSequence(this.#feed, this.#id, true); } }
     static active(b) { return b.#active; }
     static drop(b) { b.#stop(); b.#gone = true; $.feedDrop(b.#feed, b.#id); }
     #ready(throwing) {
@@ -64,6 +67,7 @@
       if (v !== 'segments' && v !== 'sequence') return;
       const no = (why) => refuse('SourceBuffer', 'mode', why);
       this.#ready(no);
+      if (this.#bare && v === 'segments') throw new TypeError("Failed to set the 'mode' property on 'SourceBuffer': The mode value provided (segments) is invalid for a byte stream format that uses generated timestamps.");
       reopen(this.#source);
       this.#whole(no);
       this.#mode = v;
@@ -139,7 +143,8 @@
       this.#ready((why) => cannot('changeType', 'SourceBuffer', why));
       if (!fits(type)) throw cannot('changeType', 'SourceBuffer', `The type provided ('${type}') is not supported.`, 'NotSupportedError');
       reopen(this.#source);
-      $.feedRetype(this.#feed, this.#id, webm(type));
+      $.feedRetype(this.#feed, this.#id, form(type));
+      this.#kind(type);
     }
   }
   const { active, drop } = SourceBuffer;
@@ -148,7 +153,7 @@
   $.handlers(SourceBuffer.prototype, 'updatestart update updateend error abort');
 
   /** Without a list of codecs nobody can promise anything. */
-  const sure = (type) => /^\s*(video|audio)\/(mp4|webm)\s*;/i.test(type) && /;\s*codecs\s*=\s*"?[^",;]*[^",;\s]/i.test(type) && $.canPlay(type) !== '';
+  const sure = (type) => bare(type) ? $.canPlay(type) !== '' : /^\s*(video|audio)\/(mp4|webm)\s*;/i.test(type) && /;\s*codecs\s*=\s*"?[^",;]*[^",;\s]/i.test(type) && $.canPlay(type) !== '';
   const fits = (type) => sure(type) || /^\s*(video|audio)\/(mp4|webm)\s*$/i.test(type) && $.canPlay(type) !== '';
 
   const all = new WeakMap();
@@ -229,8 +234,10 @@
     const [start, end] = $.feedHighest(s.feed);
     if (v < start) throw refuse('MediaSource', 'duration', 'Setting duration below highest presentation timestamp of any buffered coded frames is disallowed. Instead, first do asynchronous remove(newDuration, oldDuration) on all sourceBuffers, where newDuration < oldDuration.');
     v = Math.max(v, end);
+    // Asked first, because the player may keep the place inside the new length at once.
+    const beyond = s.film.currentTime > v;
     $.feedDuration(s.feed, v);
-    if (s.film.currentTime > v) s.film.currentTime = v;
+    if (beyond) s.film.currentTime = v;
   };
   const broken = (source) => { const { film } = inside.get(source); return !film || film.error !== null; };
   const reopen = (source) => {

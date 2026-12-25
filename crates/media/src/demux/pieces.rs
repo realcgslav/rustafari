@@ -1,8 +1,17 @@
 //! A file that a script hands over in pieces of any size, for Media Source Extensions. Frames come out as soon as their
 //! bytes are there. The tables are read by the same code as in whole files.
 
-use super::{MAX_PACKET, MAX_TABLE, Micros, Packet, Track, broken, bytes::Bytes, mp4::{Listed, Mp4}, webm::{Webm, id}};
+use super::{MAX_PACKET, MAX_TABLE, Micros, Packet, Track, broken, bytes::Bytes, frames::{Head, describes, known}, micros, mp4::{Listed, Mp4}, webm::{Webm, id}};
 use std::{collections::VecDeque, io};
+
+/// What the pieces are pieces of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Form {
+    Mp4,
+    Webm,
+    /// MP3 or AAC with nothing around the frames. They don't say when they should be heard, only their order does.
+    Bare,
+}
 
 /// What has been found in the bytes.
 #[derive(Debug)]
@@ -28,14 +37,24 @@ enum Kind {
     Mp4 { file: Option<Mp4>, list: VecDeque<Listed> },
     /// `held`: packets whose length only the next one will tell. `usual`: the last length seen in each track.
     Webm { file: Option<Box<Webm>>, held: Vec<Option<Packet>>, usual: Vec<Micros>, out: VecDeque<Packet> },
+    /// `last`: the header of the last frame. `clock`: samples since `from`, where the rate last changed. `done`: how much of the
+    /// data has been read. Frames are small, so it isn't moved away after each of them.
+    Bare { last: Option<Head>, clock: i64, from: Micros, done: usize },
 }
+
+/// So many bytes that are no frame may stand between frames.
+const LOST: u64 = 128 << 10;
 
 /// Boxes that may stand between fragments.
 const BOXES: [&[u8; 4]; 20] = [b"ftyp", b"styp", b"moov", b"moof", b"mdat", b"sidx", b"ssix", b"pdin", b"free", b"skip", b"wide", b"meta", b"mfra", b"emsg", b"prft", b"uuid", b"udta", b"meco", b"pssh", b"bloc"];
 
 impl Pieces {
-    pub fn new(webm: bool) -> Pieces {
-        let kind = if webm { Kind::Webm { file: None, held: vec![], usual: vec![], out: VecDeque::new() } } else { Kind::Mp4 { file: None, list: VecDeque::new() } };
+    pub fn new(form: Form) -> Pieces {
+        let kind = match form {
+            Form::Mp4 => Kind::Mp4 { file: None, list: VecDeque::new() },
+            Form::Webm => Kind::Webm { file: None, held: vec![], usual: vec![], out: VecDeque::new() },
+            Form::Bare => Kind::Bare { last: None, clock: 0, from: 0, done: 0 },
+        };
         Pieces { data: vec![], base: 0, skip: 0, until: None, kind }
     }
 
@@ -63,6 +82,7 @@ impl Pieces {
                 held.iter_mut().for_each(|h| *h = None);
                 out.clear();
             }
+            Kind::Bare { done, .. } => *done = 0,
         }
     }
 
@@ -74,7 +94,11 @@ impl Pieces {
 
     /// The next thing whose bytes have all come. Leaves only what is still needed when there is none.
     pub fn next(&mut self) -> io::Result<Option<Piece>> {
-        let found = if matches!(self.kind, Kind::Mp4 { .. }) { self.next_mp4() } else { self.next_webm() };
+        let found = match self.kind {
+            Kind::Mp4 { .. } => self.next_mp4(),
+            Kind::Webm { .. } => self.next_webm(),
+            Kind::Bare { .. } => self.next_bare(),
+        };
         if let Ok(None) = found {
             if let Kind::Mp4 { list, .. } = &self.kind {
                 let needed = list.iter().map(|x| x.offset).min().unwrap_or(u64::MAX).min(self.skip);
@@ -147,6 +171,64 @@ impl Pieces {
             *list = m.list(body, *base).ok_or_else(|| broken("a damaged fragment"))?.into();
             // The samples come after the table, so it can go, but not a byte more.
         }
+    }
+
+    fn next_bare(&mut self) -> io::Result<Option<Piece>> {
+        let Pieces { data, base, skip, kind: Kind::Bare { last, clock, from, done }, .. } = self else { return Ok(None) };
+        *done = ((*skip).saturating_sub(*base) as usize).min(data.len()).max(*done);
+        // How many bytes were no frame.
+        let mut lost = 0;
+        let found = loop {
+            let b = &data[*done..];
+            // As long as the longest header.
+            if b.len() < 10 {
+                break Ok(None);
+            }
+            if b[..3] == *b"ID3" {
+                let len = 10 + b[6..10].iter().fold(0, |n, v| n << 7 | (*v as u64 & 127)) + if b[5] & 16 != 0 { 10 } else { 0 };
+                *skip = *base + *done as u64 + len;
+                *done = done.saturating_add(len as usize).min(data.len());
+                continue;
+            }
+            if b[..3] == *b"TAG" {
+                *skip = *base + *done as u64 + 128;
+                *done = (*done + 128).min(data.len());
+                continue;
+            }
+            let Some(h) = known(b) else {
+                (*done, lost) = (*done + 1, lost + 1);
+                if lost > LOST {
+                    break Err(broken("this is neither MP3 nor AAC"));
+                }
+                continue;
+            };
+            if b.len() < h.size as usize {
+                break Ok(None);
+            }
+            if !last.as_ref().is_some_and(|l| (l.codec, l.rate, l.channels) == (h.codec, h.rate, h.channels)) {
+                if let Some(l) = last.replace(h) {
+                    (*from, *clock) = (from.saturating_add(micros(*clock, l.rate)), 0);
+                }
+                let track = Track { rate: h.rate, channels: h.channels, ..Track::new(h.codec) };
+                break Ok(Some(Piece::Head { tracks: vec![track], duration: None }));
+            }
+            let frame = &b[..h.size as usize];
+            *done += frame.len();
+            // A frame that describes the file is silent.
+            if describes(&h, frame) {
+                continue;
+            }
+            let time = from.saturating_add(micros(*clock, h.rate));
+            *clock += h.samples as i64;
+            let length = from.saturating_add(micros(*clock, h.rate)) - time;
+            break Ok(Some(Piece::Frame { packet: Packet { track: 0, time, length, key: true, data: frame.to_vec() }, order: time }));
+        };
+        if *done > data.len() / 2 || matches!(found, Ok(None)) {
+            data.drain(..*done);
+            *base += *done as u64;
+            *done = 0;
+        }
+        found
     }
 
     fn next_webm(&mut self) -> io::Result<Option<Piece>> {
