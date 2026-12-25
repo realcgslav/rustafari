@@ -12,7 +12,7 @@ use crate::{
 use rf_css::{
     Style,
     selector::Pseudo,
-    style::{Display, Float, Position, Size},
+    style::{Display, Float, Position, Size, TextTrim},
 };
 use rf_dom::{FastMap, NodeId};
 use std::{
@@ -194,6 +194,8 @@ fn relay(tree: &mut Tree, ask: &mut crate::Ask, part: &Part) -> Option<Option<Ve
     let odd = |&i: &Id| {
         let b = &tree.boxes[i];
         b.is_columns() || b.kind == Kind::Inline && b.style.position != Position::Static || matches!(b.kind, Kind::Turn(_) | Kind::Ruby) || !b.placed && b.kind != Kind::Inline
+            // Such a block cuts the first and the last line even when they are deep in it.
+            || !free && b.style.rare.text_trim != TextTrim::None
     };
     // The first letter of a block around may be in here.
     let lettered = !free && tree.boxes[id].widget == Widget::None && ask.cascade.knows(Pseudo::FirstLetter);
