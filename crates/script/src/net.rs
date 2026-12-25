@@ -1,7 +1,7 @@
 //! Żądania skryptów: pochodzenie, CORS i oddawanie odpowiedzi.
 
 use crate::{
-    enter,
+    Agent, Reader, enter,
     flow::{Flow, Handset, Sip, Tap, Wire},
     host::{Fetch, Reply, Socket, trustworthy},
     scripts,
@@ -11,6 +11,7 @@ use crate::{
 use rf_js::{Args, Value, Vm};
 use rf_net::{Credentials, News, REFUSED, Redirects, Response, Url, is_simple, listed};
 use std::{
+    cell::Cell,
     sync::{
         Arc,
         mpsc::{Receiver, RecvTimeoutError, channel},
@@ -28,6 +29,53 @@ pub(crate) struct Line {
 /// The longest that one task may wait for such requests altogether. Other browsers wait without end. Chrome once had a limit
 /// of 10 s by mistake, and pages with slow servers broke.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// All tabs run on one thread, so a page that nobody looks at holds up the one being read. It gets this much, and all such
+/// pages together no more than this either.
+const UNSEEN: Duration = Duration::from_secs(1);
+/// What was used comes back this many times slower, which is also the share of the time that hidden pages can take at most.
+const SLOWER: u32 = 10;
+/// A page that has used all of it gets nothing until it has asked for nothing for so long.
+const QUIET: Duration = Duration::from_secs(10);
+
+/// How much of [`UNSEEN`] has been used.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Share {
+    used: Duration,
+    at: Option<Instant>,
+}
+
+impl Share {
+    /// What still counts as used, when the last `busy` of the time was spent waiting.
+    fn used(self, busy: Duration) -> Duration {
+        let rested = self.at.map_or(Duration::ZERO, |t| t.elapsed().saturating_sub(busy));
+        self.used.saturating_sub(rested / SLOWER)
+    }
+    fn left(self) -> Duration {
+        UNSEEN.saturating_sub(self.used(Duration::ZERO))
+    }
+    fn take(self, time: Duration) -> Share {
+        Share { used: self.used(time) + time, at: Some(Instant::now()) }
+    }
+}
+
+thread_local! {
+    /// What the hidden pages of all tabs have used together.
+    static ALL: Cell<Share> = Cell::default();
+}
+
+/// Whether a page may stop for a synchronous request now.
+fn may_wait(a: &Agent) -> bool {
+    if a.reader() != Reader::Elsewhere {
+        return true;
+    }
+    if a.barred.get().is_some_and(|t| t.elapsed() < QUIET) {
+        a.barred.set(Some(Instant::now()));
+        return false;
+    }
+    a.barred.set(None);
+    !ALL.get().left().is_zero()
+}
+
 /// How often the reader is looked after meanwhile.
 const LOOK: Duration = Duration::from_millis(8);
 
@@ -215,12 +263,16 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let f = Fetch { id, url: u, method, headers, body, cors: !blind, credentials, asks, redirects, urgent: false, flow };
     let who = Waiting::Js { call, blind, strict: credentials == Credentials::Include, tap };
     if sync && w.worker.get().is_none() {
+        let agent = w.agent.upgrade().expect("the engine runs");
+        if !may_wait(&agent) {
+            return refuse(vm, "A page that nobody looks at has waited too long for synchronous requests.");
+        }
         let from = Url::parse("about:blank").expect("an address");
         let Some(net) = w.host.borrow().net(&from) else { return refuse(vm, "There is no network here.") };
         w.waiting.borrow_mut().insert(id, who);
         let (tell, answer) = channel();
         net.fetch(f, Box::new(move |r| _ = tell.send(r)));
-        *w.agent.upgrade().expect("the engine runs").line.borrow_mut() = Some(Line { answer, _net: net });
+        *agent.line.borrow_mut() = Some(Line { answer, _net: net });
         return Ok(Value::num(id as f64));
     }
     send(vm, f, who);
@@ -246,14 +298,25 @@ pub(crate) fn wait(vm: &mut Vm, a: Args) -> R {
     } else {
         let agent = w.agent.upgrade().expect("the engine runs");
         let Some(line) = agent.line.take() else { return Ok(Value::FALSE) };
-        let (began, left) = (Instant::now(), PATIENCE.saturating_sub(agent.waited.get()));
-        let gone = || agent.parting.get() || crate::GONE.get().is_some_and(|f| f());
+        let mut last = Instant::now();
+        // Counts the time since the last call, and says how much is left. The reader may come and go during one request.
+        let mut count = || {
+            let time = std::mem::replace(&mut last, Instant::now()).elapsed();
+            agent.waited.set(agent.waited.get() + time);
+            let left = PATIENCE.saturating_sub(agent.waited.get());
+            match agent.reader() {
+                Reader::Leaving => None,
+                Reader::Here => Some(left),
+                Reader::Elsewhere => {
+                    agent.share.set(agent.share.get().take(time));
+                    ALL.set(ALL.get().take(time));
+                    Some(left.min(agent.share.get().left()).min(ALL.get().left()))
+                }
+            }
+        };
         let reply = vm.apart(|| {
             loop {
-                if gone() {
-                    return Some(Err("The page is being left".into()));
-                }
-                let rest = left.saturating_sub(began.elapsed());
+                let Some(rest) = count() else { return Some(Err("The page is being left".into())) };
                 match line.answer.recv_timeout(rest.min(LOOK)) {
                     Ok(r) => return Some(r),
                     Err(RecvTimeoutError::Disconnected) => return Some(Err("Failed to fetch".into())),
@@ -262,9 +325,13 @@ pub(crate) fn wait(vm: &mut Vm, a: Args) -> R {
                 }
             }
         });
-        agent.waited.set(agent.waited.get() + began.elapsed());
+        count();
         if reply.is_none() {
-            w.print("error", &format!("A script waited {} s for synchronous requests, and gets no more time", PATIENCE.as_secs()));
+            // Another page may have used the patience up, and that is not held against this one.
+            if agent.reader() == Reader::Elsewhere && agent.share.get().left() < LOOK {
+                agent.barred.set(Some(Instant::now()));
+            }
+            w.print("error", "A script waited too long for synchronous requests, and gets no more time");
         }
         reply
     };

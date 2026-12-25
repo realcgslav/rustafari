@@ -13,7 +13,7 @@ use crate::{
     popup::{Kind, Popup},
     ui,
 };
-use rf_engine::{Lent, Page, Question, Rect};
+use rf_engine::{Lent, Page, Question, Reader, Rect};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -80,12 +80,16 @@ pub fn ask(text: &str, q: &Question) -> Option<String> {
     b.0.as_mut()?.ask(text, q)
 }
 
-/// Whether the reader is leaving the page whose script is running.
-pub fn gone() -> bool {
-    let Some(b) = PARKED.take() else { return false };
-    let gone = b.meanwhile.gone || b.quit;
+/// Where the reader is while a page's script is running.
+pub fn reader() -> Option<Reader> {
+    let b = PARKED.take()?;
+    let at = match &b.meanwhile.running {
+        _ if b.meanwhile.gone || b.quit => Reader::Leaving,
+        Some(r) if r.0 != b.tab().id || b.is_covered() => Reader::Elsewhere,
+        _ => Reader::Here,
+    };
     PARKED.set(Some(b));
-    gone
+    Some(at)
 }
 
 /// Puts the browser back in its place, also when something fails on the way.

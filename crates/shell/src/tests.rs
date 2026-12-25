@@ -775,6 +775,86 @@ fn waiting_for_a_server_has_an_end() {
     assert_eq!(js(&mut d, "1 + 1"), "2", "the page lives on");
 }
 
+/// All tabs share a thread, so a page that nobody looks at must not hold up the one being read. The server here never answers.
+/// Both hidden tabs ask for as long as they can, and then one of them asks politely.
+#[test]
+fn a_hidden_page_waits_for_a_second() {
+    let (mut d, base, _) = open("/busy");
+    d.browser.meanwhile.desk = Some(Rc::new(|_, _| {}));
+    let greedy = "ask = (u) => { const x = new XMLHttpRequest, t = performance.now(); x.open('GET', u, false); let r; try { x.send(); r = x.responseText } catch (e) { r = e.name } asked.push([r, performance.now() - t]); return r }; asked = []; again = setInterval(() => { for (let i = 0; i < 20; i++) ask('/nap/60000') }, 10); 0";
+    let watched = "last = performance.now(); gaps = []; setInterval(() => { const t = performance.now(); gaps.push(t - last); last = t }, 10); 0";
+    for _ in 0..2 {
+        run(&mut d, &format!("open {base}/busy"));
+        // The timer begins after the tab is hidden.
+        js(&mut d, &format!("setTimeout(() => {{ {greedy} }}, 300); 0"));
+        d.browser.new_tab(None, true);
+    }
+    run(&mut d, &format!("open {base}/busy"));
+    js(&mut d, watched);
+    run(&mut d, "watch 8");
+    let still: f32 = js(&mut d, "gaps.filter((g) => g > 60).reduce((a, b) => a + b, 0)").parse().unwrap();
+    let longest: f32 = js(&mut d, "Math.max(...gaps)").parse().unwrap();
+    println!("the timer in front stood still for {still} ms, at most {longest} ms at once");
+    assert!(longest > 500.0, "nobody waited: {longest}");
+    assert!(longest < 1500.0 && still < 2600.0, "{longest} {still}");
+    // A page in front has all its patience at once, and a polite one gets an answer in the background later.
+    d.browser.switch(0);
+    assert_eq!(js(&mut d, "clearInterval(again); ask('/nap/1500')"), "slept");
+    js(&mut d, "asked = []; setTimeout(() => ask('/nap/20'), 11500); 0");
+    d.browser.switch(2);
+    run(&mut d, "watch 13");
+    d.browser.switch(0);
+    assert_eq!(js(&mut d, "asked[0][0]"), "slept");
+}
+
+/// The reader goes elsewhere while a page waits: to another tab, to a new one, or behind another window. A frame of another
+/// origin follows the page around it.
+#[test]
+fn a_wait_ends_soon_after_the_reader_goes_away() {
+    let ways: [fn(&mut Browser); 3] = [|b| b.switch(1), |b| b.new_tab(None, true), |b| b.cover(true)];
+    for (i, away) in ways.into_iter().enumerate() {
+        for framed in [false, true] {
+            // Every thread has patience of its own, and here one test would use up that of the next.
+            std::thread::spawn(move || {
+                let (mut d, base, _) = open("/busy");
+                d.browser.new_tab(None, false);
+                let ask = format!("const x = new XMLHttpRequest; x.open('GET', '{base}/nap/60000', false); try {{ x.send() }} catch (e) {{ told = e.name }}");
+                js(&mut d, "out = []; told = ''; onmessage = (e) => { if (e.data == 'ready') ready = 1; else told = e.data }; ready = 0; 0");
+                if framed {
+                    js(&mut d, &format!("const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = `<script>let told; onmessage = () => {{ {ask}; parent.postMessage(told + origin, '*') }}; parent.postMessage('ready', '*')</script>`; document.body.prepend(f); 0"));
+                    until(&mut d, "ready");
+                    js(&mut d, "setTimeout(() => document.querySelector('iframe').contentWindow.postMessage(1, '*'), 50); 0");
+                } else {
+                    js(&mut d, &format!("setTimeout(() => {{ {ask} }}, 50); 0"));
+                }
+                let (left, waiting) = (Rc::new(Cell::new(None)), d.browser.meanwhile.waiting.clone());
+                let (at, start) = (left.clone(), Instant::now());
+                waiting.store(true, Ordering::Relaxed);
+                d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+                    if !b.glancing() && b.in_script() && start.elapsed() > Duration::from_millis(1500) && at.get().is_none() {
+                        at.set(Some(Instant::now()));
+                        away(b);
+                    }
+                }));
+                while left.get().is_none() {
+                    assert!(start.elapsed() < Duration::from_secs(20), "nobody waited");
+                    d.browser.tick(Instant::now());
+                }
+                let after = left.get().unwrap().elapsed();
+                println!("way {i}, frame {framed}: the wait went on for {after:?}");
+                assert!((900..1500).contains(&after.as_millis()), "{after:?}");
+                d.browser.cover(false);
+                d.browser.switch(0);
+                d.browser.meanwhile.desk = None;
+                until(&mut d, "told");
+                assert_eq!(js(&mut d, "told"), if framed { "NetworkErrornull" } else { "NetworkError" });
+            })
+            .join()
+            .unwrap();
+        }
+    }
+}
+
 /// A layout asked for by a script is one long piece of work, and the page still moves under the reader's fingers.
 #[test]
 fn the_reader_scrolls_during_a_layout() {

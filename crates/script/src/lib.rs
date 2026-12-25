@@ -110,11 +110,23 @@ pub fn on_ask(f: Ask) {
     let _ = ASK.set(f);
 }
 
-static GONE: OnceLock<fn() -> bool> = OnceLock::new();
+/// Where the reader is while a script runs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Reader {
+    /// In front of the page.
+    Here,
+    /// The page is in a hidden tab, or its window is covered.
+    Elsewhere,
+    /// About to close the page or to leave it, so its script should wait for nothing more.
+    Leaving,
+}
 
-/// `f` says whether the reader is leaving the page whose script runs, so that the script should wait for nothing more.
-pub fn on_gone(f: fn() -> bool) {
-    let _ = GONE.set(f);
+type Where = fn() -> Option<Reader>;
+static READER: OnceLock<Where> = OnceLock::new();
+
+/// `f` says where the reader is now, or `None` when only the last [`Agent::show`] can tell.
+pub fn on_reader(f: Where) {
+    let _ = READER.set(f);
 }
 
 static RELEASED: OnceLock<fn()> = OnceLock::new();
@@ -159,6 +171,10 @@ pub struct Agent {
     line: RefCell<Option<net::Line>>,
     /// How long the present task has been waiting for such requests.
     waited: Cell<Duration>,
+    /// What the pages of the tab have used of the patience for those that nobody looks at.
+    share: Cell<net::Share>,
+    /// They used all of it, and this is when they last asked for more.
+    barred: Cell<Option<Instant>>,
     /// The page is being told that it goes away, and must not hold the reader with a request.
     parting: Cell<bool>,
 }
@@ -177,7 +193,7 @@ impl Agent {
         vm.set_memory_limit(MEMORY);
         vm.set_clone_error(messages::clone_error);
         scripts::setup(&mut vm);
-        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default(), line: RefCell::default(), waited: Cell::default(), parting: Cell::default() })
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default(), line: RefCell::default(), waited: Cell::default(), share: Cell::default(), barred: Cell::default(), parting: Cell::default() })
     }
 
     /// Tells the pages of a tab whether the reader can see them. The timers of a hidden one rest, unless it plays a sound.
@@ -185,6 +201,16 @@ impl Agent {
         self.slow.set(!visible && !sound);
         if self.hidden.replace(!visible) == visible {
             self.each().for_each(|w| w.timers.borrow_mut().shown());
+        }
+    }
+
+    /// Where the reader is, for all the pages of the tab: a frame of any origin is seen just like the page around it.
+    fn reader(&self) -> Reader {
+        match READER.get().and_then(|f| f()) {
+            _ if self.parting.get() => Reader::Leaving,
+            Some(r) => r,
+            None if self.hidden.get() => Reader::Elsewhere,
+            None => Reader::Here,
         }
     }
 
