@@ -283,7 +283,8 @@ pub enum ErrKind {
 pub struct Ic {
     pub key: PropKey,
     pub shape: u32,
-    /// The object of the prototype chain that holds the value; none means the object itself.
+    /// The object of the prototype chain that holds the value; none means the object itself, and [`ABSENT`] that no
+    /// object has it.
     pub holder: ObjId,
     pub slot: u32,
     /// `Heap::proto_epoch` at which the prototype chain was checked.
@@ -291,6 +292,9 @@ pub struct Ic {
     /// When writing: the class after adding the field.
     pub next: u32,
 }
+
+/// See [`Ic::holder`].
+pub const ABSENT: ObjId = ObjId(NONE - 1);
 
 impl Ic {
     pub fn new(key: PropKey) -> Ic {

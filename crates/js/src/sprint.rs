@@ -7,13 +7,13 @@
 
 use crate::atoms;
 use crate::builtins::I;
-use crate::code::{Cond, Ic, Op, R};
-use crate::heap::{Heap, NONE, StrData, W, WEC};
+use crate::code::{ABSENT, Cond, Ic, Op, R};
+use crate::heap::{ACC, Heap, NONE, StrData, W, WEC};
 use crate::interp::{F_CTOR, F_RUN, Frame, LEX, Realm, Turn, Vm, WINDOW, lit};
 use crate::number::to_int32;
 use crate::object::{Kind, Native, Obj, Slots, Throw};
 use crate::string::{INLINE, JsStr, MAX_LEN, View};
-use crate::value::{PropKey, Value};
+use crate::value::{ObjId, PropKey, Value};
 use std::cell::Cell;
 
 impl Realm {
@@ -109,10 +109,12 @@ impl Heap {
             Value::EMPTY
         } else if c.holder.is_none() {
             ob.slots[c.slot as usize]
-        } else if c.epoch == self.proto_epoch {
-            self.objs[c.holder.0].slots[c.slot as usize]
-        } else {
+        } else if c.epoch != self.proto_epoch {
             Value::EMPTY
+        } else if c.holder == ABSENT {
+            Value::UNDEFINED
+        } else {
+            self.objs[c.holder.0].slots[c.slot as usize]
         }
     }
     /// The environment `depth` levels up.
@@ -248,6 +250,38 @@ impl Vm {
                 self.heap.objs[o.0].slots[slot as usize] = r!(val);
                 return true;
             }
+            Op::SetElem { obj, key, val } => {
+                let Some(o) = r!(obj).as_obj() else { return false };
+                return self.quick_put(o, r!(key), r!(val));
+            }
+            Op::MapArgs { args } => {
+                if let Some(o) = r!(args).as_obj()
+                    && let Kind::Arguments(a) = &mut self.heap.objs[o.0].kind
+                {
+                    let slots = &self.cur.code.param_slots;
+                    a.env = self.cur.env;
+                    a.slots = slots[..slots.len().min(a.elems.len())].to_vec();
+                }
+                return true;
+            }
+            Op::In { dst, a, b } => {
+                let Some(mut o) = r!(b).as_obj() else { return false };
+                let Some(key) = self.quick_key(r!(a)) else { return false };
+                let found = loop {
+                    let ob = &self.heap.objs[o.0];
+                    if !matches!(ob.kind, Kind::Ordinary) {
+                        return false;
+                    }
+                    if self.heap.find(ob.shape, key).is_some() {
+                        break true;
+                    }
+                    match self.heap.proto_of(o).some() {
+                        Some(p) => o = p,
+                        None => break false,
+                    }
+                };
+                (dst, Value::bool(found))
+            }
             Op::Typeof { dst, src } => (dst, Value::str(self.type_of(r!(src)).str())),
             Op::Add { dst, a, b } => {
                 let (a, b) = (r!(a), r!(b));
@@ -355,14 +389,46 @@ impl Vm {
         if !matches!(ob.kind, Kind::Ordinary) {
             return None;
         }
-        let key = match (k.as_str(), k.as_sym(), k.as_int()) {
-            (Some(s), ..) => self.heap.known_key(s)?,
-            (_, Some(s), _) => PropKey(s),
-            (.., Some(i)) if i >= 0 => PropKey::index(i as u32),
-            _ => return None,
-        };
+        let key = self.quick_key(k)?;
         let v = ob.slots[self.heap.find(ob.shape, key)?.0 as usize];
         if v.is_accessor() { None } else { Some(v) }
+    }
+    /// The key that a value is without conversion, unless a string has to be looked up first.
+    fn quick_key(&self, k: Value) -> Option<PropKey> {
+        match (k.as_str(), k.as_sym(), k.as_int()) {
+            (Some(s), ..) => self.heap.known_key(s),
+            (_, Some(s), _) => Some(PropKey(s)),
+            (.., Some(i)) if i >= 0 => Some(PropKey::index(i as u32)),
+            _ => None,
+        }
+    }
+    /// Writes a field of an ordinary object under a computed key, or adds one that no prototype knows.
+    fn quick_put(&mut self, o: ObjId, k: Value, v: Value) -> bool {
+        let Some(key) = self.quick_key(k) else { return false };
+        let ob = &self.heap.objs[o.0];
+        if !matches!(ob.kind, Kind::Ordinary) {
+            return false;
+        }
+        if let Some((slot, flags)) = self.heap.find(ob.shape, key) {
+            if flags & (W | ACC) != W {
+                return false;
+            }
+            self.heap.store(o, v).slots[slot as usize] = v;
+            return true;
+        }
+        if ob.flags & Obj::EXTENSIBLE == 0 {
+            return false;
+        }
+        let mut above = self.heap.proto_of(o);
+        while let Some(p) = above.some() {
+            let ob = &self.heap.objs[p.0];
+            if !matches!(ob.kind, Kind::Ordinary) || self.heap.find(ob.shape, key).is_some() {
+                return false;
+            }
+            above = self.heap.proto_of(p);
+        }
+        self.heap.add_prop(o, key, v, WEC);
+        true
     }
     /// Joins the texts of primitive values.
     fn quick_concat(&mut self, parts: &[Value]) -> Option<Value> {
@@ -706,10 +772,14 @@ impl Vm {
                 }
                 Op::GetLength { dst, obj, .. } => {
                     let v = r!(obj);
-                    r!(dst) = if let Some(o) = v.as_obj()
-                        && let Kind::Array(a) = &heap.objs[o.0].kind
-                    {
-                        Value::int(a.len() as i32)
+                    r!(dst) = if let Some(o) = v.as_obj() {
+                        let ob = &heap.objs[o.0];
+                        match &ob.kind {
+                            Kind::Array(a) => Value::int(a.len() as i32),
+                            // `length` of `arguments` is the first field.
+                            Kind::Arguments(_) if realm.args_shapes.contains(&ob.shape) => ob.slots[0],
+                            _ => stop!(),
+                        }
                     } else if let Some(s) = v.as_str() {
                         Value::int(heap.str_len(s) as i32)
                     } else {
@@ -726,11 +796,14 @@ impl Vm {
                             v
                         }
                         Kind::Typed(t) if let Some(v) = heap.typed_fast(t, i as usize) => v,
+                        Kind::Arguments(a) if a.elems.get(i as usize).is_some_and(|v| !v.is_empty()) => {
+                            heap.arg_value(a, i as usize)
+                        }
                         _ => quick!(op),
                     };
                 }
-                Op::SetElem { obj, key, val } => {
-                    let (Some(o), Some(i)) = (r!(obj).as_obj(), r!(key).as_int()) else { stop!() };
+                op @ Op::SetElem { obj, key, val } => {
+                    let (Some(o), Some(i)) = (r!(obj).as_obj(), r!(key).as_int()) else { quick!(op) };
                     let (i, v) = (i as usize, r!(val));
                     let known = heap.stored(o, v);
                     let ob = heap.objs.open(known);
@@ -853,6 +926,8 @@ impl Vm {
                 | Op::Concat { .. }
                 | Op::GetIter { is_async: false, .. }
                 | Op::ArraySpread { .. }
+                | Op::MapArgs { .. }
+                | Op::In { .. }
                 | Op::InstanceOf { .. }) => quick!(op),
                 Op::RequireObj { src } => {
                     if r!(src).is_nullish() {
@@ -997,7 +1072,6 @@ impl Vm {
                 | Op::Delete { .. }
                 | Op::DeleteSuper
                                 | Op::Exp { .. }
-                | Op::In { .. }
                 | Op::CallSpread { .. }
                 | Op::NewSpread { .. }
                 | Op::SuperCall { .. }
@@ -1020,8 +1094,7 @@ impl Vm {
                 | Op::SetFields { .. }
                 | Op::RegExp { .. }
                 | Op::TemplateObj { .. }
-                                | Op::MapArgs { .. }
-                | Op::ImportMeta { .. }
+                                | Op::ImportMeta { .. }
                 | Op::ImportCall { .. }
                 | Op::GetIter { is_async: true, .. }
                                 | Op::IterCall { .. }

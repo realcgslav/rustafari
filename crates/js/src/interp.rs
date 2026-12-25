@@ -1356,6 +1356,7 @@ impl Vm {
                     | Op::LoadCallee { .. }
                     | Op::LoadNewTarget { .. }
                     | Op::StoreEnv { .. }
+                    | Op::MapArgs { .. }
                     | Op::PushEnv { .. }
                     | Op::PopEnv { .. }
                     | Op::CopyEnv
@@ -1487,15 +1488,6 @@ impl Vm {
                         if v.is_nullish() {
                             let t = self.brief(v);
                             return Err(self.type_error(&format!("Cannot destructure '{t}' as it is {t}.")));
-                        }
-                    }
-                    Op::MapArgs { args } => {
-                        if let Some(o) = r!(args).as_obj()
-                            && let Kind::Arguments(a) = &mut self.heap.objs[o.0].kind
-                        {
-                            a.env = self.cur.env;
-                            a.slots = code.param_slots.clone();
-                            a.slots.truncate(a.elems.len());
                         }
                     }
                     Op::ImportMeta { dst } => r!(dst) = self.import_meta_object()?,
@@ -2020,6 +2012,11 @@ impl Vm {
             }
             o = self.heap.proto_of(o);
             if o.is_none() {
+                // Fields that some objects lack are read all the time to check whether they are there.
+                if matches!(self.heap.objs[start.0].kind, Kind::Ordinary) && !self.heap.shapes[shape].dict {
+                    let epoch = self.heap.proto_epoch;
+                    self.heap.remember(ic, Ic { shape, holder: ABSENT, epoch, ..Ic::new(key) });
+                }
                 return Ok(self.absent(v, key));
             }
             if self.heap.objs[o.0].flags & Obj::LAZY != 0 && is_fn_prop(key) {

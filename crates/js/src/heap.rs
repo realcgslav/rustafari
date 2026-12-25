@@ -18,7 +18,7 @@
 use crate::atoms;
 use crate::bigint::BigInt;
 use crate::code::{Ic, Template};
-use crate::object::{Kind, Obj, Slots};
+use crate::object::{ArgsData, Kind, Obj, Slots};
 use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
@@ -1095,6 +1095,13 @@ impl Heap {
 
     /// The fields of an ordinary object whose own names are all enumerable strings that don't look like numbers, so
     /// they are already in the order in which scripts see them.
+    /// An element of the object `arguments`, perhaps tied to a parameter.
+    pub fn arg_value(&self, a: &ArgsData, i: usize) -> Value {
+        match a.slots.get(i) {
+            Some(&s) if s != u16::MAX => self.envs[a.env].vars[s as usize],
+            _ => a.elems[i],
+        }
+    }
     /// The fields of an ordinary object, unless some were deleted or it serves as a dictionary.
     pub fn fields(&self, o: ObjId) -> Option<&[(PropKey, u8)]> {
         let ob = &self.objs[o.0];
