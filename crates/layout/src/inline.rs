@@ -1985,8 +1985,8 @@ impl Layout<'_> {
                     open.pop();
                 }
                 Piece::Atomic(b) => {
-                    if self.tree.boxes[*b].clamped {
-                        // Ślad po `text-overflow` z poprzedniego układu.
+                    if self.tree.boxes[*b].clamped && !self.tree.boxes[id].clamped {
+                        // What `text-overflow` hid in the previous layout. In a hidden box everything stays hidden.
                         self.show(*b);
                     }
                     let bx = &self.tree.boxes[*b];

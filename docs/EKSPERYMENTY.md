@@ -2993,7 +2993,7 @@ What remains are 50 ms at the beginning of a layout with new sheets, before it b
 
 **What a page can nest.** 40 pages that call themselves through the browser's own code: clicks, events, focus, custom elements, frames, `document.write`, getters, sorting with a function that sorts, and so on. Scripts stop at the engine's own limit everywhere. Four things ended the whole program with a stack overflow: about 400 frames made by a function that calls itself for each of them, and 20,000 nested rules, `calc()` or `:not()` in CSS. Frames now go 64 deep, brackets in CSS 200. Conditions of `@supports` have the same limit. The page's scripts no longer run in the middle of drawing either: at the end of a glide, while a selection pulls the page, and when the window changes its size. A script that measured something there led back to the window that was being drawn, and that is a panic.
 
-Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s.
+Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s. (The first is mended in section 128.)
 
 **Ten minutes in a hidden window** on each page: fingers, held arrows, letters in the address bar and Home, 25 rounds. No crash and no panic in any of them.
 
@@ -3043,7 +3043,21 @@ Single runs, on a computer busy with other work (load 15 to 25). `getVideoPlayba
 
 **What else pages may miss.** The same question asked for every class of Chromium found 791 members missing from 118 of our prototypes. Part of them are values we have, only in the wrong place.
 
-## 128. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
+## 128. Hangs, a crash and wrong places that random changes found
+
+A search over random documents, each changed step by step, compares the layout and the picture after every change with those made from the start. It was written for another work, but these faults were on main as well. Each has a test of its own that fails without the fix.
+
+- **A page of four lines hung the browser**: columns in columns, with forced breaks around them. The outer columns were made higher and higher for content that no height could help. A row now knows when it is bound by a forced break. The heights are the same as Chromium's.
+- **Three containers of columns in each other hung it too**, without any forced breaks. At some height nothing got to the last row of the innermost one, and that row was made higher for ever. The height is now Chromium's, but the innermost columns still start one column later than there, and spill over at the end.
+- **Thousands of nested `<div>` hung it**: more than 25 s for 5,000. Which margins meet was worked out again at every depth, for everything below. Now it is remembered for boxes with children, and forgotten when their content changes. The test counts boxes looked at: twice the depth is twice the work, in nine kinds of nesting.
+- **A crash**: `transform` on an inline element in columns, with something positioned in it.
+- Columns in a button made the columns around the button lose their list of columns.
+- A box with a `column-span: all` inside kept a width measured with other columns. The first fix for it was wrong the other way round: a width measured without columns stayed when they came. The search found that as well.
+- A list marker hidden by `line-clamp` came back, and `top: 10%` spoiled the last baseline of what the box is in.
+- Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
+- A `<body>` that got its first background from a change of colours alone left the page white.
+
+## 129. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
 
 **The survey.** 24 pages (news, shops, maps, front pages of mail, video) were opened here and in Chromium, with the names a page
 touches counted there. Nothing was accepted, logged into or worked around; shops behind a wall against bots were left alone.
@@ -3105,7 +3119,7 @@ seeds found another fault: a place in a text is a number of bytes, and when a pa
 letters, the place fell inside a letter and the browser crashed. Now it goes back to the letter that is there. After that 6,000 other seeds
 ran without a panic. The suite runs 60 (`SEEDS` and `FROM` choose others).
 
-## 129. Google's editors, and attributes in the wrong place
+## 130. Google's editors, and attributes in the wrong place
 
 **A document of Google stopped after 10 s.** The place in the error was the call of the one function that holds the whole file, 8.4 MB
 with 45,000 `var` and 58,000 functions, so the time went to compiling it, before its first line ran. Three searches walked through

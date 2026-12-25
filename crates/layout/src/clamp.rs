@@ -102,6 +102,7 @@ impl Layout<'_> {
             let height = flow(l);
             let c = l.clamp.take().unwrap_or_default();
             c.hidden.iter().for_each(|&h| l.tree.boxes[h].clamped = false);
+            l.struts.get_mut().age += 1;
             (height, c)
         };
         let (height, all) = run(self, None, false);
@@ -133,6 +134,7 @@ impl Layout<'_> {
         for h in last.hidden {
             self.hide(h, false, false);
         }
+        self.struts.get_mut().age += 1;
         height
     }
 
