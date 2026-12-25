@@ -2573,7 +2573,7 @@ A frame can also be led by the window it opened, if both are of one origin. That
 - Cookies of a foreign site in a frame are not sent, so signing in silently in a hidden frame answers "login required", as in Safari. Sites then use a redirect.
 - A window can't lead its opener to another address, unless they are of one origin. Chrome allows it, and it is used for phishing.
 
-**What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic, which routers use, only shows the page of the refusal. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
+**What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic came later, see section 120. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
 
 ## 117. Keys, areas inside the page and letters while the page is busy
 
@@ -2713,9 +2713,44 @@ WPT `xhr`, with the server of WPT: 194 → 273 of 416 files pass whole, 1,465 of
 
 **Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
 
-The map of Poland itself stayed white even then; section 120 tells why. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
+The map of Poland itself stayed white even then; section 121 tells why. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
 
-## 120. The order of what happens, the place of a link, and a design for WebAssembly
+## 120. Everyday pages once more, and signing in to a router
+
+**The pages.** One of each kind that people open every day: a recipe, local news, a city timetable, a school, trains, a parcel service, an online pharmacy, football results, a shop with filters, a forum, a clinic, a school register. Each was opened in ours and in Chrome 159 in a window of the same size, the computed styles and places of its elements were compared, and then the same clicks and letters went to both. No consent was given: the dialogs were hidden with a local script. No form was sent.
+
+**What was wrong,** all of it general:
+
+| Seen as | Cause | Now |
+|---|---|---|
+| The header of the clinic scrolled away | `<app-root><header>`: an inline element broken up by a block was taken for the area in which `sticky` holds | sticks like in Chrome |
+| Advertising tiles of the results page lay on top of each other | `getComputedStyle().top`, `right`, `bottom`, `left` gave `auto` or a percentage, where scripts expect the used pixels | the same numbers as Chrome's on the test page |
+| A shop's grid had no columns | `grid-template: … var(--x) / …` was dropped whole, because the `/` of a comment was counted as the divider | tokens are counted, not letters |
+| No worker started on any `http` page | the worker's globals copied `navigator.locks` and `storage`, which such pages don't have | workers start |
+| Text in the fields of the train search about 6 px too low | Bootstrap gives a field a line as tall as its box and padding on top, and the text was centred only when there was room to spare | in the middle, as Chrome does it, also when the line is taller than the field |
+| Found by the script tests | the root element could be `inline` (`<foo/>` in XML), and the fix of the sticky header made its `width` `auto` | the root is always a block, as the specification says |
+| The caret as tall as the field | it had the height of the line | it has the height of the font |
+| Placeholders darker than intended | the old name `::-webkit-input-placeholder` was ignored | works |
+
+Suggestions, calendars, menus and filters answered to the mouse and the keyboard as in Chrome on every page where both could be tried (trains, pharmacy, local news, forum). The filters of the shop and the timetable were checked in ours alone, because Chrome got an error page there.
+
+**What is left.**
+
+- The clinic runs Angular's change detection and some fifteen advertising scripts in every frame: 95% of a core at 2–24 frames/s, where Chrome needs about 10%. One pass takes about 40 ms against 1.7 ms. The profile is flat, 44% of it is the interpreter's main loop. This is the distance between an interpreter and a JIT, and no small change will close it.
+- There the row "Dla pacjentów" stands elsewhere than in Chrome, and the shop reports one `undefined (reading 'prototype')` in an experiment script. Neither cause is known.
+- The pharmacy once scrolled at 13 frames/s. Repeated on a quieter computer it gave 48–60, so that was the load of the other work and not a fault.
+- Refused to us by protection against robots, and left alone: forum.purepc.pl, morele.net, 4programmers.net. przepisy.pl refused both browsers.
+
+**HTTP Basic.** Until now a router showed only its "401". Now the reader is asked, by our own interface.
+
+- The question comes only for the page of a tab, after the server's answer has taken its place there, so it never stands over somebody else's page. Pictures, frames and scripts can't cause it. Frames of the same origin can't either, which Chrome allows.
+- It shows the whole address with the port, broken into lines if it is long, because the end says whose it is. The `realm` is not shown: it is text of the server, and has been used to ask for other passwords. On an unencrypted connection it says that the password can be read.
+- The login belongs to one origin: scheme, host and port. It lives in memory only, and goes away with the program, with a refusal, and with deleting cookies.
+- **Stricter than Chrome.** Chrome's rule lets a page from the internet use a login it doesn't know, for example with `<img src="http://192.168.1.1/reboot">`. Ours goes only with requests of the origin's own pages, in frames only if everything around them is of the same origin, and with links that the reader follows. A form of a foreign page doesn't get it. What still works for an attacker is a plain link, as with `SameSite=Lax` cookies.
+
+A login refused after a sent form asks again with GET, so the form has to be sent once more. A server with two different realms asks again when the reader moves between them. `Digest` is not supported. Tested with two local servers and made-up values. Taking out any of five parts of it (who may ask, which origin, only Basic, waiting for the reader in another tab, the words after a refusal) makes the test fail.
+
+## 121. The order of what happens, the place of a link, and a design for WebAssembly
 
 **A white map.** On geoportal.gov.pl the neighbours of Poland appeared and Poland did not. The page shows its layers, sets a timer of 300 ms to check them again, and meanwhile hears fifteen descriptions of layers; one of them hides the map until that check. All fifteen answers had been waiting since long before, behind one long task. Chromium runs what became ready first, so the timer comes last and the map returns. Our window takes results from the network for 12 ms at a time and then lets scripts work, and there a timer that was already due overtook answers that had come seconds earlier. Now *a timer waits behind everything that came before the moment it was set for*. It is one queue in order of time, so nothing can wait for ever. The map appeared in 3 of 3 loads, before in 0 of 3, taken in turns with a load of 25, and it looks like the one in Chromium. The rule holds for every page. Workers kept this order already.
 
@@ -2734,6 +2769,15 @@ The map of Poland itself stayed white even then; section 120 tells why. And it s
 Asked about all 4,000, the old one was stopped at the limit of 10 s. The short way was compared with the long one on wp.pl, gazeta.pl, onet.pl, Wikipedia, GitHub and geoportal.gov.pl: 5,610 questions, and never a line missed.
 
 **Which built-ins pages really call.** Counted on one visit each, with a load of 20. The things that were slow in small tests (`freeze`, `split('')`, `concat`, spread in calls, `for-in`) take from a few to about 50 ms of a visit, so they stay as they are. What costs is the layout that a question forces: of the 733 ms that wp.pl spends asking for sizes, 726 are in a few long calls, and on gazeta.pl 757 of 759 ms of its test for overlapping. `JSON.parse` takes 444 ms on onet.pl in 589 calls, but on 750 KB of objects we need 10.5 ms and node `--jitless` 7.5, so there is little to win.
+
+**Long tasks, once more.** The three longest tasks in ms by the clock, three rounds in turns with a load of 23 to 35, this build with the film work of main against the one before:
+
+| | before | after |
+|---|---|---|
+| gazeta.pl | 1830 + 981 + 452, 4041 + 2683 + 693, 1096 + 737 + 272 | 1659 + 1177 + 311, 1928 + 1445 + 420, 1068 + 698 + 215 |
+| wp.pl | 537 + 401 + 358, 540 + 254 + 252, 587 + 268 + 257 | 347 + 303 + 259, 854 + 260 + 205, 420 + 272 + 219 |
+
+Too noisy to claim a gain, and the goal of 500 ms on gazeta.pl is still missed.
 
 **WebAssembly, a design. Nothing is built yet.**
 

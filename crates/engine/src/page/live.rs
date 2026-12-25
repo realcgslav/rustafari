@@ -85,6 +85,17 @@ const USED: &[&str] = &[
     "grid-template-columns", "grid-template-rows", "transform-origin", "perspective-origin",
 ];
 
+/// Of these the computed value is enough, unless the box is positioned and the value isn't a plain length.
+const INSETS: &[&str] = &["top", "right", "bottom", "left"];
+
+/// Whether `getComputedStyle` has to look at the layout for this property of an element with this style.
+fn needs_layout(name: &str, s: &Style) -> bool {
+    USED.contains(&name) || s.position != Position::Static && {
+        let i = INSETS.iter().position(|x| *x == name);
+        i.is_some_and(|i| !matches!([&s.top, &s.right, &s.bottom, &s.left][i], Size::Len(l) if !l.has_percent()))
+    }
+}
+
 impl Live {
     /// Czas strony w milisekundach według skryptów.
     pub fn clock(&self) -> Option<f64> {
@@ -731,7 +742,7 @@ impl Page {
 
     /// The computed style for a question about the property `name`, and whether it was worked out without a layout.
     fn style_for(&mut self, n: NodeId, name: &str) -> Option<(Rc<Style>, bool)> {
-        let early = if self.behind() && !USED.contains(&name) { self.style_now(n) } else { None };
+        let early = if self.behind() && !USED.contains(&name) { self.style_now(n).filter(|s| !needs_layout(name, s)) } else { None };
         if let Some(s) = early {
             return Some((s, true));
         }
@@ -805,7 +816,7 @@ impl Page {
     fn used(&mut self, n: NodeId, name: &str, style: &Style) -> Option<f32> {
         let id = self.box_id(n)?;
         let b = &self.view.as_ref()?.0.boxes[id];
-        if matches!(b.kind, Kind::Inline | Kind::Break) {
+        if b.opened || matches!(b.kind, Kind::Inline | Kind::Break) {
             return None;
         }
         // A block's automatic margins are what is left of the block around it.
@@ -840,6 +851,58 @@ impl Page {
             "padding-left" => b.padding.left,
             _ => return None,
         })
+    }
+
+    /// The distance of a positioned box from the box that contains it, where its style names no length.
+    fn inset(&mut self, n: NodeId, name: &str, style: &Style) -> Option<f32> {
+        let i = INSETS.iter().position(|x| *x == name)?;
+        let all = [&style.top, &style.right, &style.bottom, &style.left];
+        let id = self.box_id(n)?;
+        let absolute = matches!(style.position, Position::Absolute | Position::Fixed);
+        let up: Vec<NodeId> = self.doc.flat_ancestors(n).collect();
+        let up: Vec<Id> = up.into_iter().filter_map(|a| self.box_id(a)).collect();
+        let boxes = &self.view.as_ref()?.0.boxes;
+        let (b, inline) = (&boxes[id], |b: &rf_layout::Box| b.opened || matches!(b.kind, Kind::Inline | Kind::Break));
+        let around = match style.position {
+            Position::Fixed => up.iter().find(|&&a| boxes[a].style.anchors_fixed()),
+            Position::Absolute => up.iter().find(|&&a| boxes[a].style.position != Position::Static || boxes[a].style.anchors_fixed()),
+            // A sticky box counts from the area it scrolls in. What `<body>` scrolls is the window.
+            Position::Sticky => up.iter().find(|&&a| boxes[a].style.scrolls() && !boxes[a].node.is_some_and(|n| self.doc.is_html(n, "body") || self.doc.is_html(n, "html"))),
+            _ => up.iter().find(|&&a| !inline(&boxes[a])),
+        };
+        let around = around.map(|&a| &boxes[a]);
+        if absolute {
+            // Without layout boxes of their own, inline elements would need the geometry of their lines.
+            if inline(b) || around.is_some_and(inline) {
+                return None;
+            }
+            // `(start, size)` of the padding box, or of the window.
+            let ((x, w), (y, h)) = match around {
+                Some(o) => ((o.x + o.border.left, o.w - o.border.h()), (o.y + o.border.top, o.h - o.border.v())),
+                None => ((0.0, self.size.0), (0.0, self.size.1)),
+            };
+            return match all[i] {
+                Size::Len(l) => Some(l.resolve(if i % 2 == 0 { h } else { w })),
+                Size::Auto => Some(match i {
+                    0 => b.y - b.margin.top - y,
+                    1 => x + w - (b.x + b.w + b.margin.right),
+                    2 => y + h - (b.y + b.h + b.margin.bottom),
+                    _ => b.x - b.margin.left - x,
+                }),
+                _ => None,
+            };
+        }
+        let side = [self.size.1, self.size.0][i % 2];
+        let base = match around {
+            Some(o) if i % 2 == 1 => Some(o.w - o.border.h() - o.padding.h()),
+            Some(o) => Some(o.h - o.border.v() - o.padding.v()).filter(|_| o.style.height != Size::Auto || style.position == Position::Sticky),
+            None => Some(side),
+        };
+        let get = |i: usize| if let Size::Len(l) = all[i] { l.resolve_opt(base) } else { None };
+        match style.position {
+            Position::Relative => Some(get(i).or_else(|| get((i + 2) % 4).map(|v| -v)).unwrap_or(0.0)),
+            _ => get(i),
+        }
     }
 
     /// Ścieżki siatki po ułożeniu.
@@ -1285,7 +1348,7 @@ impl Host for Stage {
             style = own.unwrap_or_else(|| Rc::new(Style::anonymous(&style, Display::Inline)));
         } else if let Some(v) = ["grid-template-columns", "grid-template-rows"].iter().position(|g| *g == name).filter(|_| !now).and_then(|axis| p.grid_tracks(n, axis)) {
             return Some(v);
-        } else if let Some(v) = p.used(n, name, &style).filter(|_| !now) {
+        } else if !now && let Some(v) = if INSETS.contains(&name) { Some(()).filter(|_| needs_layout(name, &style)).and_then(|_| p.inset(n, name, &style)) } else { p.used(n, name, &style) } {
             return Some(rf_css::px(v / style.rare.zoomed));
         } else if name == "display" && (now || p.box_id(n).is_none()) && style.display != Display::None {
             // Ukryty przodek nie zmienia `display` elementu poza dziećmi elastycznych pudełek.
