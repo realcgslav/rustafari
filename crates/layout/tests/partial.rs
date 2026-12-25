@@ -121,6 +121,14 @@ fn uklad_fragmentu() {
     hover(&format!("{table} td:hover{{font-size:20px}}"), html);
 }
 
+/// A new `::after` isn't there yet just because a child without a box has the same one.
+#[test]
+fn generated_content_of_a_child_without_a_box() {
+    let css = "s{display:contents} s::after{content:'!'}";
+    assert_eq!(hover(&format!("{css} #x:hover::after{{content:'!'}}"), "<div id=x>a<s>b</s></div>"), None);
+    assert_eq!(hover(&format!("{css} #x:hover{{color:red}}"), "<div><p id=x>a</p><s>b</s></div>"), Some(2));
+}
+
 /// One change stays in its element and another turns out to need the whole page, where it makes no difference.
 /// The whole page is then equal to the tree at hand, but not to what was painted.
 #[test]

@@ -178,6 +178,10 @@ impl Tint<'_> {
         if new.iter().any(|s| s.content.iter().flat_map(|c| c.iter()).any(|c| matches!(c, Content::Attr(_)))) {
             return None;
         }
+        // What a child without a box generates lies here too, and could pass for that of the element.
+        if (!ids.is_empty() || !new.is_empty()) && self.doc.flat_children(n).any(|c| self.tree.boxless.contains(&c)) {
+            return None;
+        }
         match &new[..] {
             [one] if !ids.is_empty() => ids.into_iter().try_for_each(|i| self.change(i, self.boxed(i, one)?).map(|_| ())),
             all => (all.iter().all(|s| ids.iter().any(|&i| fits(s, i))) && ids.iter().all(|&i| all.iter().any(|s| fits(s, i)))).then_some(()),
