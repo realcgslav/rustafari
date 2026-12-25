@@ -3031,9 +3031,11 @@ wp.pl gains, onet.pl doesn't: its worst waits are, if anything, longer, within t
 A search over random documents, each changed step by step, compares the layout and the picture after every change with those made from the start. It was written for another work, but these faults were on main as well. Each has a test of its own that fails without the fix.
 
 - **A page of four lines hung the browser**: columns in columns, with forced breaks around them. The outer columns were made higher and higher for content that no height could help. A row now knows when it is bound by a forced break. The heights are the same as Chromium's.
+- **Three containers of columns in each other hung it too**, without any forced breaks. At some height nothing got to the last row of the innermost one, and that row was made higher for ever. The height is now Chromium's, but the innermost columns still start one column later than there, and spill over at the end.
+- **Thousands of nested `<div>` hung it**: more than 25 s for 5,000. Which margins meet was worked out again at every depth, for everything below. Now it is remembered for boxes with children, and forgotten when their content changes. The test counts boxes looked at: twice the depth is twice the work, in nine kinds of nesting.
 - **A crash**: `transform` on an inline element in columns, with something positioned in it.
 - Columns in a button made the columns around the button lose their list of columns.
-- A box with a `column-span: all` inside kept a width measured with other columns.
+- A box with a `column-span: all` inside kept a width measured with other columns. The first fix for it was wrong the other way round: a width measured without columns stayed when they came. The search found that as well.
 - A list marker hidden by `line-clamp` came back, and `top: 10%` spoiled the last baseline of what the box is in.
 - Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
 - A `<body>` that got its first background from a change of colours alone left the page white.
