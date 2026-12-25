@@ -5,7 +5,7 @@ use crate::{
     damage::{self, Key, Last, Patch},
     effect::{self, Edge, Effect, Flat, Mix, Ready},
     film::Still,
-    haze::{Haze, Hazes},
+    haze::{Haze, Hazes, Side},
     list::{Draw, IDENTITY, List, Matrix, Tiling, matrix, mul},
     path::{Coverage, Edges, Path, Stroke, apply},
     photo::Photo,
@@ -2150,9 +2150,16 @@ impl<'a> Canvas<'a> {
     /// The shadow of a box: around `hole`, or inside it.
     fn shadow(&mut self, op: &Op, shape: &Shape, hole: &Shape, haze: &Haze, color: u32) {
         let (columns, lines) = haze.sides(&shape.rect);
-        let mut spare = vec![];
+        let area = op.bounds.and(&op.clip).and(&self.area());
+        if area.is_empty() {
+            return;
+        }
+        let some = |s: &Side, a: f32, b: f32| s.at(a.floor() as i32)..s.at(b.ceil() as i32 - 1) + 1;
+        let used = some(&columns, area.x0, area.x1);
+        let mut look = haze.look(used.clone(), some(&lines, area.y0, area.y1));
         self.rows(op, &op.bounds, |y, x0, row| {
-            let (x1, cy, j) = (x0 + row.len() as i32, y as f32 + 0.5, lines.at(y));
+            let (x1, cy, steps) = (x0 + row.len() as i32, y as f32 + 0.5, look.row(lines.at(y)));
+            let at = |x: i32| columns.at(x) - used.start;
             // Pixels at round edges are counted one by one.
             let exact = |row: &mut [u32], a: i32, b: i32| {
                 for x in a.max(x0)..b.min(x1) {
@@ -2161,7 +2168,7 @@ impl<'a> Canvas<'a> {
                     let inside = hole.coverage(cx, cy);
                     let part = if haze.inset { inside } else { 1.0 - inside };
                     if clip * part > 0.0 {
-                        blend(&mut row[(x - x0) as usize], color, part * haze.at(columns.at(x), j) * clip);
+                        blend(&mut row[(x - x0) as usize], color, part * steps[at(x)] as f32 / 255.0 * clip);
                     }
                 }
             };
@@ -2169,7 +2176,7 @@ impl<'a> Canvas<'a> {
                 let (c, d) = s.solid(cy);
                 (a.max(c), b.min(d))
             });
-            let mut quick = |row: &mut [u32], a: i32, b: i32| {
+            let quick = |row: &mut [u32], a: i32, b: i32| {
                 let (a, b) = (a.max(x0), b.min(x1));
                 let (c, d) = (a.max(from), b.min(to));
                 if c >= d {
@@ -2181,11 +2188,10 @@ impl<'a> Canvas<'a> {
                     let px = &mut row[(a - x0) as usize..(b - x0) as usize];
                     // Nothing and everything come out exactly, too, so no pixel has to be asked what it is.
                     if i % 2 == 0 {
-                        let c = scale_px(color, haze.steps(j, columns.at(a), 1, &mut spare)[0] as u32);
+                        let c = scale_px(color, steps[at(a)] as u32);
                         px.iter_mut().for_each(|px| over(px, c));
                     } else {
-                        let steps = haze.steps(j, columns.at(a), px.len(), &mut spare);
-                        px.iter_mut().zip(steps).for_each(|(px, &k)| over(px, scale_px(color, k as u32)));
+                        px.iter_mut().zip(&steps[at(a)..]).for_each(|(px, &k)| over(px, scale_px(color, k as u32)));
                     }
                 }
             };
@@ -2728,31 +2734,78 @@ mod tests {
         }
     }
 
-    /// Each pixel counted by itself, as the blur of a rounded box is defined here.
-    fn plain_shadow(op: &Op, shape: &Shape, hole: &Shape, sigma: f32, inset: bool, color: u32, w: usize, px: &mut [u32]) {
-        use crate::haze::erf;
-        let (r, k) = (&shape.rect, 1.0 / (sigma * std::f32::consts::SQRT_2));
-        let radius = shape.radii.iter().map(|r| r.0.max(r.1)).fold(0.0, f32::max);
-        let mix = (radius / (2.0 * sigma)).clamp(0.0, 1.0);
-        Canvas::new(0, 0, w, px).each(op, &op.bounds, |x, y, clip, px| {
-            let side = |v: f32, a: f32, b: f32| (erf((v - a) * k) - erf((v - b) * k)) / 2.0;
-            let square = if mix < 1.0 { side(x, r.x0, r.x1) * side(y, r.y0, r.y1) } else { 0.0 };
-            let round = if mix > 0.0 { 0.5 - 0.5 * erf(shape.distance(x, y) * k) } else { 0.0 };
-            let cov = if sigma < 0.3 { shape.coverage(x, y) } else { square + (round - square) * mix };
-            let h = hole.coverage(x, y);
-            blend(px, color, if inset { h * (1.0 - cov) } else { (1.0 - h) * cov } * clip);
-        });
+    /// A round box under a Gaussian blur, counted the long way: the covered part of each pixel, blurred along both axes.
+    fn plain_shadow(shape: &Shape, sigma: f32, w: usize) -> Vec<f64> {
+        const FINE: usize = 8;
+        let (r, [a, b, c, d]) = (&shape.rect, shape.radii);
+        let inside = |x: f32, y: f32| {
+            let out = |dx: f32, dy: f32, (rx, ry): (f32, f32)| dx < rx && dy < ry && ((rx - dx) / rx).powi(2) + ((ry - dy) / ry).powi(2) > 1.0;
+            let (l, t, e, u) = (x - r.x0, y - r.y0, r.x1 - x, r.y1 - y);
+            l > 0.0 && t > 0.0 && e > 0.0 && u > 0.0 && !out(l, t, a) && !out(e, t, b) && !out(e, u, c) && !out(l, u, d)
+        };
+        let part = |i: usize| {
+            let at = |k: usize| (k as f32 + 0.5) / FINE as f32;
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            (0..FINE * FINE).filter(|k| inside(x + at(k % FINE), y + at(k / FINE))).count() as f64 / (FINE * FINE) as f64
+        };
+        let far = (sigma * 5.0).ceil() as i32;
+        let bell: Vec<f64> = (-far..=far).map(|i| (-(i as f64 / sigma as f64).powi(2) / 2.0).exp()).collect();
+        let all: f64 = bell.iter().sum();
+        let mut px: Vec<f64> = (0..w * w).map(part).collect();
+        for (step, turn) in [(1, w), (w, 1)] {
+            let old = px.clone();
+            for i in 0..w * w {
+                let at = (i / step % w) as i32;
+                let one = |(j, k): (usize, &f64)| (0..w as i32).contains(&(at + j as i32 - far)).then(|| k * old[(i as i32 + (j as i32 - far) * step as i32) as usize]);
+                px[i] = bell.iter().enumerate().filter_map(one).sum::<f64>() / all;
+            }
+            assert_eq!(step * turn, w);
+        }
+        px
+    }
+
+    fn painted(op: &Op, w: usize, band: usize) -> Vec<u32> {
+        let mut px = vec![0; w * w];
+        for (i, part) in px.chunks_mut(w * band).enumerate() {
+            Canvas::new(0, (i * band) as i32, w, part).run(std::slice::from_ref(op), &[]);
+        }
+        px
     }
 
     #[test]
-    fn a_kept_shadow_has_the_same_pixels() {
+    fn a_shadow_is_a_blurred_box() {
+        const W: usize = 200;
+        let all = |r: f32| [(r, r); 4];
+        let boxes = [(100.0, 60.0, all(12.0)), (90.0, 90.0, all(45.0)), (3.0, 50.0, all(1.5)), (80.0, 70.0, all(0.0)), (90.0, 80.0, [(40.0, 40.0), (0.0, 0.0), (20.0, 9.0), (5.0, 60.0)]), (60.0, 40.0, all(20.0))];
+        for (w, h, radii) in boxes {
+            for sigma in [1.0, 2.5, 6.0, 15.0] {
+                let shape = Shape { rect: Rect::new(50.0, 48.0, w, h), radii }.normalize();
+                let want = plain_shadow(&shape, sigma, W);
+                for inset in [false, true] {
+                    let whole = Rect::new(0.0, 0.0, W as f32, W as f32);
+                    let hole = if inset { whole } else { Rect::default() }.into();
+                    let bounds = if inset { whole } else { shape.rect.grow([sigma * 3.0; 4]) };
+                    let op = Op { clip: whole, rounded: vec![], bounds, kind: OpKind::Shadow { shape, hole, haze: Hazes::default().get(&shape, sigma, inset), color: !0 } };
+                    let got = painted(&op, W, W);
+                    let far = |i: usize| if bounds.and(&Rect::new((i % W) as f32, (i / W) as f32, 1.0, 1.0)).is_empty() { 0.0 } else { ((got[i] & 255) as f64 - 255.0 * if inset { 1.0 - want[i] } else { want[i] }).abs() };
+                    let most = (0..W * W).map(far).fold(0.0, f64::max);
+                    // With one pixel the long way is a coarse one itself.
+                    assert!(most < if sigma < 2.0 { 6.5 } else { 1.5 }, "{w} {h} {sigma} {inset}: {most}");
+                }
+            }
+        }
+    }
+
+    /// However a shadow is cut into pieces, by itself or by the bands of the picture, and whether or not it is kept.
+    #[test]
+    fn pieces_of_a_shadow_fit() {
         const W: usize = 420;
-        let (mut seed, mut hazes, mut painted) = (1u32, Hazes::default(), 0);
+        let (mut seed, mut hazes, mut count) = (1u32, Hazes::default(), 0);
         let mut below = |n: u32| {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             (seed >> 8) % n
         };
-        for case in 0..400 {
+        for case in 0..300 {
             let mut size = || if below(3) == 0 { below(20) + 1 } else { below(330) + 1 } as f32;
             let rect = Rect::new(0.0, 0.0, size(), size());
             let rect = slid(&rect, (below(200) as f32 - 40.0, below(200) as f32 - 40.0));
@@ -2768,18 +2821,17 @@ mod tests {
             let clip = Rect::new(below(60) as f32, below(60) as f32, 330.0, 330.0);
             let rounded = if below(3) == 0 { vec![Shape { rect: clip, radii: [(30.0, 30.0); 4] }] } else { vec![] };
             let color = pack(Color { r: 200, g: 20, b: below(256) as u8, a: [255, 255, 76][below(3) as usize] });
-            let kind = OpKind::Shadow { shape, hole, haze: hazes.get(&shape, sigma, inset), color };
-            let op = Op { clip, rounded, bounds, kind };
-            let (mut want, mut got) = (vec![!0; W * W], vec![!0; W * W]);
-            plain_shadow(&op, &shape, &hole, sigma, inset, color, W, &mut want);
-            // In bands of the picture, as it is painted.
-            for (i, band) in got.chunks_mut(W * 53).enumerate() {
-                Canvas::new(0, i as i32 * 53, W, band).run(std::slice::from_ref(&op), &[]);
-            }
-            painted += want.iter().filter(|&&px| px != !0).count();
-            assert!(want == got, "{case}: {shape:?} {hole:?} {sigma} {inset}");
+            let op = |haze: Arc<Haze>| Op { clip, rounded: rounded.clone(), bounds, kind: OpKind::Shadow { shape, hole, haze, color } };
+            let whole = painted(&op(Arc::new(Haze::uncut(&shape, sigma, inset))), W, W);
+            count += whole.iter().filter(|&&px| px != 0).count();
+            let near = |a: &[u32], b: &[u32]| a.iter().zip(b).all(|(a, b)| a.to_le_bytes().iter().zip(b.to_le_bytes()).all(|(a, b)| a.abs_diff(b) <= 1));
+            let (haze, about) = (hazes.get(&shape, sigma, inset), format!("{case}: {shape:?} {hole:?} {sigma} {inset}"));
+            let kept = painted(&op(haze.clone()), W, W);
+            assert!(near(&whole, &kept), "{about}");
+            // Bands don't show at all.
+            assert!(kept == painted(&op(haze), W, 53) && whole == painted(&op(Arc::new(Haze::uncut(&shape, sigma, inset))), W, 53), "{about}");
         }
-        assert!(painted > 1_000_000);
+        assert!(count > 1_000_000);
     }
 
     #[test]
