@@ -3057,6 +3057,14 @@ A search over random documents, each changed step by step, compares the layout a
 - Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
 - A `<body>` that got its first background from a change of colours alone left the page white.
 
+## 129. A check that never ended, because we ended it
+
+Pages behind Cloudflare stood at "Verifying…" for ever. Cloudflare's [diagnostic page](https://debug.challenges.cloudflare.com/) found nothing wrong with the browser. Our own console did: the script of the check works for 2 to 10 s at a time in our interpreter, and the limit of 10 s stopped it when the computer was busy with a harder part.
+
+A page's script may now work for 30 s. That is long, but the window scrolls meanwhile, and leaving got faster: when the reader closes the tab, goes back or loads something else, the script has one second in all, and not what is left of the limit. A page with `for (;;)` lets go of its tab after a second, before it took ten.
+
+Now the check gets to its end and shows the box for a person to click. We didn't click it, so we don't know what it says then. Nothing about the browser was disguised: it still says it is Rustafari, and Cloudflare calls new engines "limited support".
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

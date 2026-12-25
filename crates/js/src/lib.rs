@@ -86,7 +86,7 @@ pub use builtins::clone::Packed;
 pub use code::ErrKind;
 pub use heap::{HeapStats, Marker, Pool};
 pub use host::INTERNAL;
-pub use interp::{Args, Vm, hurry};
+pub use interp::{Args, Vm, hurry, leaving};
 pub use modules::{ImportRequest, ModuleId};
 pub use object::{Embedder, HostClass, JsResult, NativeFn, Throw};
 pub use string::{JsStr, View};
@@ -391,7 +391,7 @@ impl Vm {
     /// A script that runs longer will be interrupted. `clock` tells how long this thread has worked, if the system knows. On a busy
     /// computer that is much less than what has passed, and only work counts: the page isn't to blame for the rest.
     pub fn set_limit(&mut self, limit: Option<Duration>, clock: fn() -> Option<Duration>) {
-        self.deadline = limit.map(|limit| interp::Deadline { at: Instant::now() + limit, limit, clock, began: clock() });
+        self.deadline = limit.map(|limit| interp::Deadline { at: Instant::now() + limit, limit, spare: limit.saturating_sub(Duration::from_secs(1)), clock, began: clock() });
         self.heap.fuel = 0;
     }
     /// A flag that can be set from another thread to interrupt a script. The host itself puts it out afterwards.

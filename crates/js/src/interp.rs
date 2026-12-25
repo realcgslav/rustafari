@@ -304,6 +304,8 @@ const FUEL: i32 = 5_000;
 pub(crate) struct Deadline {
     pub at: Instant,
     pub limit: Duration,
+    /// How much of it a script loses when the reader leaves its page.
+    pub spare: Duration,
     /// How long this thread has worked, now and at the beginning.
     pub clock: fn() -> Option<Duration>,
     pub began: Option<Duration>,
@@ -312,20 +314,13 @@ pub(crate) struct Deadline {
 impl Deadline {
     /// What the host did meanwhile doesn't count.
     pub fn later(self, by: Duration) -> Deadline {
-        Deadline {
-            at: self.at + by,
-            limit: self.limit + by,
-            ..self
-        }
+        Deadline { at: self.at + by, limit: self.limit + by, ..self }
     }
 
     /// The work is looked at only when the time is up, because asking about it costs more.
     pub fn passed(&self) -> bool {
-        Instant::now() >= self.at
-            && self
-                .began
-                .zip((self.clock)())
-                .is_none_or(|(a, b)| b.saturating_sub(a) >= self.limit)
+        let less = if LEAVING.get() { self.spare } else { Duration::ZERO };
+        Instant::now() + less >= self.at && self.began.zip((self.clock)()).is_none_or(|(a, b)| b.saturating_sub(a) + less >= self.limit)
     }
 }
 /// A native function may take a hundred times longer than a turn of a loop, and one that asks the page about
@@ -333,6 +328,12 @@ impl Deadline {
 const NATIVE_FUEL: i32 = FUEL / 100;
 
 thread_local!(static HURRY: Cell<bool> = const { Cell::new(false) });
+thread_local!(static LEAVING: Cell<bool> = const { Cell::new(false) });
+
+/// While the reader is leaving the page, its script gets a second in all and not the whole limit.
+pub fn leaving(yes: bool) {
+    LEAVING.set(yes);
+}
 
 /// A native function took long, so whoever waits for the script gets a turn soon and not after a hundred such calls.
 pub fn hurry() {
