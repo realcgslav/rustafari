@@ -252,6 +252,7 @@
       r.setStart(n, i);
       if (last) r.setEndAfter(last);
       next.append(r.extractContents());
+      next.normalize();
       if (isBr(next.lastChild) && next.childNodes.length > 1) next.lastChild.remove();
       const at = first?.isConnected ? first.nextSibling : host.childNodes[i] ?? null;
       host.insertBefore(next, at);
@@ -268,6 +269,7 @@
       next = bare && /^h[1-6]$/.test(b.localName) ? document.createElement('div') : b.cloneNode(false);
       next.removeAttribute('id');
       next.append(tail);
+      next.normalize();
       b.after(next);
       if (isText(n) && !n.data) n.remove();
       fill(b);
@@ -285,15 +287,159 @@
     if (last) s.collapse(last.parentNode, index(last) + 1);
   };
 
+  // --- Bold, italic and lines at the text ---
+
+  const lineOf = (n, name) => { for (let el = n; el?.nodeType === 1; el = el.parentElement) if (getComputedStyle(el).textDecorationLine.includes(name)) return true; return false; };
+  /** Tag to write, elements that mean the same, the style they set, its plain value, and whether an element looks so. */
+  const LOOKS = {
+    formatBold: ['b', 'b,strong', 'font-weight', 'normal', (el) => +getComputedStyle(el).fontWeight >= 600],
+    formatItalic: ['i', 'i,em', 'font-style', 'normal', (el) => getComputedStyle(el).fontStyle !== 'normal'],
+    formatUnderline: ['u', 'u,ins', 'text-decoration', '', (el) => lineOf(el, 'underline'), 'underline'],
+    formatStrikeThrough: ['s', 's,strike,del', 'text-decoration', '', (el) => lineOf(el, 'line-through'), 'line-through'],
+  };
+  /** What was chosen with nothing marked: it waits for the next text written in the same place. */
+  let waiting = null;
+  const waits = () => { const s = getSelection(); return waiting && s.isCollapsed && s.focusNode === waiting.node && s.focusOffset === waiting.offset ? waiting.looks : null; };
+  /** The texts in a range that have something to show. With `cut`, those at its ends are divided there. */
+  const textsIn = (host, r, cut) => {
+    let { startContainer: a, startOffset: i, endContainer: b, endOffset: j } = r;
+    if (cut && isText(b) && j > 0 && j < b.length) b.splitText(j);
+    if (cut && isText(a) && i > 0 && i < a.length) { const next = a.splitText(i); if (b === a) [b, j] = [next, j - i]; [a, i] = [next, 0]; }
+    const whole = document.createRange(), out = [], walk = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+    whole.setStart(a, i);
+    whole.setEnd(b, j);
+    if (a.nodeType === 1 || b.nodeType === 1 || a !== b) walk.currentNode = a; else return a.data && j > i ? [a] : [];
+    for (let n = isText(a) ? a : walk.nextNode(); n; n = walk.nextNode()) {
+      if (whole.comparePoint(n, 0) > 0) break;
+      const from = n === a ? i : 0, to = n === b ? j : n.length;
+      if (to <= from || !whole.intersectsNode(n) || !n.parentElement.isContentEditable) continue;
+      if (/\S/.test(n.data) || !collapses(n) || ![...n.parentNode.children].some(isBlock)) out.push(n);
+    }
+    return out;
+  };
+  const looks = (host, kind, texts) => texts.length > 0 && texts.every((t) => LOOKS[kind][4](t.parentElement));
+  /** Gives a look to whole texts, or takes it away. */
+  const paint = (host, kind, texts, on) => {
+    const [tag, same, prop, plain, has, value] = LOOKS[kind];
+    const wrap = (t, make) => {
+      const before = t.previousSibling;
+      if (before && made.has(before)) return before.append(t);
+      const el = make();
+      made.add(el);
+      t.replaceWith(el);
+      el.append(t);
+    };
+    const made = new Set();
+    if (on) return texts.forEach((t) => has(t.parentElement) || wrap(t, () => document.createElement(tag)));
+    const chosen = new Set(texts), done = new Set(), first = texts[0], last = texts.at(-1);
+    for (const t of texts) for (let el = t.parentElement, up; el !== host && !done.has(el); el = up) {
+      up = el.parentElement;
+      done.add(el);
+      const styled = el.style[prop] && (!value || el.style[prop].includes(value));
+      if (!el.matches(same) && !styled) continue;
+      // What stands before and after the chosen texts keeps the look, in copies of the element.
+      const r = document.createRange(), part = (put) => { const f = r.extractContents(); if (f.textContent || f.querySelector(SOLID)) put.call(el, f); };
+      if (el.contains(last)) { r.setStartAfter(last); r.setEndAfter(el); part(el.after); }
+      if (el.contains(first)) { r.setStartBefore(el); r.setEndBefore(first); part(el.before); }
+      if (styled) el.style.removeProperty(prop);
+      if (el.matches(same) || styled && el.localName === 'span' && !el.getAttribute('style') && el.attributes.length === 1) el.replaceWith(...el.childNodes);
+    }
+    // The look comes from a stylesheet: only a style can take it away. A line of an ancestor can't be taken away at all.
+    if (plain) for (const t of chosen) if (has(t.parentElement)) wrap(t, () => { const el = document.createElement('span'); el.style.setProperty(prop, plain); return el; });
+  };
+  const format = (host, kind) => {
+    const s = getSelection();
+    if (s.isCollapsed) {
+      const old = waits(), now = old?.[kind] ?? LOOKS[kind][4](isText(s.focusNode) ? s.focusNode.parentElement : s.focusNode);
+      waiting = { node: s.focusNode, offset: s.focusOffset, looks: { ...old, [kind]: !now } };
+      return;
+    }
+    const texts = textsIn(host, s.getRangeAt(0), true);
+    if (!texts.length) return;
+    paint(host, kind, texts, !looks(host, kind, texts));
+    s.setBaseAndExtent(texts[0], 0, texts.at(-1), texts.at(-1).length);
+  };
+  /** Writes a text with the looks that wait for it. */
+  const write = (host, text) => {
+    const chosen = waits(), s = getSelection();
+    waiting = null;
+    put(text);
+    if (!chosen || !text) return;
+    const n = s.focusNode, end = s.focusOffset, r = document.createRange();
+    r.setStart(n, end - text.length);
+    r.setEnd(n, end);
+    const texts = textsIn(host, r, true);
+    for (const kind in chosen) if (texts.length && looks(host, kind, texts) !== chosen[kind]) paint(host, kind, texts, chosen[kind]);
+    if (texts.length) s.collapse(texts[0], texts[0].length);
+  };
+
+  // --- Back and forth ---
+
+  // Changes come from the same records that a page can watch. Taking them back is a change too, so its records are the way forth.
+  const watch = new MutationObserver(() => {}), ALL = { childList: true, characterData: true, attributes: true, subtree: true, characterDataOldValue: true, attributeOldValue: true };
+  const past = new WeakMap(), STEPS = 100;
+  const story = (host) => { let h = past.get(host); if (!h) past.set(host, h = { undo: [], redo: [] }); return h; };
+  const spot = () => { const s = getSelection(); return s.rangeCount ? [s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset] : null; };
+  const same = (a, b) => a && b && a.every((x, i) => x === b[i]);
+  const recorded = (host, change) => {
+    const from = spot();
+    watch.observe(host, ALL);
+    try { change(); } finally {
+      var list = watch.takeRecords();
+      watch.disconnect();
+    }
+    return { list, from, to: spot() };
+  };
+  /** Of many changes of one text in a row only the oldest value is needed. */
+  const add = (list, more) => {
+    for (const m of more) { const l = list.at(-1); if (m.type !== 'characterData' || l?.type !== 'characterData' || l.target !== m.target) list.push(m); }
+    return list;
+  };
+  const remember = (host, kind, data, now) => {
+    const h = story(host), last = h.undo.at(-1);
+    if (!now.list.length) return;
+    h.redo = [];
+    // Letters written one after another go back together, a word at a time.
+    if (last && last.kind === kind && (kind === 'insertText' ? !/\s$/.test(last.data) || /^\s/.test(data) : /^deleteContent(Back|For)ward$/.test(kind)) && last.data.length < 100 && same(last.to, now.from)) {
+      add(last.list, now.list);
+      last.to = now.to;
+      last.data += data ?? '-';
+      return;
+    }
+    h.undo.push({ ...now, list: add([], now.list), kind, data: data ?? '-' });
+    if (h.undo.length > STEPS) h.undo.shift();
+  };
+  const back = ({ type, target, oldValue, attributeName, attributeNamespace, addedNodes, removedNodes, nextSibling, previousSibling }) => {
+    if (type === 'characterData') target.data = oldValue;
+    else if (type === 'attributes') oldValue === null ? target.removeAttributeNS(attributeNamespace, attributeName) : target.setAttributeNS(attributeNamespace, attributeName, oldValue);
+    else {
+      for (const n of addedNodes) if (n.parentNode === target) n.remove();
+      // The page may have changed something meanwhile, so the place is looked for from both sides.
+      const at = nextSibling?.parentNode === target ? nextSibling : previousSibling?.parentNode === target ? previousSibling.nextSibling : null;
+      for (const n of removedNodes) if (!n.contains(target)) target.insertBefore(n, at);
+    }
+  };
+  const travel = (host, kind) => {
+    const h = story(host), [a, b] = kind === 'historyUndo' ? [h.undo, h.redo] : [h.redo, h.undo], step = a.pop();
+    if (!step) return false;
+    const now = recorded(host, () => step.list.reverse().forEach(back)), [n, i, m, j] = step.from ?? [];
+    if (host.contains(n) && host.contains(m)) getSelection().setBaseAndExtent(n, Math.min(i, size(n)), m, Math.min(j, size(m)));
+    b.push({ list: now.list, from: step.to, to: step.from, kind: '', data: '' });
+    return true;
+  };
+
   const DELETE = { deleteContentBackward: [-1, false], deleteContentForward: [1, false], deleteWordBackward: [-1, true], deleteWordForward: [1, true] };
+  const WRITE = { insertText: write, insertFromPaste: paste, insertParagraph: paragraph, insertLineBreak: line, insertHTML: (_, html) => insertHTML(html) };
   /** What the user, or `execCommand`, does in an editable element. Returns whether anything could be done. */
-  const edit = (kind, data, extend, far) => {
-    const host = hostOf(document.activeElement);
+  const edit = (kind, data, extend, far, at = document.activeElement) => {
+    const host = hostOf(at);
     if (!host) return false;
     const s = getSelection();
     if (!s.rangeCount || !host.contains(s.focusNode) || !host.contains(s.anchorNode)) s.collapse(...deep([host, 0]));
     if (kind === 'move') return move(host, data, extend, far), true;
     if (kind === 'selectAll') return s.setBaseAndExtent(...deep([host, 0]), ...deep([host, size(host)])), true;
+    const h = past.get(host), plain = host.getAttribute('contenteditable') === 'plaintext-only';
+    if (kind === 'historyUndo' && !h?.undo.length || kind === 'historyRedo' && !h?.redo.length || plain && LOOKS[kind]) return false;
     let r = s.getRangeAt(0).cloneRange();
     if (DELETE[kind] && r.collapsed) {
       const [by, word] = DELETE[kind], from = caret(), to = go(host, from, by, word);
@@ -304,13 +450,13 @@
     if (!$.fire(host, 'InputEvent', 'beforeinput', { ...details, targetRanges: [new StaticRange(r)] }, true, true)) return true;
     const deletes = kind.startsWith('delete');
     if (deletes && r.collapsed) return false;
-    if (deletes || !s.isCollapsed) remove(host, deletes ? r : s.getRangeAt(0).cloneRange());
-    if (kind === 'insertText') put(data);
-    else if (kind === 'insertFromPaste') paste(host, data);
-    else if (kind === 'insertParagraph') paragraph(host);
-    else if (kind === 'insertLineBreak') line();
-    else if (kind === 'insertHTML') insertHTML(data);
-    else if (!deletes) return false;
+    if (kind === 'historyUndo' || kind === 'historyRedo') { if (!travel(host, kind)) return false; }
+    else if (LOOKS[kind]) remember(host, kind, null, recorded(host, () => format(host, kind)));
+    else if (!deletes && !Object.hasOwn(WRITE, kind)) return false;
+    else remember(host, kind, text, recorded(host, () => {
+      if (deletes || !s.isCollapsed) remove(host, deletes ? r : s.getRangeAt(0).cloneRange());
+      WRITE[kind]?.(host, data);
+    }));
     $.fire(host, 'InputEvent', 'input', details, true);
     return true;
   };
@@ -324,17 +470,26 @@
     const go = $.fire(field ? at : getSelection().anchorNode ?? document.body, 'ClipboardEvent', kind, { clipboardData: data }, true, true, true);
     return go ? [false, text] : [true, kind === 'paste' ? '' : data.getData('text/plain')];
   };
-  const COMMANDS = { inserttext: 'insertText', insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', inserthtml: 'insertHTML', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward', selectall: 'selectAll' };
+  const COMMANDS = { inserttext: 'insertText', insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', inserthtml: 'insertHTML', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward', selectall: 'selectAll', undo: 'historyUndo', redo: 'historyRedo', bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough' };
+  /** Where commands work: also from a button of the page, which has the focus while the text stays marked. */
+  const target = () => hostOf(document.activeElement) ?? hostOf(getSelection().anchorNode);
   /** `document.execCommand` */
   const execCommand = (command, _, value) => {
     command = `${command}`.toLowerCase();
-    if (command !== 'copy' && command !== 'cut') return Object.hasOwn(COMMANDS, command) && edit(COMMANDS[command], `${value ?? ''}`);
+    if (command !== 'copy' && command !== 'cut') return Object.hasOwn(COMMANDS, command) && edit(COMMANDS[command], `${value ?? ''}`, false, false, target());
     if (!$.active()) return false;
     const at = document.activeElement, field = at?.matches('input, textarea') && at.selectionStart !== null;
     const [stopped, text] = carry(command, field ? at.value.slice(at.selectionStart, at.selectionEnd) : `${getSelection()}`);
     if (!stopped && (text === '' || !$.copy(text))) return false;
     if (!stopped && command === 'cut' && !field) edit('deleteByCut');
     return !stopped || $.copy(text);
+  };
+  /** `document.queryCommandState` */
+  const state = (_, command) => {
+    const kind = COMMANDS[`${command}`.toLowerCase()], host = target(), s = getSelection();
+    if (!LOOKS[kind] || !host || !s.rangeCount) return false;
+    if (!s.isCollapsed) return looks(host, kind, textsIn(host, s.getRangeAt(0), false));
+    return waits()?.[kind] ?? LOOKS[kind][4](isText(s.focusNode) ? s.focusNode.parentElement : s.focusNode);
   };
   const modify = (alter, way, unit) => {
     const s = getSelection(), host = s.rangeCount && (hostOf(s.focusNode) ?? document.body);
@@ -358,5 +513,5 @@
     return r;
   };
   const supports = (_, c) => { c = `${c}`.toLowerCase(); return c === 'copy' || c === 'cut' || Object.hasOwn(COMMANDS, c); };
-  return { CaretPosition, edit, carry, execCommand, modify, caretPosition, caretRange, supports };
+  return { CaretPosition, edit, carry, execCommand, modify, caretPosition, caretRange, supports, state };
 })

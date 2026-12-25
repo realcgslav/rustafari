@@ -4,6 +4,8 @@
 //! there gives the default one, as the specification says. Every format makes a list of parts; the text is these
 //! joined.
 
+mod names;
+
 use super::date::{Parts, parts};
 use super::locale::{self, Table, Tag};
 use super::*;
@@ -31,6 +33,7 @@ enum IntlKind {
     Segments(u8),
     SegmentIterator(u8, usize),
     Locale(Tag),
+    Names(names::Names),
 }
 impl IntlData {
     pub fn trace(&self, m: &mut crate::heap::Marker) {
@@ -2112,6 +2115,7 @@ fn resolved(vm: &mut Vm, mut a: Args) -> JsResult {
         IntlKind::Segmenter(k) => {
             vec![("locale", Some(loc)), ("granularity", some(["grapheme", "word", "sentence"][*k as usize]))]
         }
+        IntlKind::Names(n) => n.describe(loc),
         _ => return Err(vm.incompatible("resolvedOptions", a.this)),
     };
     Ok(described(vm, list))
@@ -2124,7 +2128,7 @@ fn class(vm: &mut Vm, intl: ObjId, name: &str, i: I, len: u8, f: NativeFn) -> Ob
     vm.tag(p, &format!("Intl.{name}"));
     if name != "Locale" {
         vm.method(c, &("supportedLocalesOf", 1, supported_locales));
-        vm.method(p, &("resolvedOptions", 0, resolved));
+        vm.method(p, &("resolvedOptions", 0, if name == "DisplayNames" { names::resolved } else { resolved }));
     }
     p
 }
@@ -2318,6 +2322,8 @@ pub(crate) fn init(vm: &mut Vm) {
             }),
         ],
     );
+
+    names::init(vm, intl);
 
     let p = class(vm, intl, "Segmenter", I::SegmenterProto, 0, |vm, a| {
         vm.need_new(&a, "Intl.Segmenter")?;

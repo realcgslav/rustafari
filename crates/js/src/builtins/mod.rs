@@ -48,7 +48,7 @@ intrinsics! {
     I8 U8 U8C I16 U16 I32 U32 F16 F32 F64 I64 U64
     Array ArraySpecies ArrayFromAsync PromiseSpecies ArrayValues ArrayIterNext MapIterNext SetIterNext StringIterNext HelperNext GeneratorNext
     CollatorProto NumberFormatProto DateTimeFormatProto PluralRulesProto RelativeTimeFormatProto ListFormatProto
-    SegmenterProto SegmentsProto SegmentIteratorProto LocaleProto
+    SegmenterProto SegmentsProto SegmentIteratorProto LocaleProto DisplayNamesProto
     FnCall FnHasInstance Eval ThrowTypeError RegistryCleanup RegExpExec ObjectToString
     DisposableStackProto AsyncDisposableStackProto
 }

@@ -388,6 +388,22 @@ fn nothing_without_the_user_or_a_secure_connection() {
 }
 
 /// What an observer finds is gathered in values that no script holds yet: only the journal of fresh values keeps them.
+/// Sheets, the title and the base address are looked for in the whole document, so a script between paragraphs must not ask for that.
+#[test]
+fn the_parser_asks_for_sheets_only_when_there_may_be_new_ones() {
+    let asked = |html: &str| {
+        let t = load(html, &HashMap::new());
+        let n = t.page.borrow().changes.iter().filter(|c| *c == "Sheets").count();
+        n
+    };
+    let plain = "<p>a<script>1</script>".repeat(50);
+    let few = asked(&format!("<!doctype html><title>t</title>{plain}"));
+    assert!(few <= 2, "{few}");
+    for late in ["<style>p { color: red }</style>", "<link rel=stylesheet href=a.css>", "<meta http-equiv=refresh content='9'>", "<base href=/x/>", "<title>late</title>"] {
+        assert_eq!(asked(&format!("<!doctype html>{plain}{late}<script>1</script>{plain}")), asked(&format!("<!doctype html>{plain}")) + 1, "{late}");
+    }
+}
+
 #[test]
 fn answers_of_observers_survive_a_collection() {
     let t = load("<div id=box></div>", &HashMap::new());

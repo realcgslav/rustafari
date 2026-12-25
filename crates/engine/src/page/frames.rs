@@ -545,7 +545,7 @@ impl Nook {
             return self.told.set(true);
         }
         let r = match r {
-            Ok(r) if !self.embeds(&r) => Err(format!("Serwer {} nie zgadza się na osadzanie tej strony.", r.url.host)),
+            Ok(r) if !self.embeds(&r) => Err(format!("{} doesn't allow this page to be embedded.", r.url.host)),
             r => r,
         };
         let read = Read::from(r, &asked.url);
@@ -857,7 +857,7 @@ impl Page {
     }
 
     /// Odkłada stronę do jej komórki na czas `f`, bo skrypty i ramki będą po nią sięgać.
-    pub(super) fn lend<T>(&mut self, f: impl FnOnce() -> T) -> T {
+    pub fn lend<T>(&mut self, f: impl FnOnce() -> T) -> T {
         let Some(cell) = self.cell() else { return f() };
         std::mem::swap(self, &mut cell.borrow_mut().0);
         let out = f();
@@ -980,7 +980,7 @@ impl Page {
         let attr = |a: &str| self.doc.attr(n, a);
         let net = |href: &str| match self.base().join(href) {
             Some(u) if u.scheme == "about" => Some(Source::Blank),
-            Some(u) if self.allowed(&u) => Some(Source::Net(Request::from(u).into())),
+            Some(u) if u.scheme != "blob" && self.allowed(&u) => Some(Source::Net(Request::from(u).into())),
             _ => None,
         };
         match self.doc.tag(n)? {

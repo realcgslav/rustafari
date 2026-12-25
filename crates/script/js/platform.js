@@ -157,21 +157,20 @@
     get name() { return this.#name; }
     get mode() { return this.#mode; }
   }
-  /** Locks held and waited for, only within this page. */
-  let held = [], queue = [];
-  const fits = (r, before) => !held.concat(before).some((x) => x.name === r.name && (x.mode === 'exclusive' || r.mode === 'exclusive'));
-  const grant = () => {
-    for (const r of [...queue]) {
-      if (!fits(r, queue.slice(0, queue.indexOf(r)))) continue;
-      queue = queue.filter((x) => x !== r);
-      hold(r);
+  // The locks are shared with other tabs and workers of the site, see `locks.rs`.
+  const GRANTED = 0;
+  const hold = async (r) => {
+    // It may have been given up a moment ago.
+    if (r.held) return;
+    r.held = true;
+    try {
+      const v = await r.run(new Lock($, r.name, r.mode));
+      $.lockFree(r.id);
+      r.done(v);
+    } catch (e) {
+      $.lockFree(r.id);
+      r.fail(e);
     }
-  };
-  const hold = (r) => {
-    held.push(r);
-    const free = () => { held = held.filter((x) => x !== r); grant(); };
-    r.work = (async () => r.run(new Lock($, r.name, r.mode)))();
-    r.work.then((v) => { free(); r.done(v); }, (e) => { free(); r.fail(e); });
   };
   class LockManager {
     constructor(key) { only(key); }
@@ -184,22 +183,21 @@
         name = `${name}`;
         if (name.startsWith('-') || steal && (ifAvailable || mode === 'shared') || signal && (steal || ifAvailable)) throw err('NotSupportedError', 'These options of a lock do not go together.');
         signal?.throwIfAborted();
-        const r = { name, mode, run, done, fail };
-        if (steal) {
-          for (const x of held.filter((x) => x.name === name)) x.fail(err('AbortError', "Lock broken by another request with the 'steal' option."));
-          held = held.filter((x) => x.name !== name);
-          queue.unshift(r);
-        } else if (ifAvailable && !fits(r, queue)) {
-          done((async () => run(null))());
-          return;
-        } else queue.push(r);
-        if (signal) $.onAbort(signal, () => { if (queue.includes(r)) { queue = queue.filter((x) => x !== r); fail(signal.reason); grant(); } });
-        $.task(grant);
+        const r = { name, mode, run, done, fail, held: false };
+        const news = (what) => {
+          if (what === GRANTED) hold(r);
+          else { $.lockFree(r.id); fail(err('AbortError', "Lock broken by another request with the 'steal' option.")); }
+        };
+        const id = $.lockAsk(['w' + name], mode === 'shared', steal ? 2 : ifAvailable ? 1 : 0, news);
+        r.id = Math.abs(id);
+        if (id >= 0) $.task(async () => { if (id) hold(r); else done((async () => run(null))()); });
+        if (signal) $.onAbort(signal, () => { if (!r.held) { $.lockFree(r.id); r.held = true; fail(signal.reason); } });
       });
     }
     async query() {
-      const show = ({ name, mode }) => ({ name, mode, clientId: '' });
-      return { held: held.map(show), pending: queue.map(show) };
+      const all = $.lockList().filter(([name]) => name[0] === 'w').map(([name, shared, held, clientId]) => ({ held, show: { name: name.slice(1), mode: shared ? 'shared' : 'exclusive', clientId } }));
+      const pick = (held) => all.filter((x) => x.held === held).map((x) => x.show);
+      return { held: pick(true), pending: pick(false) };
     }
   }
 

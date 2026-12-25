@@ -43,8 +43,6 @@ const SKIP: &[&str] = &[
     "Atomics.waitAsync",
     "IsHTMLDDA",
     "Intl.DurationFormat",
-    "Intl.DisplayNames",
-    "Intl.DisplayNames-v2",
     "Intl.Locale-info",
     "Intl.Era-monthcode",
 ];
