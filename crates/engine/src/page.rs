@@ -55,6 +55,8 @@ struct Hold {
 const NEAR: f32 = 1250.0;
 /// How many frames of movement at the current speed are added to that: half a second.
 const AHEAD: f32 = 30.0;
+/// How many windows are added after a step longer than the window.
+const LEAP: f32 = 4.0;
 /// How many elements the first picture of a long page is made of. They fill a few windows of nearly any page.
 const START: usize = 4000;
 const SETTLE: Duration = Duration::from_secs(3);
@@ -72,6 +74,8 @@ enum Early {
 struct Slot {
     id: u32,
     sheet: Option<Rc<Sheet>>,
+    /// Whether it comes from another server, which hasn't let scripts read it.
+    foreign: bool,
     /// The headers of the blocks around the sheet's text, such as `@media print{`.
     wrap: String,
     /// Whether the page waits for it before it shows anything. A sheet for another medium doesn't hold the page back.
@@ -447,7 +451,11 @@ impl Page {
         for (id, source) in fresh {
             match (source, loader) {
                 (Ok(css), _) => self.fill(id, &css, &base, loader),
-                (Err(url), Some(l)) => self.request(id, url, l),
+                (Err(url), Some(l)) => {
+                    let owner = self.slots.iter().find(|s| s.id == id).map(|s| s.owner.0);
+                    let consent = Credentials::of(owner.and_then(|n| self.doc.attr(n, "crossorigin")));
+                    self.request(id, url, consent, l);
+                }
                 _ => {}
             }
         }
@@ -455,13 +463,13 @@ impl Page {
 
     fn slot(&mut self, at: usize, scope: NodeId, wrap: String, blocks: bool, owner: (NodeId, u64)) -> u32 {
         self.next_slot += 1;
-        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, wrap, blocks, scope, owner });
+        self.slots.insert(at, Slot { id: self.next_slot, sheet: None, foreign: false, wrap, blocks, scope, owner });
         self.next_slot
     }
 
-    fn request(&mut self, slot: u32, url: Url, loader: &Loader) {
+    fn request(&mut self, slot: u32, url: Url, consent: (bool, Credentials), loader: &Loader) {
         self.waiting += 1;
-        self.push(loader, Job::Sheet { slot, url });
+        self.push(loader, Job::Sheet { slot, url, consent });
     }
 
     fn fill(&mut self, slot: u32, css: &str, base: &Url, loader: Option<&Loader>) {
@@ -484,7 +492,7 @@ impl Page {
             for (i, (url, wrap)) in sheet.imports.iter().chain(&imports).enumerate() {
                 if let Some(u) = base.join(url).filter(|u| self.allowed(u)) {
                     let id = self.slot(at + i, scope, format!("{outer}{wrap}"), blocks, owner);
-                    self.request(id, u, l);
+                    self.request(id, u, Credentials::of(None), l);
                 }
             }
         }
@@ -664,7 +672,8 @@ impl Page {
         }
         self.waiting = self.waiting.saturating_sub(1);
         match e.done {
-            Done::Sheet { slot, url, css, ok } => {
+            Done::Sheet { slot, url, css, ok, foreign } => {
+                self.slots.iter_mut().filter(|s| s.id == slot).for_each(|s| s.foreign = foreign);
                 self.sheet_arrived(slot, ok);
                 self.fill(slot, &css, &url, Some(loader));
             }
@@ -947,8 +956,8 @@ impl Page {
         // The faster the page moves, the further ahead: an image has to arrive before it comes into view, not when it does.
         let from = std::mem::replace(&mut self.passed, self.scroll);
         let step = (self.scroll.0 - from.0).hypot(self.scroll.1 - from.1);
-        // A step longer than the window is a jump, and nothing on the way will be seen.
-        let near = NEAR + if step < self.size.1 { AHEAD * step } else { 0.0 };
+        // A step longer than the window is a jump, or the page goes on after a script has stopped it. There may be another stop.
+        let near = NEAR + if step < self.size.1 { AHEAD * step } else { LEAP * self.size.1 };
         if self.later.is_empty() {
             return;
         }

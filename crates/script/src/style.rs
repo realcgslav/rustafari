@@ -9,7 +9,7 @@ use crate::{
 use rf_css::sheet;
 use rf_dom::NodeId;
 use rf_js::{Args, HostClass, Marker, ObjId, PropKey, Value, Vm};
-use std::{any::Any, borrow::Cow, collections::HashSet, sync::OnceLock};
+use std::{any::Any, borrow::Cow, collections::HashSet, rc::Rc, sync::OnceLock};
 
 /// Właściwości, które przeglądarki znają, także te, których silnik jeszcze nie rysuje.
 /// Skrypty sprawdzają ich obecność i liczą na to, że zapisana wartość wróci.
@@ -291,23 +291,30 @@ fn parse(src: &str) -> Vec<Decl> {
     out
 }
 
+/// The shorthands that can be put together, from the widest one, and their parts.
+fn shorts() -> &'static [(&'static str, Vec<String>)] {
+    static ALL: OnceLock<Vec<(&str, Vec<String>)>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let names = std::iter::once("border").chain(SIDES.iter().map(|s| s.0)).chain(LINES.iter().copied());
+        names.map(|s| (s, split(s, "x").unwrap().into_iter().map(|p| p.0).collect())).collect()
+    })
+}
+
 fn show(list: &[Decl]) -> String {
     let mut out: Vec<String> = Vec::new();
-    let mut done: HashSet<String> = HashSet::new();
-    let shorts: Vec<&str> = std::iter::once("border").chain(SIDES.iter().map(|s| s.0)).chain(LINES.iter().copied()).collect();
+    let mut done: HashSet<&str> = HashSet::new();
     let one = |n: &str, v: &str, i: bool| if v.is_empty() { format!("{n}:;") } else { format!("{n}: {v}{};", if i { " !important" } else { "" }) };
     for d in list {
-        if done.contains(&d.name) {
+        if done.contains(&*d.name) {
             continue;
         }
-        let whole = shorts.iter().find_map(|s| {
-            let parts: Vec<String> = split(s, "x").unwrap().into_iter().map(|p| p.0).collect();
-            (parts.contains(&d.name) && !parts.iter().any(|p| done.contains(p))).then(|| join(list, s)).flatten().map(|j| (*s, j, parts))
+        let whole = shorts().iter().find_map(|(s, parts)| {
+            (parts.contains(&d.name) && !parts.iter().any(|p| done.contains(&**p))).then(|| join(list, s)).flatten().map(|j| (*s, j, parts))
         });
         match whole {
             Some((s, (v, i), parts)) => {
                 out.push(one(s, &v, i));
-                done.extend(parts);
+                done.extend(parts.iter().map(|p| &**p));
             }
             None => out.push(one(&d.name, &d.value, d.important)),
         }
@@ -339,9 +346,9 @@ enum Source {
 
 struct Block {
     source: Source,
-    /// Ostatnio rozłożony tekst.
+    /// The text taken apart last time.
     text: String,
-    list: Vec<Decl>,
+    list: Rc<Vec<Decl>>,
 }
 
 pub(crate) struct Decls;
@@ -371,8 +378,8 @@ fn block(vm: &mut Vm, v: Value) -> R<()> {
     Ok(())
 }
 
-/// Lista deklaracji zgodna z bieżącym tekstem źródła.
-fn load(vm: &mut Vm, v: Value) -> R<Vec<Decl>> {
+/// The declarations in the present text of the source. Scripts walk them one by one, so the same text isn't taken apart again.
+fn load(vm: &mut Vm, v: Value) -> R<Rc<Vec<Decl>>> {
     block(vm, v)?;
     let b = vm.host_data::<Block>(v).unwrap();
     let text = match b.source {
@@ -387,11 +394,16 @@ fn load(vm: &mut Vm, v: Value) -> R<Vec<Decl>> {
         }
         Source::Rule(get, _) => {
             let t = vm.call(get, Value::UNDEFINED, &[])?;
-            vm.to_text(t)?
+            let text = vm.to_text(t)?;
+            let b = vm.host_data::<Block>(v).unwrap();
+            if text == b.text {
+                return Ok(b.list.clone());
+            }
+            text
         }
-        Source::Computed(..) => return Ok(vec![]),
+        Source::Computed(..) => return Ok(Rc::default()),
     };
-    let list = parse(&text);
+    let list = Rc::new(parse(&text));
     let b = vm.host_data_mut::<Block>(v).unwrap();
     (b.text, b.list) = (text, list.clone());
     Ok(list)
@@ -400,7 +412,7 @@ fn load(vm: &mut Vm, v: Value) -> R<Vec<Decl>> {
 fn save(vm: &mut Vm, v: Value, list: Vec<Decl>) -> R<()> {
     let text = show(&list);
     let b = vm.host_data_mut::<Block>(v).unwrap();
-    (b.text, b.list) = (text.clone(), list);
+    (b.text, b.list) = (text.clone(), Rc::new(list));
     match b.source {
         Source::Inline(el) => {
             let n = as_node(vm, el).unwrap();
@@ -445,12 +457,12 @@ fn write(vm: &mut Vm, v: Value, name: &str, value: &str, important: bool) -> R<(
     if !valid(name, value) || value.contains(';') && !name.starts_with("--") && !value.contains(['"', '\'', '(']) || value.trim_end().ends_with("!important") {
         return Ok(());
     }
-    let mut list = load(vm, v)?;
+    let mut list = load(vm, v)?.to_vec();
     if put(&mut list, name, value, important) { save(vm, v, list) } else { Ok(()) }
 }
 
 fn erase(vm: &mut Vm, v: Value, name: &str) -> R<()> {
-    let mut list = load(vm, v)?;
+    let mut list = load(vm, v)?.to_vec();
     let parts: Vec<String> = split(name, "x").map_or_else(|| rf_css::style::parts(name).into_iter().map(str::to_owned).collect(), |p| p.into_iter().map(|p| p.0).collect());
     let before = list.len();
     list.retain(|d| d.name != name && !parts.contains(&d.name));
@@ -532,13 +544,13 @@ fn name_at(vm: &mut Vm, v: Value, i: usize) -> R<Option<String>> {
     if computed(vm, v).is_some() {
         return Ok(longhands().get(i).map(|n| n.to_string()));
     }
-    Ok(load(vm, v)?.into_iter().nth(i).map(|d| d.name))
+    Ok(load(vm, v)?.get(i).map(|d| d.name.clone()))
 }
 
 fn make(vm: &mut Vm, source: Source) -> Value {
     let proto = iface::proto(vm, "CSSStyleDeclaration");
     let class = world(vm).classes.style.clone();
-    vm.new_host_object(class, proto, Box::new(Block { source, text: String::new(), list: vec![] })).into()
+    vm.new_host_object(class, proto, Box::new(Block { source, text: String::new(), list: Rc::default() })).into()
 }
 
 /// `element.style`.

@@ -783,12 +783,12 @@ fn sheet_text(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let Some(n) = as_node(vm, a.at(vm, 0)) else { return Ok(Value::NULL) };
     if a.len() > 1 {
-        let s = arg_text(vm, &a, 1, "sheet")?;
+        let s = if a.at(vm, 1).is_null() { None } else { Some(arg_text(vm, &a, 1, "sheet")?) };
         w.host.borrow_mut().set_sheet(n, s);
         return Ok(Value::UNDEFINED);
     }
     let s = w.host.borrow().sheet(n);
-    Ok(crate::world::opt_text(vm, s))
+    Ok(if s == Some(None) { false.into() } else { crate::world::opt_text(vm, s.flatten()) })
 }
 /// `$.adopt(dokument lub cień, treść)`: arkusze z `adoptedStyleSheets`.
 fn adopt(vm: &mut Vm, a: Args) -> R {

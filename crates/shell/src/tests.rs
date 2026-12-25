@@ -216,6 +216,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                             format!("<!doctype html><body style='margin:0;overflow:hidden'><div style='overflow:hidden'><div id=belt style='display:flex'>{list}</div></div><script></script>").into()
                         }
                         "/deep/base" => "<!doctype html><head><base href=/><script type=module src=named></script></head><body><script></script>".into(),
+                        "/sheet.css" => "body { color: rgb(1, 2, 3) } p { margin: 0 }".into(),
+                        "/sheets" => format!("<!doctype html><link rel=stylesheet href=/sheet.css><link rel=stylesheet href=//localhost:{port}/sheet.css><link rel=stylesheet crossorigin href=//localhost:{port}/sheet.css?2><script>1</script>").into(),
                         "/named" => "window.got = 'yes'".into(),
                         "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
@@ -1648,6 +1650,20 @@ fn icons_can_be_seen_on_the_bar() {
     assert!(!ui::lost(&black, &fonts));
     assert!(ui::lost(&svg("<circle cx='8' cy='8' r='7' fill='#fff'/>"), &fonts));
     assert!(!ui::lost(&svg("<rect width='16' height='16' fill='#fff'/><circle cx='8' cy='8' r='5' fill='#f60'/>"), &fonts));
+}
+
+#[test]
+fn scripts_cant_read_sheets_from_another_server() {
+    let (mut d, ..) = open("/sheets");
+    let read = "js [...document.styleSheets].map(s => { try { return s.cssRules.length } catch (e) { return e.name } }).join()";
+    assert_eq!(run(&mut d, read), "2,SecurityError,0");
+    let color = "js getComputedStyle(document.body).color";
+    run(&mut d, "js document.styleSheets[0].disabled = true");
+    assert_eq!(run(&mut d, color), "rgb(1, 2, 3)", "it still works on the page");
+    run(&mut d, "js document.styleSheets[1].disabled = true");
+    assert_eq!(run(&mut d, color), "rgb(0, 0, 0)");
+    run(&mut d, "js document.styleSheets[1].disabled = false\nwait");
+    assert_eq!(run(&mut d, color), "rgb(1, 2, 3)");
 }
 
 #[test]

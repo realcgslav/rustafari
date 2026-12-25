@@ -166,6 +166,7 @@
   const unsaved = new Set();
   const saveSheets = () => { const all = [...unsaved]; unsaved.clear(); all.forEach(save); };
   class CSSStyleSheet extends StyleSheet {
+    // `false` instead of a text: the sheet is from another server, which hasn't let scripts read it.
     #owner = null; #text = ''; #rules = null; #media; #disabled = false; #list = null; #scopes = new Set();
     constructor(o = {}) {
       super();
@@ -182,10 +183,14 @@
     }
     static save(s) {
       const t = text(s);
-      if (s.#owner && own.get(s.#owner)?.sheet === s) { s.#text = t; $.sheetText(s.#owner, s.#media.mediaText ? `@media ${s.#media.mediaText} {${t}}` : t); }
+      if (t === false) $.sheetText(s.#owner, null);
+      else if (s.#owner && own.get(s.#owner)?.sheet === s) { if (s.#text !== false) s.#text = t; $.sheetText(s.#owner, s.#media.mediaText ? `@media ${s.#media.mediaText} {${t}}` : t); }
       for (const x of s.#scopes) adopt(x);
     }
-    #all() { return this.#rules ??= split(this.#text).filter(([h]) => h[0] === '@' || $.selector(h) !== null).map(([h, b]) => make(this, h, b)); }
+    #all() {
+      if (this.#text === false) throw err('Cannot access rules of a stylesheet from another server that has not allowed it', 'SecurityError');
+      return this.#rules ??= split(this.#text).filter(([h]) => h[0] === '@' || $.selector(h) !== null).map(([h, b]) => make(this, h, b));
+    }
     get ownerNode() { return this.#owner; }
     get ownerRule() { return null; }
     get parentStyleSheet() { return null; }
@@ -194,7 +199,7 @@
     get media() { return this.#media; }
     get disabled() { return this.#disabled; }
     set disabled(v) { this.#disabled = !!v; store(this); }
-    get cssRules() { return this.#list ??= ruleList(() => this.#all()); }
+    get cssRules() { this.#all(); return this.#list ??= ruleList(() => this.#all()); }
     get rules() { return this.cssRules; }
     insertRule(rule, i = 0) { insert(this.#all(), this, rule, i); store(this); return i; }
     deleteRule(i) { remove(this.#all(), i); store(this); }
