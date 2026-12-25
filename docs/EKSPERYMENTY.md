@@ -3105,6 +3105,49 @@ seeds found another fault: a place in a text is a number of bytes, and when a pa
 letters, the place fell inside a letter and the browser crashed. Now it goes back to the letter that is there. After that 6,000 other seeds
 ran without a panic. The suite runs 60 (`SEEDS` and `FROM` choose others).
 
+## 129. Google's editors, and attributes in the wrong place
+
+**A document of Google stopped after 10 s.** The place in the error was the call of the one function that holds the whole file, 8.4 MB
+with 45,000 `var` and 58,000 functions, so the time went to compiling it, before its first line ran. Three searches walked through
+everything around, once for each small thing inside:
+
+- the parser threw away uses of `this` and repeated names by walking the list of uses of all the functions around, for each function;
+- the compiler looked through all variables of all open scopes for each `[...]` and `{...}`, to learn whether its register holds one;
+- the hash of numbers with a fraction, or above 2^31, had only zeros in the bits that choose a place in the table. 80,000 such
+  constants in one array took 13.2 s, and now take 0.18 s. The same hash in the DOM crate had the missing line.
+
+| s of the processor to compile that file | |
+|---|---|
+| before | 7.3 |
+| the parser | 1.0 |
+| the variables | 0.6 |
+
+**One big drawing with a thousand icons.** 36% of the samples of the same page were in curves: every icon is cut from one drawing, and all
+of the drawing was turned into lines for each icon. Now a path whose control points all lie on one side of the clip is left out.
+**The caret** of the document stands still for three quarters of its animation, between keyframes with equal values, and woke the
+page 60 times a second anyway. Now only a change wakes it.
+
+| the same document, profile `pomiar`, one run each | before | after |
+|---|---|---|
+| processor for the load and 18 s of rest, s | 18.9 | 11.7 |
+| at rest, of a core | 20.8% | 5.0% |
+
+Documents and Sheets open, and a document takes text and saves it. Slides stopped without a word, on `unsuspendRedraw` of an `<svg>`, a method that the
+specification keeps and defines as doing nothing. Now it opens, but its words lie on top of each other: we give no place to anything inside
+an `<svg>`. `getBBox`, `getBoundingClientRect` and `getComputedTextLength` say 0 there, and a click hits the whole drawing. That is the
+next thing to do, because every chart with labels asks the same. Gmail does come to rest: 69%, 32%, 16%, 0.55% and 0.10% of a core in the
+five stretches of 10 s after its load.
+
+**Attributes in the wrong place.** After section 127 the lists of members of all prototypes were compared again. Values that we
+had, but on the object, went to the prototype: records of mutations, entries of `performance`, points, matrices, sheets, fonts, subtitles, the
+orientation of the screen. The values lie in hidden fields of the same object, so a record takes no more memory. `DOMMatrix` is now a real matrix of
+four by four with all its methods; before, it flattened everything and said `is2D`. Missing from Chromium's list: 806 members before,
+567 after. The rest are mostly things we don't have (`Navigator.gpu`, `requestPictureInPicture`), and those stay missing: a false yes is
+worse than a no. A test goes through 50 kinds of objects and fails when one keeps an attribute for itself. It found three more on its first runs.
+
+What it costs: an attribute behind a getter takes about 0.14 us to read and a plain field 0.03, so reading 100,000 coordinates of points went
+from 3 ms to between 20 and 33. Making a point went from 1.1 to 1.7 us. Records of mutations and marks stayed within the noise, which was large (load 20 to 30).
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
