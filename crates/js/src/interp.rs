@@ -299,6 +299,13 @@ const FUEL: i32 = 5_000;
 /// A native function may take a hundred times longer than a turn of a loop, and one that asks the page about
 /// its styles 50 µs. A hundred of them in a row is as much as whoever waits outside should wait for.
 const NATIVE_FUEL: i32 = FUEL / 100;
+
+thread_local!(static HURRY: Cell<bool> = const { Cell::new(false) });
+
+/// A native function took long, so whoever waits for the script gets a turn soon and not after a hundred such calls.
+pub fn hurry() {
+    HURRY.set(true);
+}
 pub(crate) const MAX_FRAMES: usize = 9_000;
 const MAX_STACK: usize = 1 << 20;
 /// What a 16-bit register number can reach. The fast loop sees a frame as an array of exactly this many values, so no
@@ -658,6 +665,10 @@ impl Vm {
         self.heap.temp.truncate(mark);
         let (Ok(v) | Err(Throw(v))) = r;
         self.heap.temp.push(v);
+        if HURRY.get() {
+            HURRY.set(false);
+            self.heap.fuel = 0;
+        }
         r
     }
     #[allow(clippy::too_many_arguments)]

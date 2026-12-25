@@ -1,7 +1,7 @@
 //! Arkusz stylów. Struktura reguł powstaje od razu, a ich ciała dopiero przy pierwszym trafieniu.
 
 use crate::{
-    lexer::{Lexer, Token},
+    lexer::{Lexer, Token, within},
     selector::{self, Selector},
     style::{self, Context, Style},
     values::{Cur, Units},
@@ -267,6 +267,10 @@ impl Sheet {
 
     /// Przetwarza listę reguł, a wewnątrz reguły stylu także deklaracje.
     fn block(&mut self, src: &str, range: Range<usize>, scope: &Scope) {
+        within(|| Some(self.rules(src, range, scope)));
+    }
+
+    fn rules(&mut self, src: &str, range: Range<usize>, scope: &Scope) {
         let mut l = Lexer { src: &src[..range.end], pos: range.start };
         let mut plain = range.start; // Początek ciągu deklaracji bez zagnieżdżeń.
         loop {
@@ -533,7 +537,7 @@ pub(crate) fn condition(src: &str, leaf: &dyn Fn(&str, bool) -> Option<bool>) ->
             Some(Token::Open(b'(')) => {
                 let inner = l.skip_block().trim();
                 let negated = inner.get(..3).is_some_and(|n| n.eq_ignore_ascii_case("not")) && inner[3..].starts_with(|c: char| c == '(' || c.is_whitespace());
-                if negated || inner.starts_with('(') { condition(inner, leaf) } else { leaf(inner, true) }
+                if negated || inner.starts_with('(') { within(|| condition(inner, leaf)) } else { leaf(inner, true) }
             }
             Some(Token::Function(_)) => {
                 l.skip_block();
