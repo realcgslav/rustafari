@@ -92,7 +92,10 @@ impl Decoder {
         // It greets us once its libraries are loaded and its sandbox is closed.
         let hello = Answer::read(&mut &ours);
         let codecs = match hello {
-            Ok(Answer::Hello { codecs }) => *KNOWN.get_or_init(|| codecs),
+            Ok(Answer::Hello { closed, codecs }) => {
+                _ = TROUBLE.set(if !closed { Some("Films are off, because they can't be decoded safely here") } else if codecs == 0 { Some("FFmpeg is needed to play this") } else { None });
+                *KNOWN.get_or_init(|| codecs)
+            }
             other => {
                 _ = child.kill();
                 _ = child.wait();
@@ -101,6 +104,13 @@ impl Decoder {
         };
         ours.set_read_timeout(None)?;
         Ok(Decoder { child, asks: ours, pictures, codecs })
+    }
+}
+
+impl Decoder {
+    /// The number of its process.
+    pub fn id(&self) -> u32 {
+        self.child.id()
     }
 }
 
@@ -131,7 +141,9 @@ pub fn likely(codec: Codec) -> bool {
     }
 }
 
-/// Whether the system turned out to have no decoder at all.
-pub fn missing() -> bool {
-    KNOWN.get() == Some(&0)
+static TROUBLE: OnceLock<Option<&str>> = OnceLock::new();
+
+/// Why nothing plays on this system, in words for the reader.
+pub fn trouble() -> Option<&'static str> {
+    TROUBLE.get().copied().unwrap_or((KNOWN.get() == Some(&0)).then_some("The decoder doesn't start"))
 }

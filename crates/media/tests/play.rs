@@ -231,3 +231,27 @@ fn what_is_not_a_film_is_refused() {
     let (p, _) = player(b"<html>This page doesn't exist</html>".repeat(100));
     assert!(matches!(until(&p, |s| s.failure.is_some()).failure, Some(Failure::Unsupported(_))));
 }
+
+/// Libraries of the window system, of graphics and of sound open files without asking for them to be closed in new programs.
+#[test]
+fn the_decoder_gets_no_files_of_the_browser() {
+    if !able() {
+        return;
+    }
+    unsafe extern "C" {
+        fn dup(file: i32) -> i32;
+        fn close(file: i32) -> i32;
+    }
+    let secret = std::fs::File::open(format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    // SAFETY: a copy of an open file, which unlike the original stays open in a new program.
+    let open = unsafe { dup(std::os::fd::AsRawFd::as_raw_fd(&secret)) };
+    assert!(open > 2);
+    let d = Decoder::start().unwrap();
+    let files: Vec<String> = std::fs::read_dir(format!("/proc/{}/fd", d.id())).unwrap().map(|f| std::fs::read_link(f.unwrap().path()).unwrap().to_str().unwrap().to_owned()).collect();
+    // SAFETY: nobody else knows this copy.
+    unsafe { close(open) };
+    let expected = |f: &String| f.starts_with("socket:") || f.contains("/rustafari-") || f == "/dev/null";
+    assert!(files.len() >= 3 && files.iter().all(expected), "{files:?}");
+    let sockets: std::collections::HashSet<_> = files.iter().filter(|f| f.starts_with("socket:")).collect();
+    assert_eq!(sockets.len(), 1, "{files:?}");
+}

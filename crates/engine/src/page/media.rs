@@ -822,8 +822,8 @@ impl Page {
         let failed = r.error.is_some() || r.last.failure.is_some() && r.network == NO_SOURCE && !r.choosing;
         let trouble = if !failed {
             None
-        } else if decoder::missing() {
-            Some("FFmpeg is needed to play this")
+        } else if let Some(why) = decoder::trouble() {
+            Some(why)
         } else if matches!(r.last.failure, Some(Failure::Network(_))) {
             Some("The file couldn't be loaded")
         } else if self.is_film(n) {

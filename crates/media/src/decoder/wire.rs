@@ -7,8 +7,11 @@ use std::io::{self, Read, Write};
 /// written takes memory.
 pub const SLOTS: usize = 5;
 pub const SLOT: u64 = 256 << 20;
-/// The longest message.
-const MOST: u32 = 65 << 20;
+/// The longest message to the decoder and from it. A frame of sound is the largest thing it has to say.
+const ASK: u32 = 65 << 20;
+const ANSWER: u32 = 4 << 20;
+/// More of an explanation nobody reads.
+const WHY: usize = 200;
 
 /// From the browser to the decoder. `sound` says which of the two decoders is meant.
 #[derive(Debug, PartialEq)]
@@ -29,7 +32,8 @@ pub enum Ask {
 /// From the decoder to the browser.
 #[derive(Debug, PartialEq)]
 pub enum Answer {
-    Hello { codecs: u32 },
+    /// What it can decode, and whether it is closed in its sandbox.
+    Hello { closed: bool, codecs: u32 },
     Picture { turn: u32, time: Micros, slot: u32, size: (u32, u32), full: (u32, u32) },
     /// Two channels, one sample of each after another.
     Sound { turn: u32, time: Micros, rate: u32, data: Vec<f32> },
@@ -77,11 +81,11 @@ impl Message {
 struct Reader(Vec<u8>, usize);
 
 impl Reader {
-    fn next(from: &mut impl Read) -> io::Result<Reader> {
+    fn next(from: &mut impl Read, most: u32) -> io::Result<Reader> {
         let mut n = [0; 4];
         from.read_exact(&mut n)?;
         let n = u32::from_le_bytes(n);
-        if n == 0 || n > MOST {
+        if n == 0 || n > most {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut b = vec![0; n as usize];
@@ -103,6 +107,11 @@ impl Reader {
         self.take().map(i64::from_le_bytes)
     }
 
+    /// A time from the other side. Far from the ends of its type, so it can be added to.
+    fn sane_time(&mut self) -> io::Result<Micros> {
+        self.time().ok().filter(|t| t.unsigned_abs() < 1 << 60).ok_or(io::ErrorKind::InvalidData.into())
+    }
+
     fn rest(mut self) -> Vec<u8> {
         self.0.split_off(self.1.min(self.0.len()))
     }
@@ -122,7 +131,7 @@ impl Ask {
     }
 
     pub fn read(from: &mut impl Read) -> io::Result<Ask> {
-        let mut r = Reader::next(from)?;
+        let mut r = Reader::next(from, ASK)?;
         Ok(match r.0[0] {
             0 => {
                 let codec = *Codec::ALL.get(r.u32()? as usize).ok_or(io::ErrorKind::InvalidData)?;
@@ -142,7 +151,7 @@ impl Ask {
 impl Answer {
     pub fn send(&self, to: &mut impl Write) -> io::Result<()> {
         match self {
-            Answer::Hello { codecs } => Message::new(0).u32(*codecs),
+            Answer::Hello { closed, codecs } => Message::new(0).u32(*closed as u32).u32(*codecs),
             Answer::Picture { turn, time, slot, size, full } => Message::new(1).u32(*turn).time(*time).u32(*slot).u32(size.0).u32(size.1).u32(full.0).u32(full.1),
             Answer::Sound { turn, time, rate, data } => {
                 let mut m = Message::new(2).u32(*turn).time(*time).u32(*rate);
@@ -159,11 +168,11 @@ impl Answer {
 
     /// The decoder may have been taken over by a hostile file, so its answers are checked like any other data.
     pub fn read(from: &mut impl Read) -> io::Result<Answer> {
-        let mut r = Reader::next(from)?;
+        let mut r = Reader::next(from, ANSWER)?;
         Ok(match r.0[0] {
-            0 => Answer::Hello { codecs: r.u32()? },
+            0 => Answer::Hello { closed: r.u32()? != 0, codecs: r.u32()? },
             1 => {
-                let (turn, time, slot) = (r.u32()?, r.time()?, r.u32()?);
+                let (turn, time, slot) = (r.u32()?, r.sane_time()?, r.u32()?);
                 let (size, full) = ((r.u32()?, r.u32()?), (r.u32()?, r.u32()?));
                 if slot as usize >= SLOTS || size.0 as u64 * size.1 as u64 * 4 > SLOT || full.0.max(full.1) > 1 << 16 {
                     return Err(io::ErrorKind::InvalidData.into());
@@ -171,7 +180,7 @@ impl Answer {
                 Answer::Picture { turn, time, slot, size, full }
             }
             2 => {
-                let (turn, time, rate) = (r.u32()?, r.time()?, r.u32()?);
+                let (turn, time, rate) = (r.u32()?, r.sane_time()?, r.u32()?);
                 if !(1000..=768_000).contains(&rate) {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
@@ -183,7 +192,7 @@ impl Answer {
             3 => Answer::Taken { turn: r.u32()?, sound: r.u32()? != 0 },
             9 => Answer::Late { turn: r.u32()? },
             4 => Answer::Done { turn: r.u32()?, sound: r.u32()? != 0 },
-            5 => Answer::Failed { sound: r.u32()? != 0, why: String::from_utf8_lossy(&r.rest()).into_owned() },
+            5 => Answer::Failed { sound: r.u32()? != 0, why: String::from_utf8_lossy(&r.rest()).chars().filter(|c| !c.is_control()).take(WHY).collect() },
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
     }
