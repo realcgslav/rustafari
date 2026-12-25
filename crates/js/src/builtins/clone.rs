@@ -97,7 +97,6 @@ struct Packer<'a> {
     /// Buffers that change their owner instead of being copied.
     moved: Vec<ObjId>,
     host: HostPack<'a>,
-    depth: u32,
 }
 
 impl Packer<'_> {
@@ -115,17 +114,13 @@ impl Packer<'_> {
         if let Some(&i) = self.seen.get(&o) {
             return Ok(Item::Part(i));
         }
-        self.depth += 1;
-        if self.depth > 2000 {
-            return Err(vm.range_error("Maximum call stack size exceeded"));
-        }
+        vm.guard()?;
         let i = self.parts.len();
         self.seen.insert(o, i);
-        // Miejsce zajmujemy od razu, bo obiekt może zawierać sam siebie.
+        // The place is taken at once, because an object can contain itself.
         self.parts.push(Part::Object(vec![]));
         let p = self.part(vm, o)?;
         self.parts[i] = p;
-        self.depth -= 1;
         Ok(Item::Part(i))
     }
 
@@ -262,7 +257,7 @@ impl Vm {
 
     /// Takes a value apart. Buffers from `moved` become property of the copy.
     pub fn pack(&mut self, v: Value, moved: &[ObjId], host: HostPack) -> JsResult<Packed> {
-        let mut p = Packer { parts: vec![], texts: vec![], bigs: vec![], known: FxMap::default(), seen: FxMap::default(), moved: moved.to_vec(), host, depth: 0 };
+        let mut p = Packer { parts: vec![], texts: vec![], bigs: vec![], known: FxMap::default(), seen: FxMap::default(), moved: moved.to_vec(), host };
         let root = p.item(self, v)?;
         for &o in moved {
             let data = self.detach(o);

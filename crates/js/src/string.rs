@@ -68,15 +68,19 @@ impl JsStr {
     }
     #[inline]
     pub fn view(&self) -> View<'_> {
+        if let JsStr::Inline { len, buf } = self {
+            return View::L(&buf[..(*len as usize).min(INLINE)]);
+        }
         match self {
-            JsStr::Inline { len, buf } => View::L(&buf[..(*len as usize).min(INLINE)]),
+            JsStr::Inline { .. } => View::L(&[]),
             JsStr::Latin1(b) => View::L(b),
             JsStr::Wide(u) => View::W(u),
             JsStr::Part(p) => p.view(),
         }
     }
+    #[inline]
     pub fn len(&self) -> usize {
-        self.view().len()
+        if let JsStr::Inline { len, .. } = self { *len as usize } else { self.view().len() }
     }
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -204,11 +208,13 @@ impl<'a> View<'a> {
         self.eq(View::L(s.as_bytes()))
     }
     /// The first place of `n` from the position `from`.
+    #[inline]
     pub fn find(self, n: View, from: usize) -> Option<usize> {
+        if from + n.len() > self.len() { None } else { self.find_shorter(n, from) }
+    }
+    /// The same when there is enough room for `n`.
+    fn find_shorter(self, n: View, from: usize) -> Option<usize> {
         let (hl, nl) = (self.len(), n.len());
-        if from + nl > hl {
-            return None;
-        }
         if nl == 0 {
             return Some(from);
         }

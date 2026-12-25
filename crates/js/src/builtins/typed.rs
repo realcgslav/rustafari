@@ -213,7 +213,15 @@ impl Vm {
         let n = self.heap.view_len(t)? * t.elem.size();
         self.heap.buf(t.buf)?.data.get(t.offset..t.offset + n)
     }
-    /// Nowa tablica `Uint8Array`.
+    /// The same bytes for writing.
+    pub fn bytes_mut(&mut self, o: ObjId) -> Option<&mut [u8]> {
+        let (buf, at) = match self.heap.view(o) {
+            Some(t) => (t.buf, t.offset..t.offset + self.heap.view_len(t)? * t.elem.size()),
+            None => (o, 0..self.heap.buf(o)?.data.len()),
+        };
+        self.heap.buf_mut(buf)?.data.get_mut(at)
+    }
+    /// A new `Uint8Array`.
     pub fn uint8_array(&mut self, data: Vec<u8>) -> ObjId {
         let n = data.len();
         let buf = self.array_buffer(data);

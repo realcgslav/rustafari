@@ -18,7 +18,7 @@
 use crate::atoms;
 use crate::bigint::BigInt;
 use crate::code::{Ic, Template};
-use crate::object::{Kind, Obj, Slots};
+use crate::object::{ArgsData, Kind, Obj, Slots};
 use crate::string::{INLINE, JsStr, StrBuf, View};
 use crate::value::{ObjId, PropKey, StrId, Value};
 use std::collections::HashMap;
@@ -437,6 +437,9 @@ pub struct Heap {
     /// Texts of whole numbers made lately, at the place that the lowest bits of the number point at. They keep nothing
     /// alive: the end of every marking empties the table.
     digits: Box<[(i32, u32); DIGITS]>,
+    /// Two strings and the short text they gave together, on the same terms. A callback given to `find` that compares with
+    /// `id + ":true"` joins the same two for every element.
+    joins: [(StrId, StrId, StrId); JOINS],
     /// The journal of fresh values, see the description of the module.
     pub temp: Vec<Value>,
     /// Bytes allocated since the last collection, and the amount at which the next one should have finished.
@@ -472,6 +475,8 @@ pub struct Heap {
 
 /// Places for texts of whole numbers.
 const DIGITS: usize = 256;
+const JOINS: usize = 16;
+const NO_JOIN: (StrId, StrId, StrId) = (StrId(NONE), StrId(NONE), StrId(NONE));
 /// The heap grows by at least that much between collections.
 const GC_MIN: usize = 4 << 20;
 /// A step of the collector comes after so many bytes allocated.
@@ -484,6 +489,10 @@ const SLICE: usize = 2 << 20;
 const SLICE_TIME: Duration = Duration::from_millis(2);
 /// Longer lists of values are looked through in parts of that many.
 const PART: usize = 1024;
+
+fn join_place(a: StrId, b: StrId) -> usize {
+    (a.0 ^ b.0) as usize % JOINS
+}
 
 impl Heap {
     pub fn new() -> Heap {
@@ -499,6 +508,7 @@ impl Heap {
             interned: 0,
             chars: vec![NONE; 256],
             digits: Box::new([(0, NONE); DIGITS]),
+            joins: [NO_JOIN; JOINS],
             temp: Vec::new(),
             debt: 0,
             threshold: GC_MIN,
@@ -568,17 +578,18 @@ impl Heap {
         if (0..10).contains(&i) {
             return self.char_str(48 + i as u16);
         }
-        let at = i as usize % DIGITS;
-        if let (n, s) = self.digits[at]
-            && n == i
-            && s != NONE
-        {
-            self.temp.push(Value::str(StrId(s)));
-            return StrId(s);
+        if let Some(s) = self.int_str_made(i) {
+            self.temp.push(s.into());
+            return s;
         }
         let s = self.str_from(crate::number::to_js(i as f64));
-        self.digits[at] = (i, s.0);
+        self.digits[i as usize % DIGITS] = (i, s.0);
         s
+    }
+    /// The same, if it was made lately.
+    pub fn int_str_made(&self, i: i32) -> Option<StrId> {
+        let (n, s) = self.digits[i as usize % DIGITS];
+        (n == i && s != NONE).then_some(StrId(s))
     }
     pub fn char_str(&mut self, c: u16) -> StrId {
         if c >= 256 {
@@ -662,6 +673,23 @@ impl Heap {
     }
     /// Joins strings. The caller checks the limit of length.
     pub fn concat(&mut self, a: StrId, b: StrId) -> StrId {
+        if let Some(s) = self.joined(a, b) {
+            self.temp.push(s.into());
+            return s;
+        }
+        let s = self.join(a, b);
+        if self.str_len(s) <= INLINE {
+            self.joins[join_place(a, b)] = (a, b, s);
+        }
+        s
+    }
+    /// The same two strings, joined lately.
+    #[inline(always)]
+    pub(crate) fn joined(&self, a: StrId, b: StrId) -> Option<StrId> {
+        let (x, y, s) = self.joins[join_place(a, b)];
+        (x == a && y == b).then_some(s)
+    }
+    fn join(&mut self, a: StrId, b: StrId) -> StrId {
         let (la, lb) = (self.str_len(a), self.str_len(b));
         if la == 0 {
             return b;
@@ -1067,6 +1095,20 @@ impl Heap {
 
     /// The fields of an ordinary object whose own names are all enumerable strings that don't look like numbers, so
     /// they are already in the order in which scripts see them.
+    /// An element of the object `arguments`, perhaps tied to a parameter.
+    pub fn arg_value(&self, a: &ArgsData, i: usize) -> Value {
+        match a.slots.get(i) {
+            Some(&s) if s != u16::MAX => self.envs[a.env].vars[s as usize],
+            _ => a.elems[i],
+        }
+    }
+    /// The fields of an ordinary object, unless some were deleted or it serves as a dictionary.
+    pub fn fields(&self, o: ObjId) -> Option<&[(PropKey, u8)]> {
+        let ob = &self.objs[o.0];
+        let s = &self.shapes[ob.shape];
+        let known = matches!(ob.kind, Kind::Ordinary) && s.holes == 0 && !s.dict;
+        known.then(|| &self.tables[s.table].props[..s.len as usize])
+    }
     pub fn plain_fields(&self, o: ObjId) -> Option<&[(PropKey, u8)]> {
         let ob = &self.objs[o.0];
         let s = &self.shapes[ob.shape];
@@ -1409,6 +1451,7 @@ impl Heap {
         self.gc_count += 1;
         self.live_bytes = bytes;
         self.digits.fill((0, NONE));
+        self.joins.fill(NO_JOIN);
         // Marks have served; what the collector itself changes from here on is no news to it.
         self.objs.watch = false;
         let mut registries = Vec::new();

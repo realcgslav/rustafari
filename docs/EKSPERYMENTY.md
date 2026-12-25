@@ -2481,7 +2481,54 @@ The same call, started by hand after `load` with a transport that sends nothing:
 
 **MDN's `load`** isn't later than before after all: 998 ms before, 928 ms now, Chromium 1371 (medians of 7). The spread is large, 0.8 to 2.6 s, because the page's live example is a frame that sometimes starts before `load` and then holds it up, as the rules say. In five runs of Chromium it always started after.
 
-## 115. Keys, areas inside the page and letters while the page is busy
+## 115. JavaScript: the long tasks of gazeta.pl, wp.pl and onet.pl
+
+The goal was no task over 500 ms on these three pages. **gazeta.pl misses it**: its two longest tasks are now 0.7 to 1.05 s of processor time. onet.pl was already under, and wp.pl is at the edge.
+
+`--profile pomiar`, a shared computer with a load of 6 to 10, processor time of the page's thread, the sampler switched on. Both builds ran in turns, three rounds. A load of more programs than cores makes these times longer than on a computer at rest. The release build was not measured. Consent dialogs were only hidden by a local script.
+
+| Two longest tasks, ms | before (7f127ee) | after |
+|---|---|---|
+| gazeta.pl | 2544 + 1102, 1743 + 806, 2562 + 1117 | 963 + 852, 700 + 675, 1052 + 913 |
+| wp.pl | 637 + 523, 469 + 455, 310 + 272 | 505 + 316, 392 + 260, 462 + 425 |
+| onet.pl | 272 + 222, 319 + 226, 339 + 311 | 374 + 298, 353 + 255, 301 + 279 |
+
+On wp.pl and onet.pl the differences are within the noise.
+
+**What gazeta.pl does.** Both tasks belong to OneTrust, the consent dialog. For each of 1,043 vendors it looks twice through a growing list of strings with `findIndex`: about 4 million calls of a function with two `toString`, two concatenations and two `includes`. Then it clones the list of vendors through 11 nested helpers for object spread. The `Promise` constructors seen in the first profile are only the wrappers around it.
+
+**What changed**
+
+- *Callbacks of `forEach`, `some`, `every`, `find`, `findIndex`, `filter` and `map` take the next element in the same frame*, without leaving the fast loop.
+- *The last 16 joins of two short strings are remembered* until the next collection.
+- *Fields that are not there are cached* like those that are, and so are the shapes of `arguments`. Computed string keys, `in` and property descriptors written as literals have short paths.
+- *`Object.assign`, `slice` and `Array.from` of ordinary objects and arrays copy at once.*
+- *`form.elements` and `form.name` walk the form and not the document*, unless some element has a `form` attribute.
+- *`crypto.getRandomValues` fills the array in place.*
+
+| Instructions | before | after | node `--jitless` |
+|---|---:|---:|---:|
+| The `findIndex` loop, millions | 2,847 | 1,850 | 2,432 |
+| Cloning the vendor list, millions for each | 255 | 224 | 88 |
+| `Object.assign` | 4,879 | 2,652 | 1,073 |
+| `arguments[1]` | 3,179 | 2,346 | 830 |
+| `defineProperty` with a literal | 4,615 | 2,645 | 2,812 |
+| `slice` | 1,969 | 1,560 | 539 |
+| `in` | 670 | 417 | 258 |
+
+The `findIndex` loop took 432 to 458 ms in five runs, against 771 to 871 before, 557 to 709 in node `--jitless` and 243 to 287 in node with its compiler. A form lookup on a page with 18,900 paragraphs, together with a change of class: 4.05 → 0.014 ms, or 5.3 → 3.9 ms when an element has a `form` attribute.
+
+**A fault found on the way.** Structured clone counted 2,000 levels and never looked at the stack. In a debug build a deep object sent from a worker ran out of it, which ends the whole program. It now checks the stack that is left.
+
+**What did not work**
+
+- A path of its own for the next key of `for-in`: nothing with 3 keys, 4% with 30. Removed.
+- A pool of short vectors taken from dead objects: at most 8% on `arguments`, nothing on cloning. Removed.
+- `shift` that moves the start of the array was not built. An array is a plain `Vec` in 57 places, and a type of our own would add a check to every access. A pair of `push` and `shift` costs 0.9 µs with 1,000 elements and 4.7 µs with 10,000 (node `--jitless`: 0.6 and 0.35). With 100,000 it is 60 µs, and node needs 57.
+
+**What is left.** Against node `--jitless` we still need 6.5 times the instructions for `Array.from` of a string, 4 times for a spread call and `for-in`, 3 times for `split('')`, `freeze` and `concat`. On wp.pl an advert sorts elements with `getComputedStyle` in the comparator, about 80 ms.
+
+## 117. Keys, areas inside the page and letters while the page is busy
 
 **The question.** The wheel no longer waited for scripts and layouts (section 109). Everything else a reader does still did: arrow keys and Page Down, scrolling an area inside the page, typing in a search field.
 

@@ -341,6 +341,9 @@ pub(crate) fn to_desc(vm: &mut Vm, v: Value) -> JsResult<Desc> {
         let t = vm.brief(v);
         return Err(vm.type_error(&format!("Property description must be an object: {t}")));
     };
+    if let Some(d) = literal_desc(vm, o) {
+        return Ok(d);
+    }
     let mut d = Desc::default();
     let read = |vm: &mut Vm, k: PropKey| -> JsResult<Option<Value>> {
         if vm.has_property(o, k)? { vm.get(o, k).map(Some) } else { Ok(None) }
@@ -379,6 +382,49 @@ pub(crate) fn to_desc(vm: &mut Vm, v: Value) -> JsResult<Desc> {
     }
     Ok(d)
 }
+/// A descriptor written as an object literal, which is how nearly all of them come: its own fields are all there is.
+fn literal_desc(vm: &mut Vm, o: ObjId) -> Option<Desc> {
+    let proto = vm.intr(I::ObjectProto);
+    if vm.heap.proto_of(o) != proto {
+        return None;
+    }
+    if vm.no_descriptor != (proto, vm.heap.proto_epoch) {
+        let keys = [atoms::enumerable, atoms::configurable, atoms::value, atoms::writable, atoms::get, atoms::set];
+        let shape = vm.heap.objs[proto.0].shape;
+        if keys.into_iter().any(|k| vm.heap.find(shape, k).is_some()) {
+            return None;
+        }
+        vm.no_descriptor = (proto, vm.heap.proto_epoch);
+    }
+    let mut d = Desc::default();
+    for (&(k, _), &v) in vm.heap.fields(o)?.iter().zip(&*vm.heap.objs[o.0].slots) {
+        if v.is_accessor() {
+            return None;
+        }
+        let flag = match k {
+            atoms::value => {
+                d.value = Some(v);
+                continue;
+            }
+            // Anything wrong is left to the full reading, which knows the right error.
+            atoms::get | atoms::set => {
+                if !v.is_undefined() && !vm.is_callable(v) {
+                    return None;
+                }
+                *(if k == atoms::get { &mut d.get } else { &mut d.set }) = Some(v);
+                continue;
+            }
+            atoms::enumerable => E,
+            atoms::configurable => C,
+            atoms::writable => W,
+            _ => continue,
+        };
+        d.mask |= flag;
+        d.flags |= if vm.heap.truthy(v) { flag } else { 0 };
+    }
+    let mixed = (d.get.is_some() || d.set.is_some()) && (d.value.is_some() || d.mask & W != 0);
+    (!mixed).then_some(d)
+}
 fn define_all(vm: &mut Vm, o: ObjId, props: Value) -> JsResult<()> {
     let p = vm.to_object(props)?;
     let mut list = Vec::new();
@@ -401,6 +447,9 @@ fn assign(vm: &mut Vm, a: Args) -> JsResult {
             continue;
         }
         let from = vm.to_object(v)?;
+        if assign_plain(vm, to, from) {
+            continue;
+        }
         for k in vm.own_keys(from)? {
             if vm.get_own(from, k)?.is_some_and(|p| p.flags & E != 0) {
                 let v = vm.get(from, k)?;
@@ -409,6 +458,22 @@ fn assign(vm: &mut Vm, a: Args) -> JsResult {
         }
     }
     Ok(to.into())
+}
+/// Copies the fields of an ordinary object when neither reading nor writing them can call a script.
+fn assign_plain(vm: &mut Vm, to: ObjId, from: ObjId) -> bool {
+    let slots = &vm.heap.objs[from.0].slots;
+    if to == from || vm.heap.plain_fields(from).is_none() || slots.iter().any(|v| v.is_accessor()) {
+        return false;
+    }
+    for i in 0..slots.len() {
+        let Some(&(key, _)) = vm.heap.fields(from).and_then(|f| f.get(i)) else { return false };
+        let v = vm.heap.objs[from.0].slots[i];
+        // What was written so far is written again by the ordinary way, with the same values.
+        if !vm.quick_set(to, key, v) {
+            return false;
+        }
+    }
+    true
 }
 fn own_names(vm: &mut Vm, a: Args, symbols: bool) -> JsResult {
     let o = vm.to_object(a.at(vm, 0))?;
