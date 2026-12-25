@@ -6,7 +6,8 @@ use crate::{
     style::{self, Context, Style},
     values::{Cur, Units},
 };
-use std::{cell::OnceCell, ops::Range, rc::Rc, sync::{OnceLock, atomic::{AtomicBool, Ordering}}};
+use rf_dom::FastHasher;
+use std::{cell::OnceCell, hash::Hasher, ops::Range, rc::Rc, sync::{OnceLock, atomic::{AtomicBool, Ordering}}};
 
 pub struct Decl {
     pub name: Span,
@@ -34,11 +35,22 @@ impl Span {
 pub struct Rule {
     pub selectors: Rc<[Selector]>,
     body: Span,
-    decls: OnceCell<Box<[Decl]>>,
+    content: OnceCell<Content>,
     /// Indeks w `Sheet::conditions`.
     pub condition: Option<u32>,
     /// Indeks w `Sheet::layers`.
     pub layer: Option<u32>,
+    /// A hash of everything that makes the rule what it is, wherever it stands.
+    pub mark: u64,
+}
+
+/// The parsed body of a rule.
+struct Content {
+    decls: Box<[Decl]>,
+    /// Whether it sets any variable.
+    vars: bool,
+    /// Whether it could make `::before` or `::after` appear.
+    shows: bool,
 }
 
 /// Warunek obejmujący grupę reguł.
@@ -58,6 +70,7 @@ struct Condition {
 }
 
 /// Zmienna zarejestrowana przez `@property`.
+#[derive(PartialEq)]
 pub struct Property {
     pub name: Box<str>,
     pub inherits: bool,
@@ -99,10 +112,21 @@ struct Definition {
     body: Span,
     condition: Option<u32>,
     layer: Option<u32>,
+    mark: u64,
+}
+
+fn mix(mark: u64, text: &str) -> u64 {
+    let mut h = FastHasher::default();
+    h.write_u64(mark);
+    h.write(text.as_bytes());
+    h.write_usize(text.len());
+    h.finish()
 }
 
 #[derive(Clone, Default)]
 struct Scope {
+    /// A hash of the headers of the blocks around.
+    mark: u64,
     condition: Option<u32>,
     layer: Option<u32>,
     parent: Option<Rc<[Selector]>>,
@@ -220,12 +244,33 @@ impl Sheet {
     }
 
     pub fn decls<'a>(&self, rule: &'a Rule) -> &'a [Decl] {
-        rule.decls.get_or_init(|| declarations(rule.body.of(&self.src), rule.body.start as usize).into())
+        &self.content(rule).decls
+    }
+
+    fn content<'a>(&self, rule: &'a Rule) -> &'a Content {
+        rule.content.get_or_init(|| {
+            let decls = declarations(rule.body.of(&self.src), rule.body.start as usize);
+            let any = |f: &dyn Fn(&str) -> bool| decls.iter().any(|d| f(d.name.of(&self.src)));
+            let vars = any(&|n| n.starts_with("--"));
+            // An animation may bring the content by itself.
+            let shows = any(&|n| !n.starts_with("--") && (n.contains('\\') || ["content", "all", "animation", "transition"].iter().any(|p| n.trim_start_matches("-webkit-").get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))));
+            Content { decls: decls.into(), vars, shows }
+        })
+    }
+
+    /// Whether the rule sets any variable.
+    pub(crate) fn sets_vars(&self, rule: &Rule) -> bool {
+        self.content(rule).vars
+    }
+
+    /// Whether the rule could make `::before` or `::after` appear.
+    pub(crate) fn shows(&self, rule: &Rule) -> bool {
+        self.content(rule).shows
     }
 
     /// Ile reguł ma już sparsowane ciało.
     pub fn parsed_bodies(&self) -> usize {
-        self.rules.iter().filter(|r| r.decls.get().is_some()).count()
+        self.rules.iter().filter(|r| r.content.get().is_some()).count()
     }
 
     /// Przetwarza listę reguł, a wewnątrz reguły stylu także deklaracje.
@@ -260,14 +305,14 @@ impl Sheet {
                 }
             };
             let Some((head_end, braces)) = end else {
-                self.add_rule(plain..range.end, scope);
+                self.add_rule(src, plain..range.end, scope);
                 return;
             };
             let at_rule = if let Some(Token::At(name)) = first { Some(name.to_ascii_lowercase()) } else { None };
             if !braces && at_rule.is_none() {
                 continue;
             }
-            self.add_rule(plain..start, scope);
+            self.add_rule(src, plain..start, scope);
             let mut body = l.pos..l.pos;
             if braces {
                 body.end += l.skip_block().len();
@@ -289,11 +334,11 @@ impl Sheet {
                     };
                     if let Some(sel) = sel {
                         self.begun = true;
-                        let scope = Scope { parent: Some(sel.into()), ..scope.clone() };
+                        let scope = Scope { parent: Some(sel.into()), mark: mix(scope.mark, &head), ..scope.clone() };
                         if src[body.clone()].contains('{') {
                             self.block(src, body, &scope);
                         } else {
-                            self.add_rule(body, &scope);
+                            self.add_rule(src, body, &scope);
                         }
                     }
                 }
@@ -301,12 +346,13 @@ impl Sheet {
         }
     }
 
-    fn add_rule(&mut self, body: Range<usize>, scope: &Scope) {
+    fn add_rule(&mut self, src: &str, body: Range<usize>, scope: &Scope) {
         if let Some(selectors) = &scope.parent
             && !body.is_empty()
         {
             let (condition, layer) = (scope.condition, scope.layer);
-            self.rules.push(Rule { selectors: selectors.clone(), body: Span::new(body), decls: OnceCell::new(), condition, layer });
+            let mark = mix(scope.mark, &src[body.clone()]);
+            self.rules.push(Rule { selectors: selectors.clone(), body: Span::new(body), content: OnceCell::new(), condition, layer, mark });
         }
     }
 
@@ -324,10 +370,11 @@ impl Sheet {
 
     fn at_rule(&mut self, src: &str, name: &str, prelude: Range<usize>, body: Option<Range<usize>>, scope: &Scope) {
         let head = src[prelude.clone()].trim();
+        let mark = mix(mix(scope.mark, name), head);
         let under = |this: &mut Self, test: Test, body: Range<usize>, scope: Scope| {
             this.conditions.push(Condition { test, parent: scope.condition });
             let condition = Some(this.conditions.len() as u32 - 1);
-            this.block(src, body, &Scope { condition, ..scope });
+            this.block(src, body, &Scope { condition, mark, ..scope });
         };
         match (name, body) {
             ("media", Some(body)) => under(self, Test::Media(Span::new(prelude)), body, scope.clone()),
@@ -353,7 +400,9 @@ impl Sheet {
             ("layer", Some(body)) => {
                 let anonymous = format!("\0{}", self.layers.len());
                 let layer = self.layer(if head.is_empty() { &anonymous } else { head }, scope.layer);
-                self.block(src, body, &Scope { layer: Some(layer), ..scope.clone() });
+                // Layers without a name in two sheets are two layers.
+                let mark = if head.is_empty() { mix(mark, &format!("{anonymous} {}", src.len())) } else { mark };
+                self.block(src, body, &Scope { layer: Some(layer), mark, ..scope.clone() });
             }
             ("layer", None) => {
                 for name in head.split(',') {
@@ -395,20 +444,15 @@ impl Sheet {
                     "position-try" => Kind::PositionTry,
                     _ => return,
                 };
-                self.definitions.push(Definition { kind, head: Span::new(prelude), body: Span::new(body), condition: scope.condition, layer: scope.layer });
+                self.definitions.push(Definition { kind, mark: mix(mark, &src[body.clone()]), head: Span::new(prelude), body: Span::new(body), condition: scope.condition, layer: scope.layer });
             }
             _ => {}
         }
     }
 
-    /// Whether the sheet has only rules, layers and `@keyframes`, and doesn't reach into components.
-    pub fn is_plain(&self) -> bool {
-        self.definitions.iter().all(|d| d.kind == Kind::Keyframes) && self.properties.is_empty() && self.imports.is_empty() && !["::part(", "::slotted(", ":host"].iter().any(|s| self.src.contains(s))
-    }
-
-    /// The names of all `@keyframes`.
-    pub fn motions(&self) -> Vec<&str> {
-        self.definitions.iter().filter(|d| d.kind == Kind::Keyframes).map(|d| d.head.of(&self.src).trim().trim_matches(['"', '\''])).collect()
+    /// Hashes of all definitions, with their kinds and names.
+    pub(crate) fn marks(&self) -> impl Iterator<Item = (Kind, u64, &str)> {
+        self.definitions.iter().map(|d| (d.kind, d.mark, d.head.of(&self.src).trim().trim_matches(['"', '\''])))
     }
 
     /// Czy warunki `@media` reguły są spełnione.
