@@ -42,7 +42,7 @@
   });
   class WorkerNavigator { constructor(key) { only(key); } }
   const page = Object.getOwnPropertyDescriptors($.use('Navigator').prototype);
-  for (const k of ['userAgent', 'appVersion', 'appName', 'appCodeName', 'product', 'platform', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'permissions']) Object.defineProperty(WorkerNavigator.prototype, k, page[k]);
+  for (const k of ['userAgent', 'appVersion', 'appName', 'appCodeName', 'product', 'platform', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'permissions', 'locks', 'storage']) Object.defineProperty(WorkerNavigator.prototype, k, page[k]);
 
   class FileReaderSync {
     readAsArrayBuffer(b) { return $.use('blobBytes')(b).slice().buffer; }

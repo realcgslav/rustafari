@@ -104,6 +104,8 @@ pub enum Job {
     Ahead(Ahead),
     /// Obraz i zmniejszenie, jak w `Photo::level`.
     Decode(Arc<Photo>, u32),
+    /// Any of these with the answer that a script of the page has given instead of the network.
+    Given(Box<Job>, Option<Response>),
 }
 
 impl Job {
@@ -621,7 +623,11 @@ impl Shared {
     /// Wynik pracy albo nic, jeśli okno wie już wszystko.
     fn run(self: &Arc<Self>, Task { page, from, within, job, cancel }: Task) -> Option<Done> {
         let part = |url: Url| Request { within: within.clone(), ..Request::part(url, &from) };
-        let send = |r: Request| self.client.send(r, &cancel).ok().filter(|r| r.status < 400);
+        let (job, given) = match job {
+            Job::Given(job, r) => (*job, Some(r)),
+            job => (job, None),
+        };
+        let send = |r: Request| given.clone().unwrap_or_else(|| self.client.send(r, &cancel).ok()).filter(|r| r.status < 400);
         Some(match job {
             Job::Document(request, saves) => {
                 let nested = !within.is_empty();
@@ -680,7 +686,7 @@ impl Shared {
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, (cors, credentials)) => {
                 let r = send(Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) });
-                let foreign = !cors && r.as_ref().is_some_and(|r| r.url.scheme != "data" && r.url.origin() != from.origin());
+                let foreign = !cors && r.as_ref().is_some_and(|r| !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Ahead(ahead) => {
@@ -695,6 +701,7 @@ impl Shared {
                 photo.get(level);
                 Done::Decoded(photo)
             }
+            Job::Given(..) => return None,
         })
     }
 }

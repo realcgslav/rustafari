@@ -64,6 +64,36 @@ const PICK: &str = "<!doctype html><style>body { margin: 0; font: 20px monospace
    three</p><p id=c>four</p><script>let told = 0; document.addEventListener('selectionchange', () => told++);
 const ends = () => { const s = getSelection(); return [s.anchorNode?.data.trim(), s.anchorOffset, s.focusNode?.data.trim(), s.focusOffset, `${s}`.replace(/\\s+/g, ' ')].join('|') }</script>";
 
+/// A page whose goodbye never ends can still be left.
+#[test]
+fn an_endless_goodbye_keeps_nobody() {
+    let (mut d, base, _) = open("/busy");
+    js(&mut d, "byes = 0; onbeforeunload = () => { byes++; for (;;); }; 0");
+    run(&mut d, "click 5 600");
+    d.browser.meanwhile.desk = Some(Rc::new(|_, _| {}));
+    let start = Instant::now();
+    run(&mut d, "key Ctrl+r");
+    assert!(start.elapsed() > Duration::from_millis(50), "the page was asked");
+    run(&mut d, &format!("open {base}/dalej"));
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    d.browser.meanwhile.desk = None;
+}
+
+/// Everything that a page can make by itself and use through an address.
+const BLOBS: &str = "<!doctype html><style>body { margin: 0 } div { width: 100px; height: 100px }</style><div id=a></div><img id=b style='display:block'><canvas id=c width=100 height=100 hidden></canvas><script>
+const out = [], url = (s, type) => URL.createObjectURL(new Blob([s], { type })), load = (e) => new Promise((ok) => { e.onload = () => ok('loaded'); e.onerror = () => ok('failed'); });
+const x = c.getContext('2d'); x.fillStyle = '#0f0'; x.fillRect(0, 0, 100, 100);
+c.toBlob(async (png) => {
+  const u = URL.createObjectURL(png), l = document.createElement('link'), i = new Image, w = new Worker(url(`import('${url('export default 3', 'text/javascript')}').then((m) => postMessage(m.default), () => postMessage('failed'))`)), told = new Promise((ok) => { w.onmessage = (e) => ok(e.data); });
+  a.style.background = `url(${u})`; b.src = u; out.push(await load(b));
+  Object.assign(l, { rel: 'stylesheet', href: url('body { background: blue }', 'text/css') }); document.head.append(l); out.push(await load(l));
+  i.src = u; await i.decode(); x.clearRect(0, 0, 100, 100); x.drawImage(i, 0, 0); out.push(x.getImageData(5, 5, 1, 1).data.join());
+  const none = new Image; none.src = 'blob:null/none'; out.push(await load(none));
+  const f = document.createElement('iframe'); f.src = url('<p>framed', 'text/html'); document.body.append(f); out.push(await load(f), f.contentDocument.body.textContent);
+  out.push(await told); out.push((await import(url('export default 4', 'text/javascript'))).default);
+});</script>";
+
 /// A sticky header, a list with its own scrolling and places to go to.
 const PLACES: &str = "<!doctype html><style>html { scroll-padding-top: 60px } body { margin: 0; height: 9000px }
 #list { height: 200px; width: 300px; overflow: auto; margin-top: 1000px } #in { height: 40px; margin: 900px 0; width: 900px } #far { position: absolute; top: 5000px; scroll-margin-top: 15px }</style>
@@ -231,6 +261,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
                         "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
+                        "/blobs" => BLOBS.into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/pliki" => FILES.into(),
@@ -1040,6 +1071,54 @@ fn writing_in_an_editable_element() {
     assert_eq!(html(&mut d, "list"), "<ul><li>a</li><li>b</li></ul><div>c</div> #text1");
 }
 
+/// Back and forth, and bold with its relatives, from keys and from `execCommand`.
+#[test]
+fn taking_changes_back_and_looks_of_text() {
+    let (mut d, _, _) = open("/editor");
+    let text = |d: &mut Driver, id: &str| run(d, &format!("js {id}.innerHTML"));
+    run(&mut d, "js plain.focus()\nkey Ctrl+z\ntype one \ntype two\nkey Enter\ntype x");
+    assert_eq!(text(&mut d, "plain"), "one two<div>x</div>");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "one two");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z\nkey Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "");
+    run(&mut d, "key Ctrl+y\nkey Ctrl+Shift+z\nkey Ctrl+y\nkey Ctrl+y\nkey Ctrl+y");
+    assert_eq!(text(&mut d, "plain"), "one two<div>x</div>");
+    // Something new after going back closes the way forth. What the page changed itself stays.
+    run(&mut d, "key Ctrl+z\ntype y\nkey Ctrl+y\njs plain.append(document.createElement('hr'))\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "plain"), "one two<div><br></div><hr>");
+
+    // Bold over two paragraphs, a part of it back, and everything taken back.
+    let whole = "<p>one two</p><p>three <b>four</b></p>";
+    run(&mut d, "js rich.focus(); getSelection().setBaseAndExtent(rich.firstChild.firstChild, 4, rich.lastChild.firstChild, 5)\nkey Ctrl+b");
+    assert_eq!(text(&mut d, "rich"), "<p>one <b>two</b></p><p><b>three</b> <b>four</b></p>");
+    assert_eq!(run(&mut d, "js [getSelection() + '', document.queryCommandState('bold'), document.queryCommandState('italic')].join()"), "two\n\nthree,true,false");
+    run(&mut d, "js getSelection().setBaseAndExtent(rich.lastChild.lastChild.firstChild, 1, rich.lastChild.lastChild.firstChild, 3)\nkey Ctrl+b\nkey Ctrl+i\nkey Ctrl+u");
+    assert_eq!(text(&mut d, "rich"), "<p>one <b>two</b></p><p><b>three</b> <b>f</b><i><u>ou</u></i><b>r</b></p>");
+    run(&mut d, "key Ctrl+z\nkey Ctrl+z\nkey Ctrl+z\nkey Ctrl+z");
+    assert_eq!(text(&mut d, "rich"), whole);
+    // With nothing marked the next letters get the look. A button of the page works on the marked text too.
+    run(&mut d, "js rich.focus(); getSelection().collapse(rich.firstChild.firstChild, 7)\nkey Ctrl+b\ntype ab\nkey Ctrl+b\ntype c");
+    assert_eq!(text(&mut d, "rich"), "<p>one two<b>ab</b>c</p><p>three <b>four</b></p>");
+    assert_eq!(run(&mut d, "js getSelection().selectAllChildren(rich); rich.blur(); [document.execCommand('bold'), document.execCommand('bold'), rich.innerHTML, document.execCommand('undo'), document.execCommand('undo'), document.execCommand('undo'), rich.textContent].join()"),
+        "true,true,<p>one twoabc</p><p>three four</p>,true,true,true,one twothree four");
+}
+
+/// Pictures, sheets and modules from `blob:` addresses.
+#[test]
+fn what_a_page_made_itself_can_be_shown() {
+    let (mut d, _, _) = open("/blobs");
+    for _ in 0..100 {
+        run(&mut d, "wait 20");
+        if js(&mut d, "out.length") == "8" {
+            break;
+        }
+    }
+    assert_eq!(js(&mut d, "out.join(' ')"), "loaded loaded 0,255,0,255 failed loaded framed 3 4");
+    let top = d.browser.top();
+    assert_eq!([50.0, 150.0, 250.0].map(|y| d.pixel((50.0, top + y))), [0x00FF00, 0x00FF00, 0x0000FF]);
+}
+
 /// Scripts read margins and padding as lengths, whatever the style says.
 #[test]
 fn computed_margins_are_lengths() {
@@ -1432,7 +1511,7 @@ fn scripts_and_the_user_share_the_selection() {
     run(&mut d, &format!("click {at}"));
     assert_eq!(js(&mut d, "getSelection().type"), "Caret");
     run(&mut d, "key Ctrl+a");
-    assert_eq!(js(&mut d, "ends()"), "one|0|four|4| one two threefour");
+    assert_eq!(js(&mut d, "ends()"), "one|0|four|4|one two three four");
     assert!(js(&mut d, "told").parse::<u32>().unwrap() >= 2);
     js(&mut d, "getSelection().setBaseAndExtent(b.firstChild, 3, a.firstChild, 3)");
     run(&mut d, "wait 100");
@@ -1976,6 +2055,44 @@ fn a_script_waits_for_the_readers_answer() {
         b.answer_question("enough");
     });
     assert_eq!((out.as_str(), times.get()), ("false,false,false", 1));
+}
+
+/// A page with something unsaved may keep the reader, but only when the reader has done something there.
+#[test]
+fn leaving_a_page_with_something_unsaved() {
+    let (mut d, base, _) = open("/busy");
+    let times = Rc::new(Cell::new(0));
+    // The driver takes its own desk away after every wait, so ours is set before each step.
+    let answer = |d: &mut Driver, id: &'static str| {
+        let seen = times.clone();
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| if b.asks() { seen.set(seen.get() + 1); b.answer_question(id) }));
+    };
+    answer(&mut d, "no");
+    js(&mut d, "onbeforeunload = () => 'wait'; 0");
+    run(&mut d, &format!("open {base}/dalej\nopen {base}/busy"));
+    assert_eq!(times.get(), 0, "the reader did nothing there");
+    js(&mut d, "addEventListener('beforeunload', (e) => { e.returnValue = 'wait'; }); 0");
+    run(&mut d, "click 5 600");
+    for step in [&*format!("open {base}/dalej"), "key Ctrl+r", "key Alt+Left", "key Ctrl+q", "key Ctrl+w"] {
+        let before = times.get();
+        answer(&mut d, "no");
+        run(&mut d, step);
+        assert_eq!((times.get(), d.browser.quit), (before + 1, false), "{step}");
+        assert!(d.browser.tab().url().ends_with("/busy"), "{step}");
+    }
+    // Another tab can be closed, and this one asks also from the background.
+    answer(&mut d, "no");
+    run(&mut d, "key Ctrl+t\nkey Ctrl+w");
+    assert_eq!(times.get(), 5);
+    answer(&mut d, "no");
+    d.browser.new_tab(None, true);
+    d.browser.close_others(d.browser.tabs[1].id);
+    assert_eq!((d.browser.tabs.len(), d.browser.at, times.get()), (2, 0, 6), "the page that asks comes to the front");
+    answer(&mut d, "ok");
+    run(&mut d, &format!("open {base}/dalej"));
+    assert_eq!(times.get(), 7);
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    d.browser.meanwhile.desk = None;
 }
 
 #[test]

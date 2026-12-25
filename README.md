@@ -151,7 +151,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Interaction:** `:hover`, `:focus` and `:active`, text selection in the page's own colours (`::selection`), highlights from scripts (`CSS.highlights`), links to words on a page (`#:~:text=`), the clipboard, scrollable areas, `position: sticky`. On a touchpad the page speeds up with the fingers and keeps rolling after they lift.
 - **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.9% of the test262 tests we run. The garbage collector works in small steps: scrolling through wp.pl and gazeta.pl, its longest stop is about 4 ms of CPU time, where it was 57 and 45. It runs lodash, prettier and the TypeScript compiler, among others.
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
-- **What pages keep and share:** `localStorage` and IndexedDB stay after the program closes, apart for each site and in your own folder. WebSocket and `EventSource` lines that may be silent for hours, requests with cookies to other servers of the same site when they agree (cookies of other sites are blocked), `crypto.subtle`, dialogs of scripts, and writing in `contenteditable` (undo and bold there are still missing). A page may write to the clipboard only right after you do something, and may never read it unless you paste. Position, camera, microphone and notifications are always refused.
+- **What pages keep and share:** `localStorage` and IndexedDB stay after the program closes, apart for each site and in your own folder. Tabs and workers of one site share them, with locks between them. Editors in pages have undo, bold and italic, and a page with unsaved changes asks before it is left. WebSocket and `EventSource` lines that may be silent for hours, requests with cookies to other servers of the same site when they agree (cookies of other sites are blocked), `crypto.subtle`, dialogs of scripts, and writing in `contenteditable` (undo and bold there are still missing). A page may write to the clipboard only right after you do something, and may never read it unless you paste. Position, camera, microphone and notifications are always refused.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
 - **Video and sound:** MP4, WebM, MP3, Ogg, FLAC and WAV files play, with quiet controls of our own. Players that put a film together by scripts (Media Source Extensions) work too, checked on arte.tv and Dailymotion. Decoding uses the system's FFmpeg in a separate process that can't open files or reach the network; without that sandbox films don't play. A silent film out of sight, in a hidden tab or in a covered window plays on without a decoder. Sound goes through PipeWire or PulseAudio. A 720p film takes 112 MB against Chromium's 473 MB, but 45% of a core against 20%
@@ -164,12 +164,12 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 ## What is still missing
 
 - rounded window corners
-- calm news portals: wp.pl, gazeta.pl and onet.pl, their consent windows included, scroll at a median of about 17 ms between frames while their scripts run, but one frame in five or ten takes over 20 ms. The longest stop in 15 rides over five portals was 94 ms, where it had been 388. Onet.pl sometimes loads for over 15 s, and its pictures come late then. At rest wp.pl uses about a quarter of a core for its snow (Chrome without a GPU: two thirds)
+- calm news portals: wp.pl, gazeta.pl and onet.pl, their consent windows included, scroll at a median of about 17 ms between frames while their scripts run, but one frame in seven to four takes over 20 ms. The latest change made gazeta.pl better here (25% down to 14% of frames) and wp.pl worse (19% up to 25%); we are looking for the reason. The longest stop in 15 rides over five portals was 94 ms, where it had been 388. Onet.pl sometimes loads for over 15 s, and its pictures come late then. At rest wp.pl uses about a quarter of a core for its snow (Chrome without a GPU: two thirds)
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
 - YouTube plays only the first minute of a film: then its server asks for a proof that we are a browser it knows, and we don't work around that. Films under DRM don't play at all. Films aren't decoded on the graphics card yet, and take about twice Chromium's processor time
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
-- in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
+- in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, `window.open` with a window handle, synchronous `XMLHttpRequest` and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
@@ -209,7 +209,7 @@ What a person waits for is a different question from a finished screenshot, so t
 | Hacker News | **833** | 1004 | **1016** | 1129 |
 | BBC | 285 | **280** | 1059 | **800** |
 
-**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** On Wikipedia most of that was laying out the whole article again seven or eight times. Since then, parts of a page that did not change keep their finished layout: on a second, busy computer the article went from 5.6 s to 4.3 s, with 38% fewer instructions for the whole visit. A sheet or an element added by a script now restyles only what its rules concern, which took the article down to about 3.2 s and halved the layout time of wp.pl and gazeta.pl. Chromium takes 1.3 to 1.7 s there, so it still finishes first.
+**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** Later the same day a long page began to show its start before the rest of it is laid out: on Wikipedia the first content came after 518 ms, where Chromium took 724 (medians of 5 on the second, busy computer). On Wikipedia most of that was laying out the whole article again seven or eight times. Since then, parts of a page that did not change keep their finished layout: on a second, busy computer the article went from 5.6 s to 4.3 s, with 38% fewer instructions for the whole visit. A sheet or an element added by a script now restyles only what its rules concern, which took the article down to about 3.2 s and halved the layout time of wp.pl and gazeta.pl. Chromium takes 1.3 to 1.7 s there, so it still finishes first.
 
 *24 December 2026, medians of 5 alternating runs on live sites, [`tools/milestones.py`](tools/milestones.py). Other work was running on the computer, so differences under about 15% mean nothing.*
 
@@ -217,7 +217,7 @@ What a person waits for is a different question from a finished screenshot, so t
 |---|---|
 | [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 90.1% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
-| [test262](https://test262.fyi), the JavaScript language | 44,496 of 54,111 (82.2%), or 99.9% without the skipped ones. Most of those are `Temporal`, which we don't have |
+| [test262](https://test262.fyi), the JavaScript language | 44,554 of 54,111 (82.3%), or 99.9% without the skipped ones. Most of those are `Temporal`, which we don't have |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window, before the latest work on the engine. Not yet compared with Chrome and Firefox |
 | [JetStream 3](https://browserbench.org/JetStream/), JavaScript tests only | losing: 21.2, against 31.7 for V8 without its JIT and 117.3 with it. All 62 tests run, in a third of the memory V8 takes. The tests with WebAssembly don't run. Our own shell comparison with 5 iterations, not an official score |
 | [MotionMark](https://browserbench.org/MotionMark/) | not run yet |
@@ -229,7 +229,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 31.5 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 31.9 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |

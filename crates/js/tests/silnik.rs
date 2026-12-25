@@ -124,6 +124,23 @@ fn wbudowane() {
 
 /// `await` in the body of a function that is a default value belongs to that function, not to the parameters.
 #[test]
+fn names_of_languages_regions_and_currencies() {
+    let of = |lang: &str, kind: &str, code: &str| format!("new Intl.DisplayNames('{lang}', {{type: '{kind}'}}).of('{code}')");
+    check(&[
+        (&of("pl", "language", "en-US"), "angielski amerykański"),
+        (&of("pl", "language", "zh-Hant-TW"), "chiński tradycyjny (Tajwan)"),
+        (&of("cs", "language", "cs"), "čeština"),
+        (&of("en", "region", "pl"), "Poland"),
+        (&of("de", "currency", "PLN"), "Polnischer Złoty"),
+        (&of("en", "dateTimeField", "era"), "era"),
+        (&of("en", "region", "QQ"), "QQ"),
+        ("new Intl.DisplayNames('en', {type: 'region', fallback: 'none'}).of('QQ') === undefined", "true"),
+        ("try { new Intl.DisplayNames('en', {type: 'region'}).of(2 ** 50) } catch (e) { e.name }", "RangeError"),
+        ("try { Intl.DisplayNames.prototype.resolvedOptions.call(new Intl.ListFormat()) } catch (e) { e.name }", "TypeError"),
+    ]);
+}
+
+#[test]
 fn await_in_parameters() {
     let mut vm = Vm::new();
     vm.eval("var out; (async (a, b = async () => { await 1; return a + 1; }, c = async function () { await 2; return 3; }) => { out = [await b(), await c()].join(); })(1)", "t.js").unwrap();

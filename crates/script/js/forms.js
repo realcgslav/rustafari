@@ -33,13 +33,13 @@
   const base = (el) => { const m = read[el.type](attr(el, 'min') ?? ''); return isNaN(m) ? (el.type === 'week' ? -2592e5 : 0) : m; };
   const limit = (el, k) => { const v = read[el.type]?.(attr(el, k) ?? ''); return v === undefined || isNaN(v) ? el.type === 'range' ? (k === 'min' ? 0 : 100) : null : v; };
 
-  // --- Poprawność ---
+  // --- Validity ---
   const kinds = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
   const texts = {
-    valueMissing: (el) => el.type === 'checkbox' ? 'Zaznacz to pole, jeśli chcesz kontynuować.' : el.type === 'radio' ? 'Wybierz jedną z tych opcji.' : el.localName === 'select' ? 'Wybierz element z listy.' : 'Wypełnij to pole.',
-    typeMismatch: (el) => el.type === 'email' ? 'Wpisz poprawny adres e-mail.' : 'Wpisz adres URL.', patternMismatch: (el) => `Podaj wartość w wymaganym formacie.${el.title ? ` ${el.title}` : ''}`,
-    tooLong: (el) => `Skróć ten tekst do ${el.maxLength} znaków.`, tooShort: (el) => `Wydłuż ten tekst do co najmniej ${el.minLength} znaków.`, rangeUnderflow: (el) => `Wartość musi być nie mniejsza niż ${el.min}.`,
-    rangeOverflow: (el) => `Wartość musi być nie większa niż ${el.max}.`, stepMismatch: () => 'Podaj prawidłową wartość.', badInput: () => 'Wpisz liczbę.', customError: (el) => custom.get(el)
+    valueMissing: (el) => el.type === 'checkbox' ? 'Please check this box if you want to proceed.' : el.type === 'radio' ? 'Please select one of these options.' : el.localName === 'select' ? 'Please select an item in the list.' : 'Please fill out this field.',
+    typeMismatch: (el) => el.type === 'email' ? 'Please enter an email address.' : 'Please enter a URL.', patternMismatch: (el) => `Please match the requested format.${el.title ? ` ${el.title}` : ''}`,
+    tooLong: (el) => `Please shorten this text to ${el.maxLength} characters or less.`, tooShort: (el) => `Please lengthen this text to ${el.minLength} characters or more.`, rangeUnderflow: (el) => `Value must be ${el.min} or more.`,
+    rangeOverflow: (el) => `Value must be ${el.max} or less.`, stepMismatch: () => 'Please enter a valid value.', badInput: () => 'Please enter a number.', customError: (el) => custom.get(el)
   };
   const mail = /^[\w.!#$%&'*+/=?^`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/i;
   const willValidate = (el) => !['output', 'fieldset', 'object'].includes(el.localName) && !el.matches(':disabled') && !['hidden', 'reset', 'button'].includes(el.type) && !(el.readOnly ?? false) && !el.closest('datalist');

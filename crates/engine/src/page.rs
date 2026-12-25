@@ -26,7 +26,7 @@ use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Changes, Frag, Id, Kind, Natural, Old, Tree};
 use rf_net::{Credentials, Response, Url, trace};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
-use rf_script::Fit;
+use rf_script::{Fit, Note};
 use rf_text::{Display, Fonts};
 use std::{
     cell::RefCell,
@@ -359,7 +359,7 @@ impl Page {
             .find_map(|n| {
                 let (delay, target) = refresh(doc.attr(n, "content")?)?;
                 // Bez adresu strona odświeża samą siebie. `data:` jest zakazane, bo służy do podszywania się.
-                let url = if target.is_empty() { self.url.clone() } else { self.resolve(target).filter(|u| u.scheme != "data")? };
+                let url = if target.is_empty() { self.url.clone() } else { self.resolve(target).filter(|u| !matches!(&*u.scheme, "data" | "blob"))? };
                 Some((delay, url))
             });
     }
@@ -529,7 +529,16 @@ impl Page {
         c
     }
 
-    fn push(&self, loader: &Loader, job: Job) {
+    /// Orders something. What is behind a `blob:` address only the script that made it knows.
+    fn push(&mut self, loader: &Loader, job: Job) {
+        if let Job::Sheet { url, .. } | Job::Image(url, _) | Job::Font(url, _) = &job
+            && url.scheme == "blob"
+            && let Some(l) = &mut self.live
+        {
+            let url = url.to_string();
+            l.blobs.push(job);
+            return self.note(Note::Blob(url));
+        }
         loader.push(self.id, &self.sender(), &self.within(), job);
     }
 
@@ -539,7 +548,7 @@ impl Page {
 
     /// Strona z sieci nie może czytać plików z dysku.
     fn allowed(&self, u: &Url) -> bool {
-        u.is_http() || u.scheme == "data" || u.scheme == "file" && self.site().scheme == "file"
+        u.is_http() || matches!(&*u.scheme, "data" | "blob") || u.scheme == "file" && self.site().scheme == "file"
     }
 
     fn resolve(&self, href: &str) -> Option<Url> {

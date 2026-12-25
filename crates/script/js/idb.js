@@ -162,14 +162,12 @@
   // --- Transactions ---
   /** Transactions of the page that haven't finished, oldest first. */
   const live = [];
-  const overlap = (a, b) => a.db.meta.id === b.db.meta.id && (a.mode !== 'readonly' || b.mode !== 'readonly') && a.scope.some((s) => b.scope.includes(s));
-  const startAll = () => {
-    for (const tx of [...live]) {
-      const t = of(tx);
-      if (t.started || t.fresh || live.slice(0, live.indexOf(tx)).some((x) => overlap(of(x), t))) continue;
-      t.started = true;
-      $.task(step, tx);
-    }
+  /** Other tabs and workers use the same stores, so every transaction waits for its lock on them, see `locks.rs`. */
+  const start = (tx) => {
+    const t = of(tx);
+    if (t.started || t.fresh || !t.granted || t.done) return;
+    t.started = true;
+    $.task(step, tx);
   };
   /** One request of a transaction. The next waits for another task, since an answer usually brings a new request. */
   const step = (tx) => {
@@ -195,12 +193,12 @@
     live.splice(live.indexOf(tx), 1);
     $.fire(tx, 'Event', error === undefined ? 'complete' : 'abort', {}, error !== undefined);
     t.after?.(error);
+    if (t.mode !== 'versionchange') $.lockFree(t.lock);
     if (t.db.closing) release(t.db);
-    startAll();
   };
   const abort = (tx, error) => {
     const t = of(tx);
-    for (const [k, old] of t.undo.splice(0).reverse()) $.dbUndo(k, old);
+    $.lockUndo(t.lock, 0);
     t.error = error;
     t.dead = true;
     if (t.mode === 'versionchange') t.db.meta = t.before;
@@ -231,11 +229,18 @@
     constructor(key, conn, scope, mode, durability) {
       only(key);
       super();
-      const db = of(conn);
-      inner.set(this, { conn, db, scope, mode, durability, queue: [], undo: [], stores: new Map(), error: null, fresh: true });
+      const db = of(conn), t = { conn, db, scope, mode, durability, queue: [], stores: new Map(), error: null, fresh: true, granted: true };
+      inner.set(this, t);
+      // A change of version has the whole database for itself.
+      if (mode === 'versionchange') t.lock = db.lock;
+      else {
+        const id = $.lockAsk(scope.map((s) => `s${db.meta.id} ${s}`), mode === 'readonly', 0, () => { t.granted = true; start(this); });
+        t.granted = id > 0;
+        t.lock = Math.abs(id);
+      }
       $.nest(this, conn);
       live.push(this);
-      $.task(() => { of(this).fresh = false; startAll(); });
+      $.task(() => { t.fresh = false; start(this); });
     }
     get objectStoreNames() { return names(of(this).mode === 'versionchange' ? of(this).db.meta.stores : of(this).scope); }
     get mode() { return of(this).mode; }
@@ -269,20 +274,20 @@
     return [...new Set(keys)].filter((k) => k !== null);
   };
   const removeRecord = (tx, store, primary) => {
-    const { undo } = of(tx), at = area(tx, 'r', store) + primary;
+    const { lock } = of(tx), at = area(tx, 'r', store) + primary;
     if (store.indexes.length) {
       const old = $.dbGet(at);
-      if (old !== undefined) for (const x of store.indexes) for (const k of entries(old, x)) $.dbPut(area(tx, 'i', store, x) + k + primary, undefined, undo);
+      if (old !== undefined) for (const x of store.indexes) for (const k of entries(old, x)) $.dbPut(area(tx, 'i', store, x) + k + primary, undefined, lock);
     }
-    $.dbPut(at, undefined, undo);
+    $.dbPut(at, undefined, lock);
   };
   const addEntries = (tx, store, index, value, primary) => {
     const base = area(tx, 'i', store, index);
     const keys = entries(value, index);
     if (index.unique && keys.some((k) => $.dbCount(base + k, base + k + END))) throw err('ConstraintError', `Unable to add key to index '${index.name}': at least one key does not satisfy the uniqueness requirements.`);
-    for (const k of keys) $.dbPut(base + k + primary, primary, of(tx).undo);
+    for (const k of keys) $.dbPut(base + k + primary, primary, of(tx).lock);
   };
-  const wipe = (tx, base) => { for (const k of $.dbKeys(base, base + END, Infinity)) $.dbPut(k, undefined, of(tx).undo); };
+  const wipe = (tx, base) => { for (const k of $.dbKeys(base, base + END, Infinity)) $.dbPut(k, undefined, of(tx).lock); };
 
   /** What a store and an index have in common: reading by a query. */
   class Source {
@@ -410,7 +415,7 @@
     if (of(tx).mode !== 'versionchange') throw err('InvalidStateError', 'The database is not running a version change transaction.');
     return alive(tx);
   };
-  const save = (tx) => { const { db, undo } = of(tx); $.dbPut('m' + db.name, db.meta, undo); };
+  const save = (tx) => { const { db, lock } = of(tx); $.dbPut('m' + db.name, db.meta, lock); };
   const rename = (o, name, among) => {
     const { tx, meta } = of(o);
     changing(tx);
@@ -433,14 +438,14 @@
       else if (typeof value !== 'object' || value === null) throw err('DataError', 'A generated key could not be inserted into the value.');
     }
     return enqueue(tx, source, () => {
-      const { undo } = of(tx), count = area(tx, 'g', meta);
+      const { lock } = of(tx), count = area(tx, 'g', meta);
       let primary = k;
       if (meta.autoIncrement) {
         const last = $.dbGet(count) ?? 0;
         if (primary === null) {
           if (last >= 2 ** 53) throw err('ConstraintError', 'The key generator has run out of numbers.');
           primary = encode(last + 1);
-          $.dbPut(count, last + 1, undo);
+          $.dbPut(count, last + 1, lock);
           if (meta.keyPath !== null) {
             const steps = meta.keyPath.split('.'), end = steps.pop();
             let o = value;
@@ -449,19 +454,19 @@
           }
         } else {
           const n = decode(primary);
-          if (typeof n === 'number' && n > last) $.dbPut(count, Math.min(Math.floor(n), 2 ** 53), undo);
+          if (typeof n === 'number' && n > last) $.dbPut(count, Math.min(Math.floor(n), 2 ** 53), lock);
         }
       }
       const at = area(tx, 'r', meta) + primary;
       if (fresh && $.dbCount(at, at + END)) throw err('ConstraintError', 'Key already exists in the object store.');
       // A request that fails leaves nothing behind, also when its transaction goes on.
-      const mark = undo.length;
+      const mark = $.lockUndo(lock);
       try {
         if (!fresh) removeRecord(tx, meta, primary);
         for (const x of meta.indexes) addEntries(tx, meta, x, value, primary);
-        $.dbPut(at, value, undo);
+        $.dbPut(at, value, lock);
       } catch (e) {
-        for (const [k, old] of undo.splice(mark).reverse()) $.dbUndo(k, old);
+        $.lockUndo(lock, mark);
         throw e;
       }
       return decode(primary);
@@ -552,13 +557,9 @@
   };
 
   // --- Databases ---
-  /** Open connections of the page and, for every name, the requests to open or delete it that still wait. */
-  const open = new Set(), waiting = new Map();
-  const release = (db) => {
-    if (live.some((tx) => of(tx).db === db)) return;
-    open.delete(db.conn);
-    next(db.name);
-  };
+  // Every connection holds the shared lock `c NAME`. Requests to open or delete a database hold `q NAME` one after another,
+  // and one that changes the version needs `c NAME` for itself, so it knocks at the connections.
+  const release = (db) => { if (!live.some((tx) => of(tx).db === db)) $.lockFree(db.lock); };
   class IDBDatabase extends EventTarget {
     constructor(key, name, meta) { only(key); super(); inner.set(this, { name, meta, conn: this }); }
     get name() { return of(this).name; }
@@ -606,61 +607,73 @@
     return tx;
   };
 
-  const next = (name) => { if (waiting.get(name)?.length) $.task(serve, name); };
-  const served = (name) => { waiting.get(name).shift(); next(name); };
-  /** Handles the first waiting request for a database. */
-  const serve = (name) => {
-    const job = waiting.get(name)?.[0];
-    if (!job || job.busy) return;
-    const { req, version } = job, meta = $.dbGet('m' + name), old = meta?.version ?? 0, remove = version === null, wanted = version ?? (old || 1);
+  const [GRANTED, , WANTED, REFUSED] = [0, 1, 2, 3];
+  /** Holds a connection's lock. Somebody who wants to change the database asks for closing the connection. */
+  const connect = (db) => {
+    db.lock = Math.abs($.lockAsk(['c' + db.name], true, 0, (news, note) => {
+      if (news !== WANTED || db.closing) return;
+      const [oldVersion, newVersion] = JSON.parse(note);
+      $.fire(db.conn, 'IDBVersionChangeEvent', 'versionchange', { oldVersion, newVersion });
+      if (!db.closing) $.lockKeep(db.lock);
+    }));
+  };
+  /** Handles a request for a database whose turn has come. */
+  const serve = (job) => {
+    const { req, version, name } = job, meta = $.dbGet('m' + name), old = meta?.version ?? 0, remove = version === null, wanted = version ?? (old || 1);
+    const served = () => $.lockFree(job.lock);
     if (!remove && wanted < old) {
-      served(name);
+      served();
       settle(req, err('VersionError', `The requested version (${wanted}) is less than the existing version (${old}).`));
       return;
     }
-    if (remove || wanted > old) {
-      const others = () => [...open].filter((c) => of(c).name === name);
-      if (!job.told) {
-        job.told = true;
-        for (const c of others()) if (!of(c).closing) $.fire(c, 'IDBVersionChangeEvent', 'versionchange', { oldVersion: old, newVersion: remove ? null : wanted });
-        if (others().length) $.fire(req, 'IDBVersionChangeEvent', 'blocked', { oldVersion: old, newVersion: remove ? null : wanted });
-      }
-      // Closing the last of them comes back here.
-      if (others().length) return;
+    if (!remove && wanted === old) {
+      const conn = new IDBDatabase(own, name, meta);
+      connect(of(conn));
+      served();
+      settle(req, null, conn);
+      return;
     }
+    let told = false;
+    const versions = [old, remove ? null : wanted], alone = $.lockAsk(['c' + name], false, JSON.stringify(versions), (news) => {
+      if (news === GRANTED) change(job, meta, wanted, Math.abs(alone));
+      else if (news === REFUSED && !told) {
+        told = true;
+        $.fire(req, 'IDBVersionChangeEvent', 'blocked', { oldVersion: old, newVersion: versions[1] });
+      }
+    });
+    if (alone > 0) change(job, meta, wanted, alone);
+  };
+  /** Deletes the database or raises its version, with `lock` on all of it. */
+  const change = (job, meta, wanted, lock) => {
+    const { req, name } = job, old = meta?.version ?? 0, remove = job.version === null;
+    const served = () => $.lockFree(job.lock);
     if (remove) {
       if (meta) {
-        for (const kind of 'rig') { const base = kind + ch(meta.id); for (const k of $.dbKeys(base, base + END, Infinity)) $.dbPut(k); }
-        $.dbPut('m' + name);
+        for (const kind of 'rig') { const base = kind + ch(meta.id); for (const k of $.dbKeys(base, base + END, Infinity)) $.dbPut(k, undefined, lock); }
+        $.dbPut('m' + name, undefined, lock);
       }
-      served(name);
+      $.lockFree(lock);
+      served();
       Object.assign(of(req), { state: 'done', result: undefined });
       $.fire(req, 'IDBVersionChangeEvent', 'success', { oldVersion: old, newVersion: null });
       return;
     }
-    const conn = new IDBDatabase(own, name, meta);
-    open.add(conn);
-    if (wanted === old) {
-      served(name);
-      settle(req, null, conn);
-      return;
-    }
-    job.busy = true;
-    const db = of(conn), undo = [], before = meta ?? { version: 0, stores: [] };
+    const conn = new IDBDatabase(own, name, meta), db = of(conn), before = meta ?? { version: 0, stores: [] };
+    db.lock = lock;
     let id = meta?.id;
-    if (!meta) $.dbPut('n', id = ($.dbGet('n') ?? 0) + 1);
+    if (!meta) $.dbPut('n', id = ($.dbGet('n') ?? 0) + 1, lock);
     db.meta = meta ? { ...$.clone(meta), version: wanted } : { id, version: wanted, next: 1, stores: [] };
     const tx = new IDBTransaction(own, conn, [], 'versionchange', 'default');
-    Object.assign(of(tx), { undo, before, scope: db.meta.stores.map((s) => s.name) });
+    Object.assign(of(tx), { before, scope: db.meta.stores.map((s) => s.name) });
     save(tx);
     Object.assign(of(req), { state: 'done', result: conn, tx });
     of(tx).after = (error) => {
       of(req).tx = null;
-      if (error !== undefined || db.closing) {
-        db.closing = true;
-        open.delete(conn);
-      }
-      served(name);
+      if (error !== undefined || db.closing) db.closing = true;
+      $.lockFree(lock);
+      // Nobody else can come in between, as this request still has its turn.
+      if (!db.closing) connect(db);
+      served();
       if (error !== undefined || db.closing) settle(req, err('AbortError', error === undefined ? 'The connection was closed.' : 'Version change transaction was aborted in upgradeneeded event handler.'));
       else settle(req, null, conn);
     };
@@ -685,9 +698,9 @@
     // A page that may not keep data learns it at once.
     $.dbGet('n');
     const req = new IDBOpenDBRequest(own, null, null);
-    if (!waiting.has(name)) waiting.set(name, []);
-    waiting.get(name).push({ req, version });
-    if (waiting.get(name).length === 1) next(name);
+    const job = { req, version, name }, id = $.lockAsk(['q' + name], false, 0, () => serve(job));
+    job.lock = Math.abs(id);
+    if (id > 0) $.task(serve, job);
     return req;
   };
 

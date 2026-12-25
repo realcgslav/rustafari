@@ -16,6 +16,7 @@ mod html;
 mod iface;
 mod lists;
 mod media;
+mod locks;
 mod messages;
 mod motion;
 mod mse;
@@ -94,6 +95,8 @@ pub enum Question {
     Tell,
     Sure,
     Text(String),
+    /// Whether to leave a page that has something unsaved. The browser asks, not a script.
+    Leave,
 }
 
 type Ask = fn(&str, &Question) -> Option<String>;
@@ -274,6 +277,10 @@ impl Runtime {
                 let t: Throw = t;
                 w.strikes.set(w.strikes.get() + 1);
                 w.dead.set(w.strikes.get() >= STRIKES);
+                if w.dead.get() {
+                    // Other pages must not wait for it.
+                    w.locks.take();
+                }
                 let info = vm.in_realm(w.realm, |vm| vm.describe(t));
                 w.print("error", &format!("{} after {} s or {} MB{}{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", scripts are off" } else { "" }, info.stack));
                 None
@@ -302,7 +309,8 @@ impl Runtime {
         let w = self.world()?;
         loop {
             if let Some(i) = w.mail() {
-                messages::sort(&w, i.take());
+                let done = messages::sort(&w, i.take());
+                done.into_iter().for_each(|(id, r)| w.timers.borrow_mut().reply(id, r));
             }
             let more = self.task(|vm| Ok(scripts::step(vm)? || timers::run_one(vm)?));
             if w.dead.get() {
@@ -332,7 +340,7 @@ impl Runtime {
 
     /// Whether the page has workers that are still running.
     pub fn has_workers(&self) -> bool {
-        self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs))
+        self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs) || w.waiting.borrow().values().any(|x| matches!(x, net::Waiting::Work(_))))
     }
 
     /// Whether the page is still being read. One that a script opened and hasn't closed only waits for that script.
@@ -510,6 +518,7 @@ impl Runtime {
             w.timers.take();
             w.workers.take();
             messages::leave(&agent, &w);
+            w.locks.take();
             match agent.vm.try_borrow_mut() {
                 Ok(mut vm) => vm.release_realm(w.realm),
                 Err(_) => agent.left.borrow_mut().push(w.realm),

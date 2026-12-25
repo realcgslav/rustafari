@@ -44,7 +44,7 @@ impl Budget {
         let mut used = self.used.lock().unwrap();
         while *used > 0 && *used + need > LIMIT {
             cancel.check()?;
-            let left = TIMEOUT.checked_sub(start.elapsed()).ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "za dużo danych naraz"))?;
+            let left = TIMEOUT.checked_sub(start.elapsed()).ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "too much data at once"))?;
             used = self.freed.wait_timeout(used, left).unwrap().0;
         }
         *used += need;
@@ -106,7 +106,7 @@ impl Drop for Share {
 }
 
 pub fn full() -> io::Error {
-    io::Error::new(io::ErrorKind::OutOfMemory, "za dużo danych naraz")
+    io::Error::new(io::ErrorKind::OutOfMemory, "too much data at once")
 }
 
 #[cfg(test)]
