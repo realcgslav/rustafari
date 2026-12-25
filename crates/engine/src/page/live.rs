@@ -75,6 +75,8 @@ pub(super) struct Live {
     modified: Option<String>,
     /// Whether the page has been drawn at least once.
     drawn: bool,
+    /// Orders of what is behind `blob:` addresses, until the script says.
+    pub(super) blobs: Vec<Job>,
 }
 
 /// Właściwości, dla których `getComputedStyle` podaje wynik układu.
@@ -132,6 +134,7 @@ impl Live {
             referrer,
             modified,
             drawn: false,
+            blobs: vec![],
         }
     }
 }
@@ -636,7 +639,7 @@ impl Page {
         l.near.retain(alive);
         // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
         l.notes.retain(|n| match n {
-            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts | Note::Painted => true,
+            Note::Focus { .. } | Note::Scroll(None) | Note::Fonts | Note::Painted | Note::Blob(_) => true,
             Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } | Note::Media { node: n, .. } => alive(n),
             Note::Motion(e) => alive(&e.place.0),
         });
@@ -1435,6 +1438,16 @@ impl Host for Stage {
     }
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
         self.0.unshared()
+    }
+    fn blob(&mut self, url: &str, content: Option<rf_net::Response>) {
+        let p = &mut self.0;
+        let Some(l) = &mut p.live else { return };
+        let loader = l.loader.clone();
+        let of = |j: &mut Job| matches!(j, Job::Sheet { url: u, .. } | Job::Image(u, _) | Job::Font(u, _) if u.to_string() == url);
+        let jobs: Vec<Job> = l.blobs.extract_if(.., of).collect();
+        for j in jobs {
+            loader.push(p.id, &p.sender(), &p.within(), Job::Given(Box::new(j), content.clone()));
+        }
     }
     fn selected_text(&mut self) -> Option<String> {
         let p = &mut self.0;

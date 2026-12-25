@@ -64,6 +64,20 @@ const PICK: &str = "<!doctype html><style>body { margin: 0; font: 20px monospace
    three</p><p id=c>four</p><script>let told = 0; document.addEventListener('selectionchange', () => told++);
 const ends = () => { const s = getSelection(); return [s.anchorNode?.data.trim(), s.anchorOffset, s.focusNode?.data.trim(), s.focusOffset, `${s}`.replace(/\\s+/g, ' ')].join('|') }</script>";
 
+/// Everything that a page can make by itself and use through an address.
+const BLOBS: &str = "<!doctype html><style>body { margin: 0 } div { width: 100px; height: 100px }</style><div id=a></div><img id=b style='display:block'><canvas id=c width=100 height=100 hidden></canvas><script>
+const out = [], url = (s, type) => URL.createObjectURL(new Blob([s], { type })), load = (e) => new Promise((ok) => { e.onload = () => ok('loaded'); e.onerror = () => ok('failed'); });
+const x = c.getContext('2d'); x.fillStyle = '#0f0'; x.fillRect(0, 0, 100, 100);
+c.toBlob(async (png) => {
+  const u = URL.createObjectURL(png), l = document.createElement('link'), i = new Image, w = new Worker(url(`import('${url('export default 3', 'text/javascript')}').then((m) => postMessage(m.default), () => postMessage('failed'))`)), told = new Promise((ok) => { w.onmessage = (e) => ok(e.data); });
+  a.style.background = `url(${u})`; b.src = u; out.push(await load(b));
+  Object.assign(l, { rel: 'stylesheet', href: url('body { background: blue }', 'text/css') }); document.head.append(l); out.push(await load(l));
+  i.src = u; await i.decode(); x.clearRect(0, 0, 100, 100); x.drawImage(i, 0, 0); out.push(x.getImageData(5, 5, 1, 1).data.join());
+  const none = new Image; none.src = 'blob:null/none'; out.push(await load(none));
+  const f = document.createElement('iframe'); f.src = url('<p>framed', 'text/html'); document.body.append(f); out.push(await load(f), f.contentDocument.body.textContent);
+  out.push(await told); out.push((await import(url('export default 4', 'text/javascript'))).default);
+});</script>";
+
 /// A sticky header, a list with its own scrolling and places to go to.
 const PLACES: &str = "<!doctype html><style>html { scroll-padding-top: 60px } body { margin: 0; height: 9000px }
 #list { height: 200px; width: 300px; overflow: auto; margin-top: 1000px } #in { height: 40px; margin: 900px 0; width: 900px } #far { position: absolute; top: 5000px; scroll-margin-top: 15px }</style>
@@ -228,6 +242,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
                         "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
+                        "/blobs" => BLOBS.into(),
                         "/zielona" => "<!doctype html><body style='margin:0;background:#0f0'>".into(),
                         "/odeslij" => "<!doctype html><title>Pośrednia</title><script>location.href = '/dalej'</script>".into(),
                         "/pliki" => FILES.into(),
@@ -889,6 +904,21 @@ fn taking_changes_back_and_looks_of_text() {
     assert_eq!(text(&mut d, "rich"), "<p>one two<b>ab</b>c</p><p>three <b>four</b></p>");
     assert_eq!(run(&mut d, "js getSelection().selectAllChildren(rich); rich.blur(); [document.execCommand('bold'), document.execCommand('bold'), rich.innerHTML, document.execCommand('undo'), document.execCommand('undo'), document.execCommand('undo'), rich.textContent].join()"),
         "true,true,<p>one twoabc</p><p>three four</p>,true,true,true,one twothree four");
+}
+
+/// Pictures, sheets and modules from `blob:` addresses.
+#[test]
+fn what_a_page_made_itself_can_be_shown() {
+    let (mut d, _, _) = open("/blobs");
+    for _ in 0..100 {
+        run(&mut d, "wait 20");
+        if js(&mut d, "out.length") == "8" {
+            break;
+        }
+    }
+    assert_eq!(js(&mut d, "out.join(' ')"), "loaded loaded 0,255,0,255 failed loaded framed 3 4");
+    let top = d.browser.top();
+    assert_eq!([50.0, 150.0, 250.0].map(|y| d.pixel((50.0, top + y))), [0x00FF00, 0x00FF00, 0x0000FF]);
 }
 
 /// Scripts read margins and padding as lengths, whatever the style says.

@@ -1128,6 +1128,10 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                     fire_simple(vm, target, "scrollend", n.is_none())?;
                 }
                 Note::Resource { node, ok } => crate::scripts::resource(vm, node, ok)?,
+                Note::Blob(url) => {
+                    let content = rf_net::Url::parse(&url).and_then(|u| crate::net::blob(vm, &u));
+                    w.host.borrow_mut().blob(&url, content);
+                }
                 Note::Fonts if w.exports.borrow().contains_key("fontsTick") => _ = crate::call_export(vm, "fontsTick", &[])?,
                 Note::Fonts => {}
                 Note::Painted => {

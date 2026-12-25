@@ -132,6 +132,7 @@ impl Request {
     }
 }
 
+#[derive(Clone)]
 pub struct Response {
     /// Adres po przekierowaniach.
     pub url: Url,

@@ -955,7 +955,7 @@ impl Page {
         let attr = |a: &str| self.doc.attr(n, a);
         let net = |href: &str| match self.base().join(href) {
             Some(u) if u.scheme == "about" => Some(Source::Blank),
-            Some(u) if self.allowed(&u) => Some(Source::Net(Request::from(u).into())),
+            Some(u) if u.scheme != "blob" && self.allowed(&u) => Some(Source::Net(Request::from(u).into())),
             _ => None,
         };
         match self.doc.tag(n)? {
