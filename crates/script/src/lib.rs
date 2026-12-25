@@ -289,7 +289,8 @@ impl Runtime {
         let w = self.world()?;
         loop {
             if let Some(i) = w.mail() {
-                messages::sort(&w, i.take());
+                let done = messages::sort(&w, i.take());
+                done.into_iter().for_each(|(id, r)| w.timers.borrow_mut().reply(id, r));
             }
             let more = self.task(|vm| Ok(scripts::step(vm)? || timers::run_one(vm)?));
             if w.dead.get() {
@@ -319,7 +320,7 @@ impl Runtime {
 
     /// Whether the page has workers that are still running.
     pub fn has_workers(&self) -> bool {
-        self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs))
+        self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs) || w.waiting.borrow().values().any(|x| matches!(x, net::Waiting::Work(_))))
     }
 
     /// Whether the page is still being read. One that a script opened and hasn't closed only waits for that script.

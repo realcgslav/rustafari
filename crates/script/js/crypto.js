@@ -272,16 +272,18 @@
     if (iv.length !== 12 || (alg.tagLength ?? 128) !== 128) throw unsupported('AES-GCM with other lengths than 96 bits of iv and 128 bits of tag');
     return done($.crypt(encrypt ? 'seal' : 'unseal', '', k.data, iv, alg.additionalData ? bytesOf(alg.additionalData) : new Uint8Array(), data));
   };
-  /** The most bits derived at once, and the most rounds. The page waits for them, and 20 million take several seconds. */
-  const MOST = 1 << 23, ROUNDS = 2e7;
+  /** The most bits derived at once, and the most rounds in all: about half a minute. Fewer than `FEW` are done at once. */
+  const MOST = 1 << 23, ROUNDS = 1e8, FEW = 2000;
   const derive = (a, k, length) => {
     if (length === null || length === undefined || length % 8) throw err('OperationError', 'The length has to be a multiple of 8 bits.');
     if (length < 0 || length > MOST) throw err('OperationError', 'The length is out of range.');
     const salt = bytesOf(a.salt), hash = hashOf(a);
     if (a.name === 'HKDF') return done($.crypt('hkdf', hash, k.data, salt, bytesOf(a.info), length / 8));
     if (!(a.iterations >= 1)) throw err('OperationError', 'PBKDF2 requires at least one iteration');
-    if (a.iterations * Math.max(length / 160, 1) > ROUNDS) throw err('OperationError', 'PBKDF2 would take too long.');
-    return $.crypt('pbkdf2', hash, k.data, salt, a.iterations, length / 8);
+    const rounds = a.iterations * Math.max(length / 160, 1);
+    if (rounds > ROUNDS) throw err('OperationError', 'PBKDF2 would take too long.');
+    if (rounds < FEW) return $.crypt('pbkdf2', hash, k.data, salt, a.iterations, length / 8);
+    return new Promise((ok, fail) => $.derive(hash, k.data, salt, a.iterations, length / 8, (b) => b ? ok(b) : fail(err('OperationError', 'The key cannot be derived.'))));
   };
 
   class SubtleCrypto {
@@ -298,11 +300,11 @@
     async verify(alg, key, signature, data) { return verify(alg, key, signature, data); }
     async encrypt(alg, key, data) { const a = algorithm(alg); return cipher(a, use(key, a, 'encrypt'), bytesOf(data), true).buffer; }
     async decrypt(alg, key, data) { const a = algorithm(alg); return cipher(a, use(key, a, 'decrypt'), bytesOf(data), false).buffer; }
-    async deriveBits(alg, key, length) { const a = algorithm(alg); return derive(a, use(key, a, 'deriveBits'), length).buffer; }
+    async deriveBits(alg, key, length) { const a = algorithm(alg); return (await derive(a, use(key, a, 'deriveBits'), length)).buffer; }
     async deriveKey(alg, key, kind, extractable, usages) {
       const a = algorithm(alg), k = use(key, a, 'deriveKey'), to = algorithm(kind);
       const length = to.name === 'AES-GCM' ? aesLength(to.length) : to.name === 'HMAC' ? to.length ?? (/1$|256/.test(hashOf(to)) ? 512 : 1024) : 256;
-      return importKey('raw', derive(a, k, length), kind, extractable, usages);
+      return importKey('raw', await derive(a, k, length), kind, extractable, usages);
     }
     async wrapKey(format, key, by, alg) {
       const a = algorithm(alg), k = use(by, a, 'wrapKey'), out = exportKey(`${format}`, key);

@@ -38,6 +38,12 @@ const fails = (p) => p.then(() => 'ok', (e) => e.name);
 
   check('errors', [await fails(s.generateKey('Blowfish', true, ['encrypt'])), await fails(s.generateKey({ name: 'AES-GCM', length: 256 }, true, [])), await fails(s.generateKey({ name: 'AES-GCM', length: 100 }, true, ['encrypt'])), await fails(s.sign('HMAC', {}, utf('x')))], ['NotSupportedError', 'SyntaxError', 'OperationError', 'TypeError']);
   // Neither the memory nor the time that a page may ask for here is without an end.
+  // A long derivation doesn't stop the page, and many of them come back in order.
+  const many = await s.importKey('raw', utf('passwd'), 'PBKDF2', false, ['deriveBits']), order = [];
+  const long = [3e5, 2e4, 1].map((iterations) => s.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: utf('salt'), iterations }, many, 256).then((b) => { order.push(iterations); return hex(b).slice(0, 8); }));
+  await new Promise((r) => setTimeout(r));
+  check('the page goes on', order, [1]);
+  check('derived', [await Promise.all(long), order], [['649bd092', '4ad83281', '55ac046e'], [1, 3e5, 2e4]]);
   const slow = { name: 'PBKDF2', hash: 'SHA-256', salt: utf('s'), iterations: 1 };
   const base = await s.importKey('raw', utf('p'), 'PBKDF2', false, ['deriveBits']);
   check('limits', [await fails(s.deriveBits(slow, base, 2 ** 50)), await fails(s.deriveBits(slow, base, -8)), await fails(s.deriveBits({ ...slow, iterations: 4e9 }, base, 256)),

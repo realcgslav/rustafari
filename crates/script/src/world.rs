@@ -17,11 +17,13 @@ use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, mpsc::Sender},
     time::Instant,
 };
 
 pub(crate) type R<T = Value> = JsResult<T>;
+/// Something for the background thread of a page.
+pub(crate) type Job = Box<dyn FnOnce() + Send>;
 
 /// Rodzaje obiektów `Kind::Foreign`, które oznaczają węzeł DOM. `NAMED` ma też dostęp przez nazwę lub indeks.
 const NODE: u32 = 1;
@@ -116,6 +118,8 @@ pub struct World {
     pub(crate) locks: RefCell<Option<Holder>>,
     /// Mail from other threads, once something can send it.
     inbox: OnceCell<Arc<Inbox>>,
+    /// The thread for long calculations, once there has been one.
+    pub(crate) bench: OnceCell<Sender<Job>>,
     /// What only a worker has.
     pub(crate) worker: OnceCell<Inside>,
     /// Workers started here, by the numbers of their ports.
@@ -252,6 +256,7 @@ impl World {
             next_id: Cell::new(0),
             strikes: Cell::new(0),
             waiting: RefCell::default(),
+            bench: OnceCell::new(),
             files: RefCell::default(),
             clicking: RefCell::default(),
             watching: Cell::new(false),
