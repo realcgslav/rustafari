@@ -1324,6 +1324,7 @@ dependencies = [
  "brotli-decompressor",
  "flate2",
  "ring",
+ "rustix 1.1.7",
  "rustls",
  "webpki-roots",
 ]

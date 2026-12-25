@@ -2169,6 +2169,83 @@ The program grew by at least 0.3 MB, to 31.1 MB. Why onet.pl pays 3% was not loo
 - Sideways scrolling on Wikipedia and gazeta.pl is as wide in Chromium (2539 and 1320 pixels).
 
 **What is left.** While a results page of Bing loads, every script it adds to `<body>` costs about 35 ms of styles and 75 ms of painting the whole window; it is quiet after about 14 seconds. pl.wikipedia.org/wiki/Polska (36,600 boxes) pays 70 to 110 ms of layout and 60 ms of list for any change. Missing: undo and bold in `contenteditable`, `beforeunload`, `EventSource`, XPath, `Intl.DisplayNames`, WebSocket and IndexedDB in workers. Pages behind bot checks (allegro, mediaexpert, Stack Overflow, claude.ai) could not be judged.
+## 107. Connections that stay silent, and who gets cookies
+
+**The problem.** An answer with no new bytes for 20 seconds was broken off. Chats, notifications and `EventSource` are silent for minutes. `EventSource` and `WebSocket` were missing. And the `credentials` of a request never reached the network: a request to another server of the same site went without cookies, even when both sides wanted them.
+
+**Silence.**
+
+- *A limit of time only where silence means trouble:* 20 s for connecting and for data that the server should take, 5 minutes for the head of an answer, and 30 s for a sheet or a script that the parser waits for. After the head there is none.
+- *Dead connections are found by asking.* The system asks a silent connection after 45 s and then every 10 s, and gives up 30 s after something it sent was not confirmed. HTTP/2 also sends a ping along with a new request on a connection that has been silent. Time asleep counts, because the clock on the wall is read too. Measured once with a network taken away in the middle of an answer: 58 s over HTTP/1.1, and 30 s over HTTP/2, where something was still waiting to be confirmed. On Windows the system isn't told to ask yet, so there a silent answer can hang on a dead connection.
+- *A request given up closes its connection at once*, so the server knows. Leaving a page does the same with everything it had open.
+- *Silent answers don't take the threads that load pages.* Test: 84 silent streams on one page, and the next request is still answered.
+
+`EventSource` comes back by itself with `Last-Event-ID`, listens to `retry`, and gives up for good when the server refuses. `WebSocket` answers pings, holds back a page that sends faster than the network takes, and has no compression. A page that came over HTTPS can open a plain `ws:` line only to this computer (one from this computer may also reach devices nearby), and its frames and workers without an address of their own can't get around that.
+
+**Two of them at once.** Section 106 brought another WebSocket, written at the same time. One is left: this one, because it holds back a fast sender and counts what waits. From the other come its tests and the rule about secure pages.
+
+**Cookies.** Now `fetch`, `XMLHttpRequest`, `EventSource`, workers and `crossorigin` say whether cookies may go along. Cookies of other sites stay blocked in every case. When cookies may go along, the consent must name the page and say `Access-Control-Allow-Credentials: true`, and `*` is only a name.
+
+- *The question before an unusual request* (`OPTIONS`) moved from the scripts to the network. Now a redirect to another server asks there too, a consent is remembered for as long as the server says (at most 2 hours), and the question reuses an open connection.
+- *After a redirect through another server* the last one hears `Origin: null`, and a redirect with a name or password in the address is refused.
+- *The cache keeps answers with and without cookies apart.*
+
+**Measured.** WPT with its own server, passed subtests. The pages have to be on `web-platform.test`: on `.localhost` they are secure contexts, so the rule about plain lines stops 216 more subtests of `websockets`. "Before" has the new connections and the old handling of cookies. The first two had nothing before.
+
+| | before | after |
+|---|---|---|
+| `eventsource` | | 142 of 153 |
+| `websockets` | | 805 of 840 |
+| `fetch/api/cors` | 190 | 642 of 690 |
+| `fetch/api/credentials` | 17 | 23 of 30 |
+| `cors` | 215 | 313 of 459 |
+
+In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` a `SharedWorker`. Tests with `https` fail because the certificate of the test server is not trusted here. WebSocket cookies for another site are refused on purpose.
+
+**What doesn't work.** Synchronous `XMLHttpRequest`, `redirect: 'manual'`, `window.stop()`, passwords of HTTP, compression in WebSocket and WebSocket over HTTP/2.
+
+**What got worse:** a server that takes the connection and never answers holds up a page for up to 30 s, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
+
+## 108. Long stops: what stood in the reader's way for more than a tenth of a second
+
+**The question.** Scrolling a news portal was smooth most of the time, and then stood still for a tenth of a second or more. What ran in those frames? A sampler took the stack of the main thread every 4 ms, with a mark at each frame, while the live pages were scrolled for 22 s with all their scripts, ads and frames.
+
+**The causes, and what was done.**
+
+- *A frame decoded pictures, or waited for the thread that was decoding one* (up to 380 ms). Now a frame takes any pixels that are ready, decodes at most a million pixels itself, and leaves the rest to the loader.
+- *A layout asked for by a script* (100 to 350 ms, two thirds of it building boxes with their styles). The new boxes are built behind the old ones, so every 32 elements the old page can be lent to the window, scrolled and painted. Only scrolling the page itself is served then. The bar, clicks and areas that scroll on their own wait for the end of the layout.
+- *A frame laid the page out while it was being drawn*, where nobody could be served. The layout now comes before the drawing.
+- *A page that listens for the wheel* and lays itself out in the listener held up the next movements of the wheel (214 ms on wp.pl). The wheel is now served like clicks.
+- *`getComputedStyle(x)[i]`* built the list of all property names again for every `i` (up to 230 ms on interia.pl).
+- *Parsing a large script* (50 to 92 ms) and *many calls of native functions in a row* gave nobody the word. Now they do, every 64 statements and every 100 calls.
+- *`toLowerCase`* of long strings outside Latin-1 went letter by letter (about 100 ms on gazeta.pl).
+
+**The live pages**, 1280x860, profile `pomiar`, `ride` for 22 s, the browser before and after this work in turns on a shared computer (load 8 to 20), all three rounds given. Both programs measure with the same code. By a mistake in the build, "before" already had the changes in the JavaScript engine (the parser, native calls, `toLowerCase`), so the table shows the rest of the work and says nothing about those three.
+
+| | Worst stop, before | Worst stop, now | 95% between frames, before | 95%, now |
+|---|---|---|---|---|
+| wp.pl | 124, 164, 133 ms | 48, 51, 47 ms | 35, 35, 35 ms | 34, 33, 33 ms |
+| gazeta.pl | 388, 48, 50 ms | 47, 43, 57 ms | 29, 30, 26 ms | 27, 26, 31 ms |
+| interia.pl | 126, 50, 95 ms | 78, 54, 52 ms | 63, 36, 37 ms | 36, 36, 35 ms |
+| onet.pl | 102, 59, 104 ms | 73, 43, 94 ms | 33, 33, 36 ms | 35, 27, 34 ms |
+| bbc.com | 93, 89, 41 ms | 40, 55, 44 ms | 29, 32, 26 ms | 26, 30, 32 ms |
+
+7 of 15 rides had a stop over 100 ms, and now none has. The rare long stops went away. The usual frame is as quick as it was: 8 to 25% of the frames still take over 20 ms. Chrome was not measured in this way.
+
+**What it costs.** Nothing measurable. Loading copies of onet.pl, bbc.com and a Wikipedia article without scripts takes 1,527, 1,673 and 2,174 M instructions (before 1,620, 1,688 and 2,176 M). Scrolling onet.pl and bbc.com through 1200 frames takes the same to 0.1%. An empty window shows its first frame after 57 ms on the loaded computer (before 56 ms) and holds 26.8 MB (before 26.7 MB). The pictures of the three copies are the same as before, except for the moving dots of onet.pl.
+
+**What got worse.** When the reader scrolls faster than the loader decodes, a picture of more than a million pixels, or one beyond the million of its frame, comes in a moment after the rest. Before, the page stood still until it was ready.
+
+**Tried and dropped.** A limit for each picture (131,072 pixels) in place of one for the whole frame. After a jump, an ordinary picture of 600x600 was missing from the first frame, and many small ones could still make a frame late.
+
+**Measurements that were wrong at first.**
+
+- *Stops of 1 to 2 s with nothing in them* came from the measuring. The trace was written to a file, and an append to a busy disk blocked for up to 1.2 s. With the output in memory there was no such hole.
+- *The top and the bottom of a page* counted as stops, because nothing moves there.
+- *The first comparison was unfair.* The older program counted the ends of the page, loading and the pauses between rides as stops, and the newer one did not. The table comes from an older browser built with the new measuring code, and shows a smaller gain (interia.pl had seemed to go from 930 to 99 ms).
+- *Saved copies of onet.pl and bbc.com* end in their own error screen when they are opened from a file, so instruction counts taken on them say nothing about the pages. The counts above come from copies without scripts. Earlier sections that used "a saved onet.pl" should be read with that in mind.
+
+**What is left.** Each new style sheet still builds the whole cascade again (36 to 64 ms on wp.pl). Joining the kept parts of a layout, placing the boxes and making the display list can't be interrupted (10 to 45 ms each).
 
 ## Do zbadania
 

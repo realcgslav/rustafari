@@ -7,9 +7,9 @@ use crate::{
 use image::{ImageDecoder, metadata::Orientation};
 use rf_dom::NodeId;
 use rf_media::stream::{self, Part};
-use rf_net::{Cancel, Client, Rank, Request, Response, Sink, Url};
+use rf_net::{Cancel, Client, Credentials, News, Rank, Request, Response, Sink, Url};
 use rf_render::{Photo, Pixels, shrink};
-use rf_script::{Fetch, Flow, Net, Reply};
+use rf_script::{Fetch, Flow, Net, Reply, Socket};
 use std::{
     collections::{HashMap, VecDeque},
     io::Cursor,
@@ -40,8 +40,6 @@ pub enum Done {
     Font { url: String, data: Option<Vec<u8>> },
     /// The page's icon, small and ready to use as an address.
     Icon(Option<String>),
-    /// What came on a line opened by a script.
-    Heard { id: u64, heard: rf_net::Heard },
     /// Odpowiedź na żądanie skryptu.
     Fetch { id: u64, reply: Result<Response, String> },
     /// Zamiast strony zaczęło się pobieranie pliku.
@@ -92,8 +90,8 @@ pub enum Job {
     /// To samo z treścią, którą strona ma u siebie, i jej typem.
     Store(Arc<Download>, String, Vec<u8>),
     Sheet { slot: u32, url: Url },
-    /// Obraz i to, czy strona prosi o niego w trybie CORS.
-    Image(Url, bool),
+    /// An image and what its attribute `crossorigin` means.
+    Image(Url, (bool, Credentials)),
     /// The page's icon, for the browser's tab.
     Icon(Url),
     /// Adres i jego zapis z arkusza.
@@ -148,6 +146,10 @@ struct Queue {
     hosts: VecDeque<Host>,
     /// Wspólny wyłącznik prac każdej strony.
     pages: HashMap<u64, Arc<Cancel>>,
+    /// What scripts have asked for and is on its way: their page and number, and what stops each of them.
+    asked: HashMap<(u64, u64), Arc<Cancel>>,
+    /// Open WebSockets in the same way. Each has threads of its own.
+    sockets: HashMap<(u64, u64), Arc<Cancel>>,
     idle: usize,
     threads: usize,
     /// Jakiś wątek został już wezwany, ale jeszcze nie wziął pracy.
@@ -190,7 +192,13 @@ impl Queue {
 
     fn take(&mut self, pick: Pick) -> Option<Task> {
         match pick {
-            Pick::Urgent => self.urgent.pop_front(),
+            Pick::Urgent => {
+                let task = self.urgent.pop_front();
+                if let Some(Task { page, job: Job::Fetch { id, .. } | Job::Direct { id, .. }, .. }) = &task {
+                    self.asked.insert((*page, *id), Arc::default());
+                }
+                task
+            }
             Pick::Decode => {
                 self.decoding += 1;
                 self.decode.pop_front()
@@ -259,6 +267,10 @@ pub struct Loader {
 /// Wątki głównie czekają na sieć, a HTTP/2 przyjmuje wiele żądań naraz. Osiem zostaje zawsze dla stylów i fontów.
 const THREADS: usize = IMAGES + DECODERS + 8;
 const IMAGES: usize = 56;
+/// An answer to a script can take hours, so scripts have this many threads of their own.
+const ASKED: usize = 256;
+/// A page with more WebSockets than that made a mistake. The limit of Chrome.
+const SOCKETS: usize = 255;
 /// An answer of this size comes to a script in one piece.
 const SMALL: usize = 64 << 10;
 /// Tyle obrazów naraz pobieramy z jednego serwera: przez HTTP/1.1, który ma tyle połączeń, i przez HTTP/2.
@@ -319,19 +331,12 @@ impl Loader {
     pub(crate) fn abort(&self, page: u64, fetch: u64) {
         self.shared.abort(page, fetch);
     }
-
-    /// Opens a line for messages. It has a thread of its own, because it lasts as long as the page.
-    pub(crate) fn socket(&self, page: u64, id: u64, request: Request, protocols: Vec<String>) -> rf_net::Socket {
-        let cancel = self.shared.queue.lock().unwrap().pages.entry(page).or_default().clone();
-        let (shared, (socket, line)) = (self.shared.clone(), rf_net::Socket::new());
-        std::thread::spawn(move || {
-            shared.client.socket(&request, &protocols, &cancel, line, &mut |heard| {
-                if !cancel.cancelled() && shared.tx.send(Event { page, done: Done::Heard { id, heard } }).is_ok() {
-                    (shared.wake)();
-                }
-            });
-        });
-        socket
+    /// Whether the page has an open WebSocket.
+    pub(crate) fn talks(&self, page: u64) -> bool {
+        self.shared.queue.lock().unwrap().sockets.keys().any(|k| k.0 == page)
+    }
+    pub(crate) fn converse(&self, page: u64, request: Request, s: Socket) {
+        self.shared.converse(page, request, s);
     }
 
     /// Klient HTTP z ciasteczkami wspólnymi dla wszystkich kart.
@@ -447,11 +452,14 @@ impl Net for Line {
         if !(f.url.is_http() || f.url.scheme == "data" || f.url.scheme == "file" && self.from.scheme == "file") {
             return done(Err("Failed to fetch".into()));
         }
-        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: self.within.clone(), ..Request::part(f.url, &self.from) };
-        self.shared.push(self.page, &self.from, &self.within, Job::Direct { id: f.id, request, flow: f.flow, done });
+        let (id, flow) = (f.id, f.flow.clone());
+        self.shared.push(self.page, &self.from, &self.within, Job::Direct { id, request: f.request(&self.from, self.within.clone()), flow, done });
     }
     fn abort(&self, id: u64) {
         self.shared.abort(self.page, id);
+    }
+    fn socket(&self, s: Socket) {
+        self.shared.converse(self.page, Request { within: self.within.clone(), ..Request::part(s.url.clone(), &self.from) }, s);
     }
     fn fork(&self, worker: &Url) -> Arc<dyn Net> {
         Arc::new(Line::new(self.shared.clone(), &self.from, &self.within, worker))
@@ -474,9 +482,37 @@ impl Shared {
         cancel.iter().for_each(|c| c.cancel());
     }
 
-    /// Drops a request of a script, unless it has gone out.
+    /// Gives up a request or a WebSocket of a script.
     fn abort(&self, page: u64, fetch: u64) {
-        self.queue.lock().unwrap().urgent.retain(|t| t.page != page || !matches!(t.job, Job::Fetch { id, .. } | Job::Direct { id, .. } if id == fetch));
+        let mut q = self.queue.lock().unwrap();
+        q.urgent.retain(|t| t.page != page || !matches!(t.job, Job::Fetch { id, .. } | Job::Direct { id, .. } if id == fetch));
+        let own = q.asked.get(&(page, fetch)).or(q.sockets.get(&(page, fetch))).cloned();
+        drop(q);
+        own.iter().for_each(|c| c.cancel());
+    }
+
+    /// Opens a WebSocket in a thread of its own.
+    fn converse(self: &Arc<Self>, page: u64, request: Request, Socket { id, protocols, wire, .. }: Socket) {
+        let mut q = self.queue.lock().unwrap();
+        let all = q.pages.entry(page).or_default().clone();
+        let own = Arc::<Cancel>::default();
+        let full = q.sockets.keys().filter(|k| k.0 == page).count() >= SOCKETS;
+        if !full {
+            q.sockets.insert((page, id), own.clone());
+        }
+        drop(q);
+        let (shared, line) = (self.clone(), wire.clone());
+        let talk = move || {
+            let stop = own.clone();
+            if let Ok(_watch) = all.watch(move || stop.cancel()) {
+                shared.client.converse(request, &protocols, &line.outbox, &own, &mut |n| line.hear(n, || own.cancelled()));
+            }
+            shared.queue.lock().unwrap().sockets.remove(&(page, id));
+        };
+        if full || std::thread::Builder::new().name("websocket".into()).stack_size(256 << 10).spawn(talk).is_err() {
+            self.queue.lock().unwrap().sockets.remove(&(page, id));
+            wire.hear(News::Closed { code: 1006, reason: String::new(), clean: false }, || true);
+        }
     }
 
     /// `from` is the address of the page that asks, and `within` those of the pages it is embedded in.
@@ -499,7 +535,7 @@ impl Shared {
         if q.idle > 0 {
             q.called = true;
             self.ready.notify_one();
-        } else if q.threads < THREADS {
+        } else if q.threads < THREADS + q.asked.len().min(ASKED) {
             q.called = true;
             q.threads += 1;
             let shared = self.clone();
@@ -560,9 +596,15 @@ impl Shared {
     }
 
     /// Asks for something for a script. What is long or of unknown length goes into `flow` as it comes.
-    fn ask(&self, request: Request, flow: Option<Arc<Flow>>, cancel: &Arc<Cancel>) -> Reply {
+    fn ask(&self, key: (u64, u64), request: Request, flow: Option<Arc<Flow>>, all: &Cancel) -> Reply {
         let head = request.method == "HEAD";
-        let r = self.client.save(request, cancel, &mut |url, status, headers| {
+        let cancel = self.queue.lock().unwrap().asked[&key].clone();
+        let own = cancel.clone();
+        let watch = all.watch(move || own.cancel());
+        if watch.is_err() {
+            cancel.cancel();
+        }
+        let r = self.client.save(request, &cancel, &mut |url, status, headers| {
             let flow = flow.as_ref().filter(|_| url.is_http() && !head && !matches!(status, 204 | 205))?;
             let size = headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-length")).and_then(|h| h.1.trim().parse::<usize>().ok());
             if size.is_some_and(|n| n <= SMALL) {
@@ -571,6 +613,8 @@ impl Shared {
             flow.begin(Response { url: url.clone(), status, headers: headers.to_vec(), body: Arc::default() });
             Some(Sink::Page(Box::new(Pour(flow.clone(), cancel.clone()))))
         });
+        drop(watch);
+        self.queue.lock().unwrap().asked.remove(&key);
         r.map_err(|e| e.to_string())
     }
 
@@ -621,21 +665,21 @@ impl Shared {
                 return None;
             }
             Job::Sheet { slot, url } => {
-                let r = send(part(url.clone()));
+                let r = send(Request { awaited: true, ..part(url.clone()) });
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
-            Job::Fetch { id, request, flow, .. } => Done::Fetch { id, reply: self.ask(request, flow, &cancel) },
-            Job::Direct { request, flow, done, .. } => {
-                let reply = self.ask(request, flow, &cancel);
+            Job::Fetch { id, request, flow, .. } => Done::Fetch { id, reply: self.ask((page, id), request, flow, &cancel) },
+            Job::Direct { id, request, flow, done } => {
+                let reply = self.ask((page, id), request, flow, &cancel);
                 if !cancel.cancelled() {
                     done(reply);
                 }
                 return None;
             }
-            Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
-            Job::Image(url, cors) => {
-                let r = send(Request { rank: Rank::Late, cors, ..part(url.clone()) });
+            Job::Font(url, key) => Done::Font { data: send(Request { cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
+            Job::Image(url, (cors, credentials)) => {
+                let r = send(Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) });
                 let foreign = !cors && r.as_ref().is_some_and(|r| r.url.scheme != "data" && r.url.origin() != from.origin());
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
@@ -847,7 +891,7 @@ mod tests {
 
     fn task(page: u64, url: &str) -> Task {
         let url = Url::parse(url).unwrap();
-        Task { page, from: url.clone(), within: Arc::default(), job: Job::Image(url, false), cancel: Arc::default() }
+        Task { page, from: url.clone(), within: Arc::default(), job: Job::Image(url, Credentials::of(None)), cancel: Arc::default() }
     }
 
     #[test]
@@ -906,8 +950,8 @@ mod tests {
         let (slow, fast) = (serve(Duration::from_secs(60)), serve(Duration::from_millis(5)));
         let loader = Loader::new(|| {});
         let start = Instant::now();
-        (0..100).for_each(|i| loader.push(1, &slow, &Arc::default(), Job::Image(slow.join(&format!("/{i}")).unwrap(), false)));
-        (0..60).for_each(|i| loader.push(2, &fast, &Arc::default(), Job::Image(fast.join(&format!("/{i}")).unwrap(), false)));
+        (0..100).for_each(|i| loader.push(1, &slow, &Arc::default(), Job::Image(slow.join(&format!("/{i}")).unwrap(), Credentials::of(None))));
+        (0..60).for_each(|i| loader.push(2, &fast, &Arc::default(), Job::Image(fast.join(&format!("/{i}")).unwrap(), Credentials::of(None))));
         for _ in 0..60 {
             let e = loader.events.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(e.page == 2 && matches!(e.done, Done::Image { image: Some(_), .. }));

@@ -32,6 +32,8 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+# Already here, because `winit` brings it.
+rustix = { version = "1", default-features = false, features = ["std", "net"] }
 swash = "0.2"
 # Ta sama wersja, której używa `swash`: poprawnie czyta wymiary odmian fontów zmiennych.
 skrifa = { version = "0.50", default-features = false }
