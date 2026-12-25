@@ -124,7 +124,7 @@ fn pair_by(a: String, b: String, by: &str) -> String {
 }
 
 /// Cztery boki w najkrótszym zapisie.
-fn four(v: [String; 4]) -> String {
+pub fn four(v: [String; 4]) -> String {
     let [t, r, b, l] = v;
     match (r == l, t == b, t == r) {
         (true, true, true) => t,
@@ -253,6 +253,12 @@ impl Style {
             "font-synthesis-style" => kw(s.rare.synthesis[1], "auto", "none"),
             "font-synthesis-small-caps" => kw(s.rare.synthesis[2], "auto", "none"),
             "text-rendering" => kw(s.rare.optimize_speed, "optimizespeed", "auto"),
+            "text-wrap-mode" => kw(matches!(s.white_space, WhiteSpace::Nowrap | WhiteSpace::Pre), "nowrap", "wrap"),
+            "text-wrap" => match (get("text-wrap-mode"), get("text-wrap-style")) {
+                (mode, style) if style == "auto" => mode,
+                (mode, style) if mode == "wrap" => style,
+                (mode, style) => format!("{mode} {style}"),
+            },
             "text-wrap-style" => word(WrapStyle::TABLE, s.rare.wrap_style),
             "text-align-last" => s.rare.align_last.map_or("auto".into(), |a| word(TextAlign::TABLE, a)),
             "text-decoration-skip-ink" => kw(s.rare.skip_ink, "auto", "none"),
@@ -950,6 +956,9 @@ mod tests {
         for (name, value, want) in [
             ("color", "#ff000080", "rgba(255, 0, 0, 0.5)"),
             ("background-color", "Red", "rgb(255, 0, 0)"),
+            ("text-wrap", "pretty", "pretty"),
+            ("text-wrap", "nowrap balance", "nowrap balance"),
+            ("text-wrap", "wrap", "wrap"),
             ("margin", "1px 2em", "1px 32px"),
             ("padding", "1px 2px 3px 4px", "1px 2px 3px 4px"),
             ("width", "calc(100% - 20px)", "calc(100% - 20px)"),

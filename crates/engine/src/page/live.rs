@@ -10,7 +10,7 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::{Display, Overflow}};
+use rf_css::{Len, Pseudo, State, Style, cascade::blockify, selector::{Reach, stir}, style::{Display, Float, Overflow, Position, Size}};
 use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
@@ -700,6 +700,22 @@ impl Page {
         if matches!(b.kind, Kind::Inline | Kind::Break) {
             return None;
         }
+        // A block's automatic margins are what is left of the block around it.
+        let auto = match name {
+            "margin-left" => style.margin_left == Size::Auto,
+            "margin-right" => style.margin_right == Size::Auto,
+            _ => false,
+        };
+        if auto && style.float == Float::None && !matches!(style.position, Position::Absolute | Position::Fixed) {
+            let around = self.doc.flat_parent(n).and_then(|p| self.box_id(p));
+            let tree = &self.view.as_ref()?.0;
+            if let Some(o) = around.map(|o| &tree.boxes[o]).filter(|o| o.kind == Kind::Block) {
+                let b = &tree.boxes[id];
+                let free = if name == "margin-left" { b.x - o.x - o.border.left - o.padding.left } else { o.x + o.w - o.border.right - o.padding.right - b.x - b.w };
+                return Some(free.max(0.0));
+            }
+        }
+        let b = &self.view.as_ref()?.0.boxes[id];
         let inner = |v: f32, around: f32| if style.border_box { v } else { (v - around).max(0.0) };
         Some(match name {
             "width" | "inline-size" => inner(b.w, b.border.h() + b.padding.h()),
@@ -1097,6 +1113,10 @@ impl Host for Stage {
     }
 
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String> {
+        if matches!(name, "margin" | "padding") {
+            let sides = ["top", "right", "bottom", "left"].map(|side| self.css(n, pseudo, &format!("{name}-{side}")));
+            return Some(rf_css::four(sides.map(Option::unwrap_or_default))).filter(|v| !v.trim().is_empty());
+        }
         let p = &mut self.0;
         let early = if p.behind() && !USED.contains(&name) { p.style_now(n) } else { None };
         let now = early.is_some();

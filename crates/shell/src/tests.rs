@@ -616,6 +616,13 @@ fn a_frame_gets_the_mouse_and_keys() {
     assert_eq!(d.pixel((100.0, top + 100.0)), 0x00FF00);
 }
 
+/// Scripts read margins and padding as lengths, whatever the style says.
+#[test]
+fn computed_margins_are_lengths() {
+    let (mut d, _, _) = open("/zielona");
+    run(&mut d, "open data:text/html,<body style='margin:0'><script>const at = (e, k) => getComputedStyle(e)[k]</script><p id=a style='width:300px;margin:0 auto;padding:0 calc(5%25 + 5px)'>x</p><p id=b style='width:100px;margin:5px 0 0 auto'>y</p>");
+    assert_eq!(run(&mut d, "js [at(a, 'marginLeft'), at(a, 'margin'), at(a, 'padding'), at(b, 'margin')].join()"), "250px,0px 250px,0px 50px,5px 0px 0px 800px");
+}
 /// Icons kept in one file: the same file serves many `<use>` and an `<img>`, but not a page from another origin.
 #[test]
 fn icons_from_a_file() {
