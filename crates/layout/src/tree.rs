@@ -271,7 +271,6 @@ pub(crate) struct Notes {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Odd {
     pub elusive: bool,
-    pub spans: bool,
 }
 
 pub type Leads = HashMap<Id, Vec<(Id, Rc<Style>)>>;
@@ -591,7 +590,6 @@ impl Builder<'_> {
     fn push(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
         self.vertical |= style.writing_mode.vertical();
         self.odd.elusive |= crate::reuse::elusive(&style);
-        self.odd.spans |= style.rare.column_span_all;
         self.annotated |= kind == Kind::Ruby || style.display == Display::Ruby || style.rare.emphasis != Emphasis::None;
         if self.boxes.len() == self.boxes.capacity() {
             // The old tree is in front, so doubling would take the place of three more.

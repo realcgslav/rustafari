@@ -230,3 +230,11 @@ fn letters_alignment_and_baselines() {
         hover(css, &body);
     }
 }
+
+/// The width of a box across all columns goes to their container past the boxes between them, also when those keep their size.
+#[test]
+fn boxes_across_columns_keep_their_width() {
+    let css = "b{columns:2;position:absolute;top:anchor(bottom)} q{display:block;width:70px;column-span:all} #x:hover{color:red}";
+    hover(css, "<div><b><span><q></q></span></b></div><p id=x>a");
+    hover(css, "<div><b><span><q></q></span><i id=x>a</i></b></div>");
+}

@@ -142,7 +142,7 @@ pub(crate) fn join(tree: &mut Tree, was: Id, start: Id, changes: Option<&Changes
     if same {
         return (Origins(origins), Some(painted));
     }
-    let special = !tree.ports.is_empty() || tree.boxes[..start].iter().any(|b| b.clamped) || tree.odd.spans;
+    let special = !tree.ports.is_empty() || tree.boxes[..start].iter().any(|b| b.clamped);
     for &i in &kept {
         if special {
             tree.loosen(i, Within::default());
@@ -262,28 +262,22 @@ impl Join<'_> {
 }
 
 impl Tree {
-    /// Takes away from a box what the boxes around it gave it. Tells whether something in it may span columns.
-    fn loosen(&mut self, id: Id, within: Within) -> bool {
+    /// Takes away from a box what the boxes around it gave it.
+    fn loosen(&mut self, id: Id, within: Within) {
         let b = &self.boxes[id];
         let shown = within.shown || b.clamped && !within.known;
         let inside = Within { columns: within.columns || b.is_columns(), known: within.known || b.key != 0, shown };
-        let mut spans = b.style.rare.column_span_all;
         for i in 0..self.boxes[id].children.len() {
-            spans |= self.loosen(self.boxes[id].children[i], inside);
+            self.loosen(self.boxes[id].children[i], inside);
         }
         if !within.columns {
             self.ports.remove(&id);
             self.pieces.remove(&id);
         }
-        let b = &mut self.boxes[id];
-        if spans {
-            // The width of a box that spans columns goes to the container of the columns.
-            b.intrinsic = None;
-        }
         if shown {
+            let b = &mut self.boxes[id];
             (b.clamped, b.key) = (false, 0);
         }
-        spans
     }
 
     /// Throws boxes away. Their numbers stay taken, apart from those from `start` on, which no layout has seen.
