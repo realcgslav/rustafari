@@ -26,7 +26,8 @@ fn able() -> bool {
     decoder::supported(Codec::H264)
 }
 
-/// Serves `page` at `/`, a red picture at `/red.png`, and the small films of `rf-media`, in ranges.
+/// Serves `page` at `/`, a red picture at `/red.png`, and the small films of `rf-media`, in ranges. `/free/` in
+/// front of a film lets every page read it, and `/away?` sends the browser to another address.
 fn server(page: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -49,6 +50,11 @@ fn server(page: &'static str) -> String {
                         }
                     }
                     let path = line.split(' ').nth(1).unwrap_or("/");
+                    if let Some((_, to)) = path.split_once("/away?") {
+                        _ = r.get_mut().write_all(format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n").as_bytes());
+                        continue;
+                    }
+                    let (path, free) = path.strip_prefix("/free").map_or((path, ""), |p| (p, "Access-Control-Allow-Origin: *\r\n"));
                     let (kind, data) = match path {
                         "/" => ("text/html", page.as_bytes().to_vec()),
                         "/red.png" => {
@@ -70,7 +76,7 @@ fn server(page: &'static str) -> String {
                         Some(a) if a < all => ("206 Partial Content", format!("Content-Range: bytes {a}-{}/{all}\r\n", all - 1), &data[a..]),
                         _ => ("200 OK", String::new(), &data[..]),
                     };
-                    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\n\r\n", data.len());
+                    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{free}{extra}Content-Length: {}\r\n\r\n", data.len());
                     if r.get_mut().write_all(&[head.as_bytes(), data].concat()).is_err() {
                         return;
                     }
@@ -111,7 +117,8 @@ fn rested(d: &mut Driver, at: usize) -> u64 {
         run(d, "watch 0.1");
     }
     let shown = look(d).1;
-    run(d, "watch 1.5");
+    // Longer than the film, so that it also starts over meanwhile.
+    run(d, "watch 2.5");
     assert_eq!(look(d), (true, shown));
     shown
 }
@@ -575,4 +582,97 @@ fn what_lies_behind_a_film_shows_only_around_it() {
     let inside = (0..32).flat_map(|i| (0..18).map(move |j| (95.0 + i as f32 * 10.0, 95.0 + j as f32 * 10.0)));
     assert!(inside.filter(|p| green(&d, p.0, p.1)).count() < 150);
     assert_eq!(d.pixel((30.0, top + 180.0)), 0xFFFFFF);
+}
+
+#[test]
+fn a_script_draws_a_film() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v muted src=a.mp4 width=160 height=90></video><canvas id=c width=160 height=90 style='display:block'></canvas><script>
+        const g = c.getContext('2d', { willReadFrequently: true }), film = (src, cors) => Object.assign(document.createElement('video'), { muted: true, crossOrigin: cors ?? null, src });
+        const read = (f, ...at) => { g.clearRect(0, 0, 160, 90); g.drawImage(f, ...at); return g.getImageData(0, 0, 160, 90).data; };
+        const safe = (f) => { try { read(f, 0, 0); return 'read'; } catch (e) { return e.name; } finally { c.width = 160; } };
+        const lone = film('a.mp4'), early = read(lone, 0, 0).some((x) => x);
+    </script>"));
+    assert_eq!(run(&mut d, "js early"), "false", "nothing to draw yet");
+    until(&mut d, "v.readyState == 4 && lone.readyState == 4");
+    run(&mut d, "js v.currentTime = lone.currentTime = 1, 0");
+    until(&mut d, "!v.seeking && !lone.seeking");
+    run(&mut d, "watch 0.3");
+    // Nobody has ever seen this film, and yet its picture is the one that the other film shows on the screen.
+    run(&mut d, "js read(lone, 0, 0), 0\nwatch 0.1");
+    let top = 600.0 - run(&mut d, "js innerHeight").parse::<f32>().unwrap();
+    let mut colors = std::collections::HashSet::new();
+    for (x, y) in (0..90).step_by(6).flat_map(|y| (0..160).step_by(8).map(move |x| (x as f32 + 0.5, y as f32 + 0.5))) {
+        let (film, drawn) = (d.pixel((x, top + y)), d.pixel((x, top + 90.0 + y)));
+        let far = (0..3).map(|i| (film >> (8 * i) & 255).abs_diff(drawn >> (8 * i) & 255)).max().unwrap();
+        assert!(far <= 2, "{x} {y}: {film:06x} {drawn:06x}");
+        colors.insert(film);
+    }
+    assert!(colors.len() > 5, "the film shows something");
+    // Any size, a part of it, another moment, a bitmap.
+    assert_eq!(run(&mut d, "js (() => { const p = read(lone, 0, 0, 16, 9); return [p[3], p[15 * 4 + 3], p[17 * 4 + 3]].join(); })()"), "255,255,0");
+    assert_eq!(run(&mut d, "js read(lone, 80, 0, 80, 90, 0, 0, 160, 90).every((x, i) => i % 4 < 3 || x == 255)"), "true");
+    run(&mut d, "js window.old = read(lone, 0, 0), lone.currentTime = 0.2, 0");
+    until(&mut d, "!lone.seeking");
+    assert_eq!(run(&mut d, "js read(lone, 0, 0).some((x, i) => Math.abs(x - old[i]) > 40)"), "true");
+    run(&mut d, "js createImageBitmap(lone).then((b) => window.bitmap = b), 0");
+    until(&mut d, "window.bitmap");
+    assert_eq!(run(&mut d, "js [bitmap.width, bitmap.height, read(bitmap, 0, 0).join() == read(lone, 0, 0).join()].join()"), "160,90,true");
+    // It moves for the script alone, too.
+    run(&mut d, "js window.seen = new Set(), lone.loop = true, lone.play(), setInterval(() => seen.add(read(lone, 0, 0).join()), 30), 0");
+    until(&mut d, "seen.size > 8");
+    // What another server sent stays secret, whichever way it came, unless that server agrees.
+    let other = server("");
+    run(&mut d, &format!("js window.far = [film('{other}/a.mp4'), film('/away?{other}/a.mp4'), film('{other}/away?' + location.origin + '/a.mp4'), film('{other}/free/a.mp4', ''), film('/away?/a.mp4')], 0"));
+    until(&mut d, "far.every((f) => f.readyState == 4)");
+    // A film that hasn't been drawn in time has given nothing away yet.
+    let drawn = "js far.every((f) => { try { return read(f, 0, 0)[3] == 255; } catch { return true; } finally { c.width = 160; } })";
+    while run(&mut d, drawn) != "true" {
+        run(&mut d, "watch 0.05");
+    }
+    assert_eq!(run(&mut d, "js far.map(safe).join()"), "SecurityError,SecurityError,SecurityError,read,read");
+    // It is the same with pictures.
+    run(&mut d, &format!("js window.photos = ['{other}/red.png', '{other}/away?' + location.origin + '/red.png', '/away?/red.png'].map((src) => Object.assign(new Image(), {{ src }})), 0"));
+    until(&mut d, "photos.every((p) => p.complete && p.naturalWidth)");
+    assert_eq!(run(&mut d, "js photos.map(safe).join()"), "SecurityError,SecurityError,read");
+}
+
+#[test]
+fn a_script_feeds_bare_sound() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<audio id=a muted></audio><script>
+        const media = new MediaSource(); a.src = URL.createObjectURL(media);
+        media.onsourceopen = async () => {
+            const b = media.addSourceBuffer('audio/mpeg');
+            say(b.mode);
+            try { b.mode = 'segments'; } catch (e) { say(e.name); }
+            const data = await (await fetch('a.mp3')).arrayBuffer();
+            for (let i = 0; i < 2; i++) await new Promise((ok) => { b.onupdateend = ok; b.appendBuffer(data); });
+            media.endOfStream();
+            say('done');
+        };
+    </script>"));
+    until(&mut d, "log.includes('done') && a.readyState == 4");
+    assert_eq!(run(&mut d, "js log.join()"), "sequence,TypeError,done");
+    assert_eq!(run(&mut d, "js [a.buffered.length, a.duration > 3.9 && a.duration < 4.3, MediaSource.isTypeSupported('audio/aac'), MediaSource.isTypeSupported('audio/mpegurl')].join()"), "1,true,true,false");
+    run(&mut d, "click 600 500\njs a.currentTime = 3.5, a.play(), 0");
+    until(&mut d, "a.ended");
+}
+
+/// The first picture of a film may be the last thing a page waits for.
+#[test]
+fn the_bar_learns_that_a_film_has_come() {
+    if !able() {
+        return;
+    }
+    let mut d = open("<!doctype html><title>film</title><video src=a.mp4 muted width=320></video>");
+    run(&mut d, "wait\nwatch 1");
+    let before = d.px.clone();
+    // Now everything is painted anew.
+    run(&mut d, "size 800 601\nsize 800 600");
+    assert!(before == d.px);
 }

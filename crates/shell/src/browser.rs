@@ -1098,12 +1098,13 @@ impl Browser {
                 self.keep_tabs();
             } else if t.page.is_some() {
                 // A picture decoded ahead of time needs no new frame.
-                // A film speaks many times a second, and the bar has nothing to say about it.
+                // A film speaks many times a second, and the bar has nothing to say about it, unless the page waited only for it.
                 let film = matches!(e.done, Done::Media(_));
+                let loading = t.loading();
                 let loader = self.loader.clone();
                 let changed = self.busy(i, |p, _| p.accept(e, &loader)).unwrap_or(false);
                 let Some(t) = self.tabs.get_mut(i) else { continue };
-                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, self.stale[1] || !film);
+                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, self.stale[1] || !film || t.loading() != loading);
                 t.due = Some(Instant::now());
                 continue;
             }
@@ -2728,7 +2729,8 @@ impl Browser {
         let zoom = self.tab().zoom;
         let view = self.view(self.at);
         let held = self.held(self.at);
-        let [body, bar] = &mut self.frames;
+        let loading = self.tab().loading();
+        let body = &mut self.frames[0];
         if (body.w, body.h) != (w, h - top) {
             self.stale[0] = true;
         }
@@ -2766,15 +2768,18 @@ impl Browser {
             }
             let below = |list: &Vec<Patch>| list.iter().map(|&[x, y, w, h]| [x, y + top, w, h]).collect();
             fresh = body.fresh.as_ref().map(below);
-            if !bar_waits && t.page.as_ref().is_some_and(Page::loading) != t.pending.is_some() {
-                self.stale[1] = true;
-            }
+        }
+        // The new layout may have ordered pictures, or found that nothing is left to wait for.
+        if !bar_waits && self.tab().loading() != loading {
+            self.refresh_bar();
+            self.stale[1] = true;
         }
         if !bar_waits
             && std::mem::take(&mut self.stale[1])
             && top > 0
             && let Some(o) = &mut self.bar
         {
+            let bar = &mut self.frames[1];
             (bar.w, bar.h) = (w, top);
             o.page.focused = self.focus == Focus::Field;
             o.page.update((self.size.0, o.rect.h()), &self.fonts, None);

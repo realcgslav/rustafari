@@ -1414,6 +1414,9 @@ impl Host for Stage {
     fn film_ask(&mut self, n: NodeId, ask: rf_script::Play) {
         self.0.film_ask(n, ask);
     }
+    fn film_picture(&mut self, n: NodeId, on: Option<(f32, f32)>) -> Option<(Arc<rf_render::Pixels>, (f32, f32), bool)> {
+        self.0.film_picture(n, on)
+    }
     fn film_source(&self, n: NodeId) -> Option<Arc<rf_media::mse::Feed>> {
         self.0.film_source(n)
     }

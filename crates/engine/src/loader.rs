@@ -718,8 +718,10 @@ impl Shared {
             }
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, (cors, credentials)) => {
-                let r = send(Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) });
-                let foreign = foreign(cors, r.as_ref());
+                let request = Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) };
+                let strayed = request.foreign.clone();
+                let r = send(request);
+                let foreign = foreign(cors, r.as_ref()) || !cors && strayed.is_on();
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Ahead(ahead) => {
