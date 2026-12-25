@@ -284,7 +284,7 @@ pub struct Browser {
     /// More results from the network are waiting.
     flooded: bool,
     /// The window can't be seen: it is minimized or completely covered.
-    pub covered: bool,
+    covered: bool,
     pub meanwhile: Meanwhile,
     /// The last press waits for the end of a script, and the keys after it with it.
     aimed: bool,
@@ -2349,6 +2349,16 @@ impl Browser {
             return 0.0;
         }
         (self.mouse.1 - self.size.1 + 8.0).max(0.0) + (self.mouse.1 - self.top()).min(0.0)
+    }
+
+    pub fn is_covered(&self) -> bool {
+        self.covered
+    }
+
+    /// The window went out of sight or came back. A film that rested wakes up when it is painted.
+    pub fn cover(&mut self, on: bool) {
+        self.covered = on;
+        self.stale[0] |= !on;
     }
 
     /// Whether a new frame has to be shown. Nobody sees a covered window, so what has changed waits until it is uncovered.

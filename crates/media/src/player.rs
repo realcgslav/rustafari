@@ -260,12 +260,12 @@ impl State {
 
     /// Whether it plays, but nobody sees or hears it. Only its clock matters then.
     fn unnoticed(&self) -> bool {
-        self.playing && !self.ended && self.primed && !self.watched && self.size == (0, 0) && (self.volume == 0.0 || !self.lanes[1].on)
+        self.playing && !self.watched && self.size == (0, 0) && (self.volume == 0.0 || !self.lanes[1].on)
     }
 
     /// Whether the clock goes on while the decoder rests.
     fn dozes(&self) -> bool {
-        self.asleep && self.unnoticed()
+        self.asleep && self.primed && !self.ended && self.unnoticed()
     }
 
     /// Whether the first picture and some sound are there.
@@ -814,9 +814,10 @@ impl Core {
                 news = true;
             }
             let run = s.playing && s.primed && !s.ended;
-            if !run || !s.unnoticed() {
+            // A short film that starts over and over is alone all the time.
+            if !s.unnoticed() {
                 s.alone = None;
-            } else if s.alone.get_or_insert_with(Instant::now).elapsed() > HUSH {
+            } else if s.alone.get_or_insert_with(Instant::now).elapsed() > HUSH && run && !s.asleep {
                 self.dismiss(s);
                 spare = Vec::new();
                 s = self.lock();
