@@ -1178,7 +1178,8 @@ impl Style {
         of(self) == of(o)
     }
 
-    /// Whether the styles differ only in what [`List::recolor`] in the painting crate can replace: colours and lines at the text.
+    /// Whether the styles differ only in what [`List::recolor`] in the painting crate can replace: colours, lines at the text
+    /// and the place of the background, which placeholders of content move all the time.
     pub fn same_but_ink(&self, o: &Style) -> bool {
         let mut s = self.clone();
         (s.color, s.bg_color, s.decoration_color) = (o.color, o.bg_color, o.decoration_color);
@@ -1186,8 +1187,17 @@ impl Style {
         if s.rare.underline_offset != o.rare.underline_offset {
             Rc::make_mut(&mut s.rare).underline_offset = o.rare.underline_offset;
         }
+        if !s.same_ground(o) {
+            let r = Rc::make_mut(&mut s.rare);
+            (r.bg_position, r.bg_size) = (o.rare.bg_position.clone(), o.rare.bg_size.clone());
+        }
         (s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color) = (o.border_top_color, o.border_right_color, o.border_bottom_color, o.border_left_color);
         s == *o
+    }
+
+    /// Whether the background images lie in the same place.
+    pub fn same_ground(&self, o: &Style) -> bool {
+        (&self.rare.bg_position, &self.rare.bg_size) == (&o.rare.bg_position, &o.rare.bg_size)
     }
 
     pub fn border_colors(&self) -> [Color; 4] {

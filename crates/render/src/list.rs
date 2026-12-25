@@ -209,6 +209,16 @@ pub struct Tiles<'a> {
     pub zoom: f32,
 }
 
+/// Where the only background image of a box lies. It knows nothing about unusual cases, so the result has to be compared
+/// with what is in the list.
+fn grounds(tree: &Tree, id: Id, s: &Style, draw: &Draw) -> Option<(Rect, Tiling)> {
+    let (b, r) = (&tree.boxes[id], &s.rare);
+    let natural = if let Draw::Image { picture, .. } = draw { picture.natural() } else { Default::default() };
+    let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &None, near: Tiling::of(s).near, zoom: r.zoomed };
+    let area = Rect::new(b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
+    r.bg_image.as_ref().filter(|l| l.len() == 1).and_then(|_| tiles.place(0, &natural.by(r.zoomed), &area))
+}
+
 fn absolute(s: &Style) -> bool {
     matches!(s.position, Position::Absolute | Position::Fixed)
 }
@@ -517,6 +527,11 @@ impl List {
                 Draw::Text { color, .. } => set(color, s.ink()),
                 Draw::Line { color, .. } => set(color, s.decoration_color.resolve(s.color)),
                 Draw::Border { colors, .. } => set(colors, s.border_colors()),
+                draw @ (Draw::Gradient { .. } | Draw::Image { .. }) => match (grounds(tree, item.ink as usize, s, draw), draw) {
+                    (Some(new), Draw::Gradient { tile, tiling, current, .. }) => set(tile, new.0) | set(tiling, new.1) | set(current, s.color),
+                    (Some(new), Draw::Image { tile, tiling, .. }) => set(tile, new.0) | set(tiling, new.1),
+                    _ => false,
+                },
                 _ => false,
             };
             if changed {
@@ -643,7 +658,14 @@ impl List {
         let ok = plain && tree.leads.is_empty() && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
         // A background that was there before has left its item.
         let ground = || !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
-        ok && !border() && ground() && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
+        // The background can move when the old style gives exactly the place it has in the list, and the new one some place.
+        let moves = || {
+            let mut own = self.items.iter().filter(|i| i.ink == id as u32 && matches!(i.draw, Draw::Gradient { .. } | Draw::Image { .. })).map(|i| &i.draw);
+            let (Some(draw @ (Draw::Gradient { tile, tiling, .. } | Draw::Image { tile, tiling, .. })), None) = (own.next(), own.next()) else { return false };
+            grounds(tree, id, old, draw) == Some((*tile, *tiling)) && grounds(tree, id, new, draw).is_some()
+        };
+        let same = || old.rare.bg_image.is_none() || old.same_ground(new) && old.color == new.color;
+        ok && !border() && ground() && (same() || moves()) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
     }
 
     /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.
@@ -2089,7 +2111,9 @@ impl<'a> Builder<'a> {
                     b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { blend, ..Effects::default() }.into() });
                     clip = 0;
                 }
+                let before = b.list.items.len();
                 b.paint_tiles(if unfixed { &loose } else { &tiles }, i, image, shape, place, s.color, clip);
+                b.list.items[before..].iter_mut().for_each(|i| i.ink = owner.0 as u32);
                 if blend != Blend::Normal {
                     b.close(start, None);
                 }

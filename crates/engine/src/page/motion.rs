@@ -161,6 +161,21 @@ mod tests {
         parts
     }
 
+    /// Placeholders of content that isn't there yet are often a hundred, mostly far below the window.
+    #[test]
+    fn a_sliding_background_needs_no_new_list() {
+        let (mut p, fonts) = (page("<!doctype html><style>@keyframes s { to { background-position: -100% 0 } } p { background: linear-gradient(90deg, #eee 25%, #888 50%, #eee 75%) 100% 0 / 200% 100%; animation: s 1s infinite }</style><p>a<p>b<div style='height: 2000px'></div><p>c"), Fonts::system());
+        p.update(SIZE, &fonts, None);
+        let mut moved = 0;
+        for _ in 0..6 {
+            p.clock.ahead += 71.0;
+            moved += p.frame() as usize;
+            assert!(!p.repaint);
+            p.update(SIZE, &fonts, None);
+        }
+        assert!(moved >= 5, "{moved}");
+    }
+
     #[test]
     fn klatka_z_kawalkow_jest_taka_jak_cala() {
         const STYLE: &str = "<!doctype html><style>
@@ -169,6 +184,8 @@ mod tests {
             @keyframes glow { 50% { background: #f80; box-shadow: 0 0 9px red } }
             @keyframes blur { 50% { filter: blur(4px) } }
             @keyframes away { to { translate: 0 700px } }
+            @keyframes slide { from { background-position: 200% 0 } to { background-position: -100% 3px } }
+            @keyframes swell { from { background-size: 20px 10px } to { background-size: 50% 100% } }
             @keyframes grow { to { width: 90px } }
             @keyframes tint { from { color: red; background: #ff08; border-color: lime } to { color: blue; background: #0f0; border-color: #0000 } }
             i { display: block; width: 40px; height: 20px; margin: 5px; background: #48c; animation: 1s infinite }</style>
@@ -178,6 +195,11 @@ mod tests {
         assert!(few("<i style='animation-name: glow'>a</i>") > 10);
         assert!(few("<i style='animation-name: blur'>a</i><i style='animation-name: away'>b</i>") > 10);
         assert!(few("<i style='animation-name: grow'>a</i>") > 10);
+        for ground in ["", "background-size: 200% 100%", "border: 3px solid; background-origin: border-box", "background-repeat: no-repeat", "background-attachment: fixed", "background-clip: text", "background-image: linear-gradient(red, blue), linear-gradient(90deg, lime, #0000)"] {
+            for name in ["slide", "swell", "slide, tint"] {
+                few(&format!("<i style='background: linear-gradient(90deg, #eee 25%, #888 50%, #eee 75%); {ground}; animation-name: {name}'>a</i>"));
+            }
+        }
         for style in ["", "border: 2px solid; border-radius: 6px", "text-decoration: underline wavy", "display: inline; border: 1px solid", "display: list-item", "text-shadow: 1px 1px", "outline: 2px solid", "opacity: .5", "background-clip: text"] {
             assert!(few(&format!("<i style='animation-name: tint; {style}'>some <b>bold</b> text</i>")) > 8, "{style}");
         }
