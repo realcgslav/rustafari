@@ -971,6 +971,38 @@ fn the_page_hears_about_the_wheel_afterwards() {
     assert_eq!(turn(&mut d), "0,150");
 }
 
+/// A page may answer the wheel and the keys slower than they come. That must not nest, or the stack runs out.
+#[test]
+fn a_slow_page_does_not_pile_up_the_wheel() {
+    let (mut d, _, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    js(&mut d, "heard = 0; addEventListener('wheel', (e) => { heard += e.deltaY; long(4) }); addEventListener('keydown', () => long(4))");
+    let (left, deepest) = (Rc::new(Cell::new(200)), Rc::new(Cell::new(usize::MAX)));
+    let (n, deep, waiting) = (left.clone(), deepest.clone(), d.browser.meanwhile.waiting.clone());
+    waiting.store(true, Ordering::Relaxed);
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+        let here = 0u8;
+        deep.set(deep.get().min(&raw const here as usize));
+        // One movement for each answer of the page: that is what nests.
+        if !b.glancing() && b.meanwhile.wheeled.is_none() && n.get() > 0 {
+            n.set(n.get() - 1);
+            b.wheel(0.0, 1.0, true);
+            b.key(Key::Text("x".into()));
+        }
+    }));
+    let top = 0u8;
+    d.browser.wheel(0.0, 1.0, true);
+    let start = Instant::now();
+    while left.get() > 0 || d.browser.is_behind() {
+        assert!(start.elapsed() < Duration::from_secs(30), "{} left", left.get());
+        d.browser.tick(Instant::now());
+    }
+    d.browser.meanwhile.desk = None;
+    assert_eq!(js(&mut d, "heard"), "201");
+    let used = (&raw const top as usize).saturating_sub(deepest.get());
+    assert!(used < 1 << 20, "{used} bytes of the stack");
+}
+
 /// A letter is on the screen before the page begins to think about it.
 #[test]
 fn letters_show_before_the_page_answers() {

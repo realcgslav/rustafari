@@ -2516,7 +2516,7 @@ impl Browser {
         // A background tab doesn't move the picture, so only the visible one wakes us. What moves already is drawn when the screen
         // asks for a frame, and an alarm for "now" would only spin until then.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).filter(|d| !d.is_zero()).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched, self.spare_until()].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, (self.flooded || self.is_behind()).then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched, self.spare_until()].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -2535,6 +2535,7 @@ impl Browser {
 
     /// Results from the network and work that depends on the clock.
     pub fn tick(&mut self, now: Instant) {
+        self.catch_up_anew();
         self.receive();
         self.offer_login();
         self.sleep(now);
@@ -2842,7 +2843,7 @@ impl Browser {
         let t = self.tab();
         let busy = t.page.as_ref().is_some_and(|p| p.fetching() || p.fills_in()) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
         // A page's timers and requests may never end, so we wait for them only a moment.
-        self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
+        !self.is_behind() && self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
     }
 
     /// Runs code on the current page.
