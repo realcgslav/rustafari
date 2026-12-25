@@ -56,6 +56,7 @@ Notification Image Audio Option",
 WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy TextEncoderStream TextDecoderStream CompressionStream DecompressionStream",
         "isStream bodyStream spentStream passStream drainStream usable disturbed teeStream streamFree streamOut streamIn"
     ),
+    chunk!("socket.js", "WebSocket EventSource", ""),
     chunk!(
         "platform.js",
         "DataTransferItem DataTransferItemList DataTransfer ClipboardItem Clipboard GeolocationPositionError GeolocationPosition GeolocationCoordinates Geolocation MediaDevices PermissionStatus Permissions StorageManager UserActivation \
@@ -63,7 +64,6 @@ Lock LockManager Scheduler scheduler",
         "clipboard geolocation mediaDevices permissions storage userActivation locks opened"
     ),
     chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports"),
-    chunk!("socket.js", "WebSocket", ""),
     chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
     chunk!("idb.js", "indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory", ""),

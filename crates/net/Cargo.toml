@@ -10,3 +10,6 @@ rustls.workspace = true
 webpki-roots.workspace = true
 flate2.workspace = true
 brotli-decompressor.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
