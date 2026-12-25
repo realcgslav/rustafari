@@ -753,7 +753,7 @@ fn style_zostaja_miedzy_przeliczeniami() {
     let (_, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["div{--a:red}p{color:var(--a);width:2ch}"]);
     c.measure = Some(Rc::new(|s: &Style| FontUnits { ex: 1.0, ch: s.font_size, cap: 1.0, ic: 1.0, lh: 1.0, base: 1.0 }));
     let div = doc.parent(t).unwrap();
-    let mut run = |c: &mut Cascade| {
+    let run = |c: &mut Cascade| {
         let parent = c.style(&doc, div, None, &State::default());
         c.style(&doc, t, Some(&parent), &State::default())
     };
@@ -844,6 +844,16 @@ fn motion_path() {
     assert_eq!(css(""), "normal");
     assert_eq!(css("offset: 10px 20px ray(45deg sides contain at 5px 10%) content-box 30% reverse 10deg / 5px 6px"), "10px 20px ray(45deg sides contain at 5px 10%) content-box 30% auto 190deg / 5px 6px");
     assert_eq!(css("offset: circle(5px) 10px"), "circle(5px) 10px");
+}
+
+/// A long list of rules without names is sifted once for all children of an element. The children of another one need other rules.
+#[test]
+fn siblings_share_the_choice_of_rules() {
+    let many: String = (0..12).map(|i| format!(".k{i} > * {{ margin-left: {i}px }} .k{i} p {{ margin-right: {i}px }} ")).collect();
+    let doc = rf_html::parse("<!doctype html><div class=k3><p></p><p></p><div class=k7><p></p><p></p></div><p></p></div><div class=k11><p></p></div><p></p>");
+    let mut c = Cascade::new(vec![Rc::new(Sheet::parse(many))], (1000.0, 800.0), doc.quirks);
+    let sides: Vec<_> = doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "p")).map(|n| c.style(&doc, n, None, &State::default())).map(|s| (px(&s.margin_left), px(&s.margin_right))).collect();
+    assert_eq!(sides, [(3., 3.), (3., 3.), (7., 7.), (7., 7.), (3., 3.), (11., 11.), (0., 0.)]);
 }
 
 #[test]

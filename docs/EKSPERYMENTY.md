@@ -3212,6 +3212,66 @@ Smaller: form controls name `Arial`, `performance.navigation` has its interface.
 
 **Wrong tracks.** yr.no never finished loading, which looked like our fault, since two older builds loaded it. It was one tracker's server that had just stopped answering; minutes later the older builds waited too. A freehand line in Excalidraw ended before the pointer did; in Chrome it ends at the same pixel. Differences in `currentSrc` on the Guardian were pictures that Chrome had not loaded yet.
 
+**A page that couldn't stop its own worker.** Messages nobody has taken count as the sender's memory. A page that flooded a worker
+was interrupted at its limit of 512 MB, and because the messages still lay there, so was its next script, even one that only wanted to
+call `terminate()`. Whether that happened depended on how fast the worker took them: `greedy_workers` failed 2 times out of 6 on one
+tree and 0 out of 4 on another. Now `postMessage` throws a `DataCloneError` once 256 MB are waiting, and `terminate()` throws the
+messages away itself. The test takes 3 s instead of 49 and passed 20 times out of 20.
+
+## 133. Changes that can't get out of their element
+
+A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although the field is a fixed box and nothing around it can tell what is written there. A script that moved a hidden element of its own (`div.imeselector`, several times per letter) cost as much.
+
+**What others tripped over.** Chromium and WebKit decide by the style of an element whether a change stops at it ("relayout boundary"), and had to take cases back one by one: widths in percent that a shrinking ancestor reads from the content ([Chromium](https://codereview.chromium.org/2643703002), [WebKit](https://lists.webkit.org/pipermail/webkit-changes/2022-November/278956.html), whose fix was itself [reverted](https://lists.webkit.org/pipermail/webkit-changes/2022-December/279685.html) because pages loaded slower), heights in percent that turn into `auto`, [baselines](https://bugs.webkit.org/show_bug.cgi?id=288421), [lines](https://bugs.webkit.org/show_bug.cgi?id=290359). About Servo nothing was found.
+
+**Here the style only proposes, and the result decides.** `layout/src/local.rs` takes boxes out of the flow, text fields, and boxes of a fixed size with a context of their own. It lays out the inside, then compares what the surroundings read from it: both baselines and the height of the text. When they differ, the page goes the usual way. So it does with columns, vertical text, anchors, first letters and clamped lines. The plan of the display list is mended for that box too, and a page that shrinks because of it gets a new plan. A change of the list alone no longer makes a new plan either, unless something that moves has changed its style meanwhile: commands are filled into the old one.
+
+"War" and then "sza" typed in the search on "Polska", five pairs in turns, `pomiar`, load average 6 to 11, against main with 117 in it; median and largest layout in ms:
+
+| | before | after |
+|---|---:|---:|
+| a letter in the field | 58.1 (112) | 6.3 (9) |
+| styles only | 40.9 (64) | 2.3 (61) |
+| suggestions coming and changing, and mixed changes | 48.4 (92) | 14.1 (49) |
+| list only, about once in a run | 27.7 (29) | 21.1 (26) |
+| all layouts from the first letter on, median of the sums | 1449 | 360 |
+
+Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The two are not quite the same work: our figures include the plan of the list, and Chromium's are its counters of layout and style. What we have left per letter is mostly walks over all boxes to find a few. The menu that appears still takes the usual way, up to 49 ms, because the element around it gets a new child.
+
+**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The first searches, with 3,600 documents, were not enough (see below). The last ones, on the final code, are at the end of this section. On the way there were, among others:
+
+- `display: none` taken for a new colour. The quick way for colours put the old `display` into the new style before comparing, so a menu that closed stayed open. That was possible before on pages with vertical text; the new code would have brought it to all pages.
+- A `::first-letter` that goes away leaves no trace in the new style.
+- An element with `display: contents` has no box, but what it generates does.
+- Lines between columns get their colour from the layout, so a new `currentColor` didn't reach them. WPT found this one (two tests), not the random changes: they didn't compare those colours, and now they do.
+- A block with `text-box: trim-both` cuts the last line even deep inside an element of a fixed size. It showed only in the last search, once in 900 documents.
+- `<img style="display: contents">` and controls were still drawn. By the specification nothing is left of them.
+
+A search on other seeds, run before the merge, still found two differences, so 3,600 documents were too few:
+
+- Two changes at once, one of which stayed in its element while the other turned out to need the whole page. The first was then already in the tree, the new tree came out equal to it, and equal means that only colours are to be repainted. What had changed was never painted. It depended on the random order of a set, so the same seed failed in 25 of 60 runs. The order is now fixed, and a tree changed halfway counts as different.
+- An element that moved into a `@container` kept the old styles inside. That was the test, on main too: it said of the moved element that what is in it stays as it was, while the browser has always looked at all of it again. The browser's own test now has such a move.
+
+While these were checked, a third one turned up, once in about 10,000 documents: an element whose `::after` appeared was taken for one that already had it, because a child with `display: contents` had the same one, and what such a child generates lies in the parent's box.
+
+Wider and wider searches followed, with tens of thousands of documents. Most of what they found was on main too, and section 128 lists it. Two more came with this work. A `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
+
+The other was a `<body>` with `position: absolute`. It counted as an element that nothing around can look into, but the page takes its background and scrolling from it, so a new background stayed inside. Now `<html>` and `<body>` are never such elements.
+
+The pixel test used to compare the list only after a change inside an element. Now it does so after changes of colours alone too, and that showed a fault that main has too: a `<body>` that got its first background between the plan of the list and its commands left the page white.
+
+**The first whole layout** of the same article (saved without scripts and pictures, loaded four times): 12.71 to 12.84 billion instructions before, 11.13 to 11.14 after, for the whole program, so 12.5 % fewer.
+
+- Of 1.13 million rules tried, 845,000 were turned down because of the ancestors, with the same answer for each of the siblings. Mostly rules without names, like `.wikiflex > *`. A long list is now sifted once per parent.
+- Quick conditions of a selector go first: `a:not([role=button]):hover` asks for the mouse before the attribute.
+- A font remembers its glyphs for the characters below U+0250.
+
+Wall time wasn't fit for judging this: under the same load the medians of one program differed by a third between rounds, and the first of these steps once looked like 20 % when it was 2 to 3.
+
+**The last searches, on the final code.** 6,000 seeds compared by pixels (51000000 to 51005999) and 6,000 compared by layout, with three documents to a seed (52000000 to 52005999): no difference and no hang. The round before it, on almost the same code, had other seeds, as many of them, and was clean too. The round before that still had three faults in 12,000 seeds, so a clean round means rare, not none.
+
+**Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
@@ -3225,9 +3285,3 @@ The bytes given to a `SourceBuffer` are taken apart in the browser's own process
 - A frame of length zero where playing should start panicked (`clamp` with its limits reversed).
 - Frames without data didn't count towards the limit of memory, so a table of a few bytes could describe half a million of them for free. Each now costs 160 bytes, and there is a limit inside one `appendBuffer` too.
 - Every new frame looked through all those of the last ten seconds. A file with nothing but very short frames ran for over a minute without reaching the limit. Now it looks only as far as frames have really been reordered, and reaches the limit in 0.36 s.
-
-**A page that couldn't stop its own worker.** Messages nobody has taken count as the sender's memory. A page that flooded a worker
-was interrupted at its limit of 512 MB, and because the messages still lay there, so was its next script, even one that only wanted to
-call `terminate()`. Whether that happened depended on how fast the worker took them: `greedy_workers` failed 2 times out of 6 on one
-tree and 0 out of 4 on another. Now `postMessage` throws a `DataCloneError` once 256 MB are waiting, and `terminate()` throws the
-messages away itself. The test takes 3 s instead of 49 and passed 20 times out of 20.

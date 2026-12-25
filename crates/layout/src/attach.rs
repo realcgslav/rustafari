@@ -141,8 +141,12 @@ impl Layout<'_> {
     }
 
     /// Kończy układ poddrzewa razem z elementami, które czekały na kotwice.
-    pub(crate) fn finish_all(&mut self, id: Id, parent: (f32, f32), cb: Area) {
-        self.finish(id, parent, cb, false);
+    pub(crate) fn finish_all(&mut self, id: Id, parent: (f32, f32), cb: Area, positioned: bool) {
+        self.finish(id, parent, cb, positioned);
+        self.finish_waiting();
+    }
+
+    pub(crate) fn finish_waiting(&mut self) {
         if self.later.is_empty() {
             return;
         }

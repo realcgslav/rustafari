@@ -47,6 +47,9 @@ pub type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
 /// (-1 is the first one for light backgrounds and -2 for dark ones) and the entries replaced in it.
 pub type Palette = (Option<Rc<str>>, i32, Vec<(u16, [u8; 4])>);
 
+/// Latin letters with all their accents end before this character.
+const EUROPEAN: usize = 0x250;
+
 /// Krój z systemu (plik mapowany do pamięci, wspólny z innymi programami) albo ze strony.
 #[derive(Clone)]
 pub struct Face {
@@ -82,6 +85,8 @@ pub struct Face {
     narrow: f32,
     /// Uszkodzony font wywołał błąd w bibliotece. Odtąd udajemy, że nie ma żadnych znaków.
     broken: Rc<Cell<bool>>,
+    /// Glyphs of the letters of European scripts, read from the font when first used.
+    glyphs: OnceCell<Box<[Cell<Option<u16>>; EUROPEAN]>>,
     /// Ile trwało rysowanie wolnych glifów.
     spent: Rc<Cell<Duration>>,
     /// Wymiary w jednostkach fontu, odczytane przy pierwszym użyciu.
@@ -151,6 +156,7 @@ impl Face {
             upright: false,
             narrow: 1.0,
             broken: Rc::default(),
+            glyphs: OnceCell::new(),
             spent: Rc::default(),
             units: OnceCell::new(),
             alternates: OnceCell::new(),
@@ -295,7 +301,16 @@ impl Face {
     }
 
     fn has(&self, c: char) -> bool {
-        !self.broken.get() && self.guard(|| glyph(&self.font().charmap(), c) != 0) == Some(true)
+        !self.broken.get() && self.guard(|| self.glyph(c, || self.font().charmap()) != 0) == Some(true)
+    }
+
+    fn glyph<'a>(&self, c: char, map: impl FnOnce() -> swash::Charmap<'a>) -> u16 {
+        let Some(known) = self.glyphs.get_or_init(|| Box::new([const { Cell::new(None) }; EUROPEAN])).get(c as usize) else { return glyph(&map(), c) };
+        known.get().unwrap_or_else(|| {
+            let id = glyph(&map(), c);
+            known.set(Some(id));
+            id
+        })
     }
 
     /// Whether the font draws something in place of a missing character.
@@ -726,14 +741,14 @@ impl Fonts {
                 let chars = chars.map(|(i, c)| (i, if spec.rtl { c.mirror().unwrap_or(c) } else { c }));
                 let chars = chars.flat_map(|(i, c)| {
                     let upper = face.capitals.then(|| c.to_uppercase());
-                    let parts = if upper.is_none() && glyph(&map, c) == 0 { face.parts(c) } else { None };
+                    let parts = if upper.is_none() && face.glyph(c, || map) == 0 { face.parts(c) } else { None };
                     let same = (upper.is_none() && parts.is_none()).then_some(c);
                     upper.into_iter().flatten().chain(parts.into_iter().flatten()).chain(same).map(move |ch| Token { ch, offset: i as u32, len: c.len_utf8() as u8, info: ch.properties().into(), data: 0 })
                 });
                 let mut parser = Parser::new(script, chars);
                 let mut cluster = CharCluster::new();
                 while parser.next(&mut cluster) {
-                    cluster.map(|c| choice.as_ref().map_or_else(|| glyph(&map, c), |k| k.glyph(glyph(&map, c))));
+                    cluster.map(|c| choice.as_ref().map_or_else(|| face.glyph(c, || map), |k| k.glyph(face.glyph(c, || map))));
                     shaper.add_cluster(&cluster);
                 }
                 shaper.shape_with(|cluster| {

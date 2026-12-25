@@ -166,6 +166,8 @@ pub struct Selector {
     pub pseudo: Option<Pseudo>,
     /// Bity filtra, które musi mieć ustawione zbiór przodków. `u16::MAX` to puste miejsce.
     ancestors: [u16; 4],
+    /// Whether some part asks for the host of a shadow tree.
+    hosts: bool,
 }
 
 /// Filtr Blooma z nazwami, klasami i identyfikatorami przodków elementu.
@@ -228,7 +230,9 @@ pub enum Key {
 pub type Crowd<'a> = &'a dyn Fn(&Key) -> usize;
 
 impl Selector {
-    fn new(parts: Box<[Part]>, specificity: u32, pseudo: Option<Pseudo>) -> Selector {
+    fn new(mut parts: Box<[Part]>, specificity: u32, pseudo: Option<Pseudo>) -> Selector {
+        // All conditions have to hold, so the ones that are quick to tell go first: `a:not([role='button']):hover` asks for the mouse first.
+        parts.iter_mut().for_each(|p| p.simples.sort_by_key(Simple::cost));
         let mut bits = Vec::new();
         for (left, right) in parts.iter().skip(1).zip(parts.iter()) {
             // Człon po `+` i `~` to rodzeństwo, a nie przodek.
@@ -242,7 +246,8 @@ impl Selector {
             }
         }
         let ancestors = [0, 1, 2, 3].map(|i| bits.get(i).copied().unwrap_or(u16::MAX));
-        Selector { parts, specificity, pseudo, ancestors }
+        let hosts = parts.iter().flat_map(|p| &p.simples).any(|s| s.is_host(true) || s.is_host(false));
+        Selector { parts, specificity, pseudo, ancestors, hosts }
     }
 
     pub fn via(&self) -> Via {
@@ -887,7 +892,7 @@ impl Selector {
     fn matches_from(&self, i: usize, doc: &Document, n: NodeId, state: &State, anchor: Option<(Comb, NodeId)>) -> bool {
         let part = &self.parts[i];
         // `:host:has()` zagląda do cienia, a nie do dzieci gospodarza.
-        let inside = if part.simples.iter().any(|s| s.is_host(true)) { doc.shadow(n) } else { None };
+        let inside = if self.hosts && part.simples.iter().any(|s| s.is_host(true)) { doc.shadow(n) } else { None };
         let seen_from = |s: &Simple| inside.filter(|_| matches!(s, Simple::Has(_))).unwrap_or(n);
         if !part.simples.iter().all(|s| s.matches(doc, seen_from(s), state)) {
             return false;
@@ -903,13 +908,13 @@ impl Selector {
         let rest = |m| self.matches_from(i + 1, doc, m, state, anchor);
         // Gospodarz leży poza drzewem arkusza, więc zobaczy go tylko człon, który o niego pyta.
         let next = &self.parts[i + 1].simples;
-        if matches!(part.comb, Comb::Child | Comb::Descendant) && next.iter().any(|s| s.is_host(false)) {
+        if self.hosts && matches!(part.comb, Comb::Child | Comb::Descendant) && next.iter().any(|s| s.is_host(false)) {
             let top = if part.comb == Comb::Child { doc.parent(n) } else { Some(doc.scope(n)) };
             if top.and_then(|t| doc.host(t)).is_some_and(rest) {
                 return true;
             }
         }
-        if next.iter().any(|s| s.is_host(true)) {
+        if self.hosts && next.iter().any(|s| s.is_host(true)) {
             return false;
         }
         match part.comb {
@@ -1011,6 +1016,17 @@ impl Simple {
             Simple::Is(l) if always => !l.is_empty() && l.iter().all(host),
             Simple::Is(l) => l.iter().any(host),
             _ => false,
+        }
+    }
+
+    /// How much work the condition is, roughly.
+    fn cost(&self) -> u8 {
+        match self {
+            Simple::Tag(_) | Simple::Id(_) | Simple::Class(_) => 0,
+            Simple::Attr { .. } => 2,
+            Simple::Not(_) | Simple::Is(_) | Simple::Nth { .. } | Simple::Host { .. } | Simple::Lang(_) | Simple::Dir(_) => 3,
+            Simple::Has(_) => 4,
+            _ => 1,
         }
     }
 
