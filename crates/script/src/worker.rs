@@ -21,7 +21,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -34,26 +34,28 @@ pub trait Net: Send + Sync {
     fn fork(&self, worker: &Url) -> Arc<dyn Net>;
 }
 
-/// A page with more workers than that made a mistake. Every one of them is a thread.
+/// A tab with more workers than that made a mistake. Every one of them is a thread.
 const MOST: usize = 256;
-static ALIVE: AtomicUsize = AtomicUsize::new(0);
+/// The memory of all workers of a tab together, with messages they have sent and nobody has received. One of them may
+/// have as much as a page.
+pub(crate) const MEMORY: usize = 1 << 30;
+
+/// A heap that is worth giving back to the system at once.
+const LARGE: usize = 32 << 20;
 
 /// A place among [`MOST`] workers, free again however the worker ends.
-struct Seat;
+struct Seat(Arc<Hub>);
 
 impl Seat {
-    fn take() -> Option<Seat> {
-        let seat = (ALIVE.fetch_add(1, Ordering::Relaxed) < MOST).then_some(Seat);
-        if seat.is_none() {
-            ALIVE.fetch_sub(1, Ordering::Relaxed);
-        }
-        seat
+    fn take(hub: &Arc<Hub>) -> Option<Seat> {
+        let seat = Seat(hub.clone());
+        (hub.alive.fetch_add(1, Ordering::Relaxed) < MOST).then_some(seat)
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        ALIVE.fetch_sub(1, Ordering::Relaxed);
+        self.0.alive.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -154,13 +156,15 @@ pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
         // A worker from `data:` belongs to no server.
         let origin = if url.scheme == "data" { url.origin() } else { mine.to_string() };
         let s = Start { url, source, name, module, origin, net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
-        let Some(seat) = Seat::take() else { return false };
+        let Some(seat) = Seat::take(&agent.hub) else { return false };
         let made = std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
             // Until the last word is said, the worker counts as running.
             let (_seat, _runs, alarm) = (seat, s.control.clone(), s.end.alarm());
             // A bug in the engine costs one worker, and its page learns about it.
-            if catch_unwind(AssertUnwindSafe(|| run(s))).is_err() {
-                alarm.send(Parcel::Error(Failure::plain("The worker was stopped: an error in the browser")));
+            match catch_unwind(AssertUnwindSafe(|| run(s))) {
+                Ok(heap) if heap > LARGE => crate::RELEASED.get().iter().for_each(|f| f()),
+                Ok(_) => {}
+                Err(_) => alarm.send(Parcel::Error(Failure::plain("The worker was stopped: an error in the browser"))),
             }
         }).is_ok();
         if made {
@@ -193,12 +197,15 @@ pub(crate) fn terminate(vm: &mut Vm, a: Args) -> R {
 
 // --- Inside ---
 
-fn run(s: Start) {
+/// Runs a worker to its end and says how large its heap was then.
+fn run(s: Start) -> usize {
+    let pool = s.hub.pool.clone();
     let agent = Agent::beside(s.hub, s.console);
+    agent.vm.borrow_mut().join_pool(pool);
     let interrupt = agent.vm.borrow().interrupter();
     s.control.interrupt.get_or_init(|| interrupt);
     if s.control.stopped() {
-        return;
+        return 0;
     }
     let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
     let host: Shared = Rc::new(RefCell::new(place));
@@ -226,7 +233,7 @@ fn run(s: Start) {
         let came = s.source.or_else(|| fetch(&w, address.clone(), true).filter(|r| net::near(&address.to_string(), r)));
         let Some(r) = came.filter(good) else {
             messages::send(&agent, inside.port, Parcel::Failed);
-            return;
+            return 0;
         };
         // From now on the worker is where the script really came from.
         address = Url { fragment: address.fragment, ..r.url.clone() };
@@ -262,6 +269,7 @@ fn run(s: Start) {
             None => alive = false,
             Some(true) => {}
             Some(false) => {
+                agent.vm.borrow_mut().tell_pool();
                 let time = w.timers.borrow().wait(w.now());
                 inside.control.inbox.wait(time, || inside.control.stopped());
             }
@@ -275,6 +283,7 @@ fn run(s: Start) {
     // Its workers stop with it, and the page sees that nothing more will come.
     w.workers.take();
     messages::leave(&agent, &w);
+    agent.heap_bytes()
 }
 
 /// Waits for an answer from the network, while other mail is put aside.
@@ -300,7 +309,7 @@ fn block(w: &World, id: u64) -> Reply {
 /// Asks for a script and waits. With `stay` only the server asked may answer.
 fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
-    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, stay, urgent: true });
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, stay, urgent: true, flow: None });
     block(w, id).ok()
 }
 
@@ -421,7 +430,9 @@ const COMMON: &str = "self origin isSecureContext crossOriginIsolated setTimeout
 onmessage onmessageerror onerror onunhandledrejection onrejectionhandled onlanguagechange ononline onoffline \
 EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent ProgressEvent CloseEvent DOMException AbortController AbortSignal URL URLSearchParams webkitURL \
 DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \
-crypto Crypto SubtleCrypto MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
+ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest \
+WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy \
+TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
 TextEncoder TextDecoder ImageData Worker";
 
 /// Names of the global object that differ from those of a window, or `None` when it has no such name.

@@ -2,6 +2,7 @@
 
 use crate::{
     enter,
+    flow::{Flow, Sip, Tap},
     host::{Fetch, Reply},
     scripts,
     worker::{self, Inside},
@@ -17,7 +18,10 @@ pub(crate) enum Waiting {
     /// `stay`: the top module of a worker, which has to come from the server it was asked from.
     Module { url: String, ty: String, stay: bool },
     /// Funkcja z pliku JS. `blind` to tryb `no-cors`: odpowiedzi obcego serwera skrypt nie może czytać.
-    Js { call: Value, blind: bool },
+    /// `tap`: the content may come in parts.
+    Js { call: Value, blind: bool, tap: Option<Tap> },
+    /// The script has the answer without its content, and `ask` waits for a part of that or, with `true`, for the whole.
+    Body { tap: Tap, ask: Option<(Value, bool)> },
     /// Pytanie do obcego serwera, czy wolno wysłać właściwe żądanie.
     Preflight { call: Value, request: Box<Fetch> },
 }
@@ -25,6 +29,7 @@ pub(crate) enum Waiting {
 impl Waiting {
     pub fn value(&self) -> Option<Value> {
         match self {
+            Waiting::Body { ask, .. } => ask.map(|a| a.0),
             Waiting::Js { call, .. } | Waiting::Preflight { call, .. } => Some(*call),
             _ => None,
         }
@@ -51,7 +56,7 @@ pub(crate) fn blob(vm: &mut Vm, url: &Url) -> Option<Response> {
 }
 
 fn get(vm: &Vm, url: Url, cors: bool, urgent: bool) -> Fetch {
-    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, stay: false, urgent }
+    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, stay: false, urgent, flow: None }
 }
 
 /// Skrypt z atrybutu `src`. `cors` oznacza atrybut `crossorigin`.
@@ -143,8 +148,8 @@ fn simple(name: &str, value: &str) -> bool {
 /// Nagłówki odpowiedzi z obcego serwera widoczne bez jego osobnej zgody.
 const EXPOSED: &[&str] = &["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"];
 
-/// `$.fetch(funkcja, adres, metoda, nagłówki, treść, tryb)`. Funkcja dostaje
-/// `(błąd)` albo `(null, status, adres, nagłówki, bufor, rodzaj)`.
+/// `$.fetch(funkcja, adres, metoda, nagłówki, treść, tryb, czy treść może przychodzić częściami)`. Funkcja dostaje
+/// `(błąd)` albo `(null, status, adres, nagłówki, bufor, rodzaj, numer dla $.pull)`.
 pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let call = a.at(vm, 0);
     let url = arg_text(vm, &a, 1, "fetch")?;
@@ -171,7 +176,9 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
         return refuse(vm, "Request mode is \"same-origin\" but the URL's origin is not same as the request origin.");
     }
     let blind = mode == "no-cors";
-    let f = Fetch { id, url: u, method, headers, body, cors: !blind, stay: mode == "same-origin", urgent: false };
+    let flows = a.at(vm, 6);
+    let flow = vm.truthy(flows).then(|| Flow::new(id, w.inbox()));
+    let f = Fetch { id, url: u, method, headers, body, cors: !blind, stay: mode == "same-origin", urgent: false, flow };
     let plain = matches!(&*f.method, "GET" | "HEAD" | "POST") && f.headers.iter().all(|(k, v)| simple(k, v));
     if blind && cross && !plain {
         return refuse(vm, "The request is not allowed in \"no-cors\" mode.");
@@ -184,10 +191,11 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
         if !names.is_empty() {
             ask.push(("Access-Control-Request-Headers".into(), names.join(",")));
         }
-        let q = Fetch { method: "OPTIONS".into(), headers: ask, url: f.url.clone(), body: vec![], ..f };
+        let q = Fetch { method: "OPTIONS".into(), headers: ask, url: f.url.clone(), body: vec![], flow: None, ..f };
         send(vm, q, Waiting::Preflight { call, request: Box::new(f) });
     } else {
-        send(vm, f, Waiting::Js { call, blind });
+        let tap = f.flow.clone().map(Tap);
+        send(vm, f, Waiting::Js { call, blind, tap });
     }
     Ok(Value::num(id as f64))
 }
@@ -243,19 +251,92 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
         }
         Waiting::Preflight { call, request } => match reply {
             Ok(r) if agreed(&r, &request) => {
-                send(vm, *request, Waiting::Js { call, blind: false });
+                let tap = request.flow.clone().map(Tap);
+                send(vm, *request, Waiting::Js { call, blind: false, tap });
                 Ok(())
             }
             _ => {
                 w.print("error", &format!("Access to fetch at '{}' has been blocked by CORS policy: preflight request failed.", request.url));
-                answer(vm, call, Err("Failed to fetch".into()), false)
+                answer(vm, call, Err("Failed to fetch".into()), false, None)
             }
         },
-        Waiting::Js { call, blind } => answer(vm, call, reply, blind),
+        Waiting::Js { call, blind, tap } => {
+            // The end can come before the news that it began. A connection that broke after that is still an answer.
+            let head = tap.as_ref().and_then(|t| {
+                t.finish(reply.is_ok());
+                t.head()
+            });
+            match head {
+                Some((r, true)) => answer(vm, call, Ok(r), blind, None),
+                Some((r, false)) => {
+                    w.waiting.borrow_mut().insert(id, Waiting::Body { tap: tap.unwrap(), ask: None });
+                    answer(vm, call, Ok(r), blind, Some(id))
+                }
+                None => answer(vm, call, reply, blind, None),
+            }
+        }
+        Waiting::Body { tap, ask } => {
+            tap.finish(reply.is_ok());
+            w.waiting.borrow_mut().insert(id, Waiting::Body { tap, ask });
+            serve(vm, id)
+        }
     }
 }
 
-fn answer(vm: &mut Vm, call: Value, reply: Reply, blind: bool) -> R<()> {
+/// An answer began, or more of it came.
+pub(crate) fn flowed(vm: &mut Vm, id: u64) -> R<()> {
+    let w = world(vm);
+    let mut all = w.waiting.borrow_mut();
+    let Some(Waiting::Js { call, blind, tap: Some(tap) }) = all.get(&id) else {
+        drop(all);
+        return serve(vm, id);
+    };
+    let (call, blind) = (*call, *blind);
+    let Some((r, done)) = tap.head() else { return Ok(()) };
+    if let Some(Waiting::Js { tap: Some(tap), .. }) = all.remove(&id)
+        && !done
+    {
+        all.insert(id, Waiting::Body { tap, ask: None });
+    }
+    drop(all);
+    answer(vm, call, Ok(r), blind, (!done).then_some(id))
+}
+
+/// Gives the script the bytes it waits for, if they came.
+fn serve(vm: &mut Vm, id: u64) -> R<()> {
+    let w = world(vm);
+    let mut all = w.waiting.borrow_mut();
+    let Some(Waiting::Body { tap, ask }) = all.get_mut(&id) else { return Ok(()) };
+    let Some((call, whole)) = *ask else { return Ok(()) };
+    let Some(sip) = tap.take(whole) else { return Ok(()) };
+    *ask = None;
+    if whole || !matches!(sip, Sip::Bytes(_)) {
+        all.remove(&id);
+    }
+    drop(all);
+    let part = match sip {
+        Sip::Bytes(b) => vm.uint8_array(b).into(),
+        Sip::End => Value::NULL,
+        Sip::Broken => Value::UNDEFINED,
+    };
+    enter(vm, |vm| vm.call(call, Value::UNDEFINED, &[part]).map(drop))
+}
+
+/// `$.pull(id, function, whole)` asks for bytes of an answer. The function gets them, `null` at the end and `undefined`
+/// when the connection broke.
+pub(crate) fn pull(vm: &mut Vm, a: Args) -> R {
+    let (id, call, whole) = (a.at(vm, 0), a.at(vm, 1), a.at(vm, 2));
+    let (id, whole) = (vm.to_number(id)? as u64, vm.truthy(whole));
+    let w = world(vm);
+    if let Some(Waiting::Body { ask, .. }) = w.waiting.borrow_mut().get_mut(&id) {
+        *ask = Some((call, whole));
+        w.timers.borrow_mut().flow(id);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `rest`: the number to ask for the content with, when it isn't in the answer.
+fn answer(vm: &mut Vm, call: Value, reply: Reply, blind: bool, rest: Option<u64>) -> R<()> {
     // Liczy się adres po przekierowaniach.
     let cross = reply.as_ref().is_ok_and(|r| is_cross(&world(vm), &r.url));
     let args = match reply {
@@ -278,7 +359,7 @@ fn answer(vm: &mut Vm, call: Value, reply: Reply, blind: bool) -> R<()> {
                 list.extend([vm.string(k.to_ascii_lowercase()), vm.string(&**v)]);
             }
             let (url, headers, body) = (vm.string(r.url.to_string()), vm.array(list), vm.array_buffer(r.body.to_vec()));
-            vec![Value::NULL, Value::int(r.status as i32), url, headers.into(), body.into(), vm.string(if cross { "cors" } else { "basic" })]
+            vec![Value::NULL, Value::int(r.status as i32), url, headers.into(), body.into(), vm.string(if cross { "cors" } else { "basic" }), rest.map_or(Value::UNDEFINED, |id| Value::num(id as f64))]
         }
     };
     enter(vm, |vm| vm.call(call, Value::UNDEFINED, &args).map(drop))

@@ -754,9 +754,13 @@ impl Vm {
     pub(crate) fn safepoint(&mut self) -> JsResult<()> {
         self.heap.fuel = if self.gc_stress { self.stress_gap() } else { FUEL };
         self.collect_if_due();
-        if self.heap.live_bytes + self.heap.debt > self.heap.limit {
+        if self.heap.over(0) {
             // Before the script is stopped for its memory, it is known how much of that is garbage.
             self.collect_garbage();
+            // With almost nothing freed, the script would go on in ever smaller steps from one collection to the next.
+            if self.heap.over(1) {
+                return Err(Throw(Value::EMPTY));
+            }
         }
         self.check_limits()
     }
@@ -770,7 +774,7 @@ impl Vm {
             self.deadline = self.deadline.map(|d| d + began.elapsed());
         }
         let late = self.deadline.is_some_and(|d| Instant::now() >= d);
-        if late || self.interrupt.load(Ordering::Relaxed) || self.heap.live_bytes + self.heap.debt > self.heap.limit {
+        if late || self.interrupt.load(Ordering::Relaxed) || self.heap.over(0) {
             return Err(Throw(Value::EMPTY));
         }
         Ok(())

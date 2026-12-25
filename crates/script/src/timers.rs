@@ -46,6 +46,8 @@ enum Task {
     Cast(u32, Load, Arc<str>),
     /// An answer to a request that needed no network.
     Reply(u64, Reply),
+    /// More of an answer came.
+    Flow(u64),
 }
 
 /// Więcej zegarów naraz nie potrzebuje żadna strona.
@@ -84,6 +86,9 @@ impl Timers {
     }
     pub fn reply(&mut self, id: u64, r: Reply) {
         self.tasks.push_back(Task::Reply(id, r));
+    }
+    pub fn flow(&mut self, id: u64) {
+        self.tasks.push_back(Task::Flow(id));
     }
     pub fn cast(&mut self, channel: u32, load: Load, origin: Arc<str>) {
         self.tasks.push_back(Task::Cast(channel, load, origin));
@@ -171,6 +176,7 @@ pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
         Some(Task::Parcel(port)) => return messages::receive(vm, port).map(|_| true),
         Some(Task::Cast(channel, load, origin)) => return messages::heard(vm, channel, load, &origin).map(|_| true),
         Some(Task::Reply(id, r)) => return crate::net::deliver(vm, id, r).map(|_| true),
+        Some(Task::Flow(id)) => return crate::net::flowed(vm, id).map(|_| true),
         None => {}
     }
     let now = w.now();

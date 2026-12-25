@@ -84,7 +84,7 @@ mod value;
 
 pub use builtins::clone::Packed;
 pub use code::ErrKind;
-pub use heap::{HeapStats, Marker};
+pub use heap::{HeapStats, Marker, Pool};
 pub use host::INTERNAL;
 pub use interp::{Args, Vm};
 pub use modules::{ImportRequest, ModuleId};
@@ -102,7 +102,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::Instant;
 
 /// Keeps the value alive until its `Drop`.
@@ -402,6 +402,18 @@ impl Vm {
     /// The limit of memory of the heap in bytes (1 GB by default). A script that crosses it is interrupted.
     pub fn set_memory_limit(&mut self, bytes: usize) {
         self.heap.limit = bytes;
+    }
+    /// Shares a limit of memory with other engines, next to the own one.
+    pub fn join_pool(&mut self, pool: Arc<Pool>) {
+        self.heap.pool = Some(heap::Member::new(pool));
+    }
+    /// Tells the pool how much memory the engine has now. During a script that happens by itself.
+    pub fn tell_pool(&mut self) {
+        self.heap.over(0);
+    }
+    /// The counter of bytes outside the heap that belong to the engine all the same.
+    pub fn outside(&self) -> Arc<AtomicUsize> {
+        self.heap.outside.clone()
     }
     /// How much of the Rust stack nested calls can take (about 1 MB by default).
     pub fn set_stack_budget(&mut self, bytes: usize) {
