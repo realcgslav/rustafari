@@ -553,8 +553,13 @@ fn agent(vm: &mut Vm, _: Args) -> R {
     let s = rf_net::agent(&world(vm).host.borrow().url().host);
     Ok(vm.string(s))
 }
+/// `$.random(n)`: that many random bytes. `$.random(view)`: fills the view with them.
 fn random(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
+    if let Some(b) = v.as_obj().and_then(|o| vm.bytes_mut(o)) {
+        rf_net::random(b);
+        return Ok(v);
+    }
     let mut b = vec![0; vm.to_int32(v)?.clamp(0, 65536) as usize];
     rf_net::random(&mut b);
     Ok(vm.uint8_array(b).into())
