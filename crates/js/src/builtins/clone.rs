@@ -188,11 +188,14 @@ impl Packer<'_> {
     }
 
     fn fields(&mut self, vm: &mut Vm, o: ObjId) -> JsResult<Fields> {
-        let mut out = Vec::new();
-        for k in vm.own_keys(o)? {
+        let keys = vm.own_keys(o)?;
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
             // An earlier getter could remove a later property.
-            if !vm.is_symbol(k) && vm.own(o, k).is_some_and(|p| p.flags & E != 0) {
-                let v = vm.get(o, k)?;
+            if !vm.is_symbol(k)
+                && let Some(p) = vm.own(o, k).filter(|p| p.flags & E != 0)
+            {
+                let v = if p.v.is_accessor() { vm.get(o, k)? } else { p.v };
                 let name = k.as_index().map_or_else(|| Name::Text(self.text(vm, k.str())), Name::Index);
                 out.push((name, self.item(vm, v)?));
             }
@@ -271,6 +274,8 @@ impl Vm {
         for part in &mut parts {
             let v = match part {
                 Part::Object(_) => self.object().into(),
+                // Without many holes, an array is as quick as the one it was copied from.
+                Part::Array(n, l) if *n as usize <= 2 * l.len() + 8 => self.array(vec![Value::EMPTY; *n as usize]).into(),
                 Part::Array(n, _) => {
                     let a = self.array(vec![]);
                     let k = atoms::length;
@@ -317,13 +322,23 @@ impl Vm {
             }
         }
         let value = |i: &Item| if let Item::Part(i) = i { made[*i] } else { simple(i) };
+        // Objects of a list have the same names, so each of them is looked up once.
+        let mut names: Vec<Option<PropKey>> = vec![None; texts.len()];
         for (i, part) in parts.iter().enumerate() {
             let o = made[i].as_obj();
             match part {
                 Part::Object(l) | Part::Array(_, l) => l.iter().for_each(|(k, v)| {
                     let k = match *k {
-                        Name::Index(i) => PropKey::index(i),
-                        Name::Text(i) => self.heap.key_of(texts[i]),
+                        Name::Index(i) => {
+                            if let Kind::Array(a) = &mut self.heap.objs[o.unwrap().0].kind
+                                && let Some(e) = a.get_mut(i as usize)
+                            {
+                                *e = value(v);
+                                return;
+                            }
+                            PropKey::index(i)
+                        }
+                        Name::Text(i) => *names[i].get_or_insert_with(|| self.heap.key_of(texts[i])),
                     };
                     self.put_own(o.unwrap(), k, value(v))
                 }),

@@ -10,6 +10,7 @@ use crate::{
 use rf_engine::{Key, Loader, Mods};
 use std::{
     io::BufRead,
+    sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
 
@@ -19,6 +20,8 @@ pub struct Driver {
     pub clipboard: String,
     /// What the browser asked the window to do.
     pub window: Vec<Want>,
+    /// Rings when something is ready in the background, like the event that wakes a window.
+    bell: Receiver<()>,
 }
 
 const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
@@ -52,9 +55,10 @@ impl Driver {
     }
 
     pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
-        let mut browser = Browser::new(Loader::new(|| {}), dirs);
+        let (ring, bell) = mpsc::sync_channel(1);
+        let mut browser = Browser::new(Loader::new(move || _ = ring.try_send(())), dirs);
         browser.resize(size, scale);
-        let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![] };
+        let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![], bell };
         d.draw();
         d
     }
@@ -111,7 +115,7 @@ impl Driver {
                 self.browser.wake_at().unwrap_or(now + Duration::from_secs(1))
             };
             wakes += 1;
-            std::thread::sleep(next.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(1), Duration::from_secs(1)));
+            _ = self.bell.recv_timeout(next.saturating_duration_since(Instant::now()).min(Duration::from_secs(1)));
         }
         let (time, spent) = (start.elapsed().as_secs_f32(), system::cpu().zip(before).map_or(0.0, |(a, b)| a - b));
         format!("{:.0} frames/s, {:.0} wake-ups/s, {:.2}% of a core", frames as f32 / time, wakes as f32 / time, spent / time * 100.0)
