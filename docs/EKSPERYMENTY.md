@@ -2528,6 +2528,33 @@ The `findIndex` loop took 432 to 458 ms in five runs, against 771 to 871 before,
 
 **What is left.** Against node `--jitless` we still need 6.5 times the instructions for `Array.from` of a string, 4 times for a spread call and `for-in`, 3 times for `split('')`, `freeze` and `concat`. On wp.pl an advert sorts elements with `getComputedStyle` in the comparator, about 80 ms.
 
+## 116. Synchronous requests, frames that keep their page, and `arguments` without an object
+
+**The long tasks of gazeta.pl.** The goal of 500 ms is still missed. Processor time of the two longest tasks, the previous build and this one in turns, `--profile pomiar`, a shared computer with a load of 5 to 9:
+
+| ms | before | after |
+|---|---|---|
+| gazeta.pl | 727 + 662, 1045 + 727, 823 + 704 | 617 + 427, 753 + 606, 1031 + 539 |
+| wp.pl | 382 + 288, 551 + 451, 379 + 328 | 216 + 180, 412 + 288, 259 + 193 |
+
+On gazeta.pl the two together went from 1,563 to 1,324 ms on average, but the longest one of the third round was worse than before, so three rounds don't settle how much was gained. The release build doesn't help: with the code of section 115 and a load of 14 to 17 it needed 1031 + 749, 1052 + 813 and 1090 + 737 ms. Nothing was measured on a computer at rest.
+
+- *`arguments` that is only read by index or asked for its length makes no object.* The helpers that compilers write for object spread do just that.
+- *`Object.getOwnPropertySymbols` of a plain object answers at once.*
+- Cloning the vendor list: 224 → 183 million instructions for each (node `--jitless`: 88). The helper for spread of an empty object: 3,160 → 1,027 (779), with one source 15,048 → 12,191 (5,811).
+- *Copying shape and fields at once doesn't apply here.* The engine does it for real spread syntax. These helpers are compiled to `Object.keys`, `forEach` and `defineProperty` with a callback for each key, and what is left is spread over all those calls.
+
+**Synchronous `XMLHttpRequest`.** Firefox ran a nested event loop during such a request, and for years `load` handlers, timers and promises of the page ran in the middle of a script that thought it was alone (Bugzilla 521894, 749145, 1168781). We have no such loop. The script's thread waits for its own answer on a line of its own, and the page can't run anything because its engine is still busy. The browser goes on as in any long script: the reader scrolls what is painted, closes the tab or leaves, and leaving ends the wait.
+
+- One task waits at most 30 s for all its requests together. Then the request fails with an error. Chrome once had a limit of 10 s for each request by mistake (crbug.com/844268), and WPT has a test against it, which took 12 s, so our first limit of 10 s was wrong too.
+- What it costs: scripts of other tabs wait as well, because all pages share one thread for scripts.
+
+WPT `xhr`, with the server of WPT: %%XHR%%
+
+**Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
+
+It is still not usable: Poland's own layers and the list of layers are missing, because two tasks were stopped at the limit of 10 s. The page adds 100 boxes to the list and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. That is 7.9 of the 10 s. Measured once with a load of 15.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
