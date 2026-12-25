@@ -771,7 +771,7 @@ impl Page {
                     {
                         let (x, y, w, h) = tree.turn(i).rect((*x, *y, *w, *h));
                         out.push([x, y, w, h]);
-                        clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(i)));
+                        clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(tree, i)));
                         holder = i;
                     }
                 }
@@ -787,7 +787,7 @@ impl Page {
         } else {
             // Pudełko przecięte między kolumny ma osobny prostokąt w każdej.
             let whole = || vec![[b.x, b.y, b.w, b.h]];
-            (tree.pieces.get(&id).map_or_else(whole, |p| p.iter().map(|p| [b.x + p.x, b.y + p.y, p.w, p.h]).collect()), list.clip_of(id))
+            (tree.pieces.get(&id).map_or_else(whole, |p| p.iter().map(|p| [b.x + p.x, b.y + p.y, p.w, p.h]).collect()), list.clip_of(tree, id))
         };
         let moves: Vec<_> = up
             .iter()
@@ -797,7 +797,7 @@ impl Page {
             })
             .collect();
         let t = list.clips[clip as usize].total;
-        let (by, still) = list.carried(holder);
+        let (by, still) = list.carried(tree, holder);
         let page = if still { (0.0, 0.0) } else { self.scroll };
         let (dx, dy) = (t.0 + by.0 - page.0, t.1 + by.1 - page.1);
         rects
@@ -1119,7 +1119,7 @@ impl Host for Stage {
             None if inline => (0.0, 0.0),
             None => p.inside(id),
         };
-        let stuck = if b.style.position == rf_css::style::Position::Sticky { list.glue(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(id))) } else { (0.0, 0.0) };
+        let stuck = if b.style.position == rf_css::style::Position::Sticky { list.glue(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(tree, id))) } else { (0.0, 0.0) };
         Some(Metrics { rect, stuck, border: sides(&b.border), padding: sides(&b.padding), scroll: p.offset(Some(n)), content, inline, zoom: b.style.rare.zoomed })
     }
 
@@ -1542,7 +1542,15 @@ impl Host for Stage {
         self.0.styled()
     }
     fn settled(&mut self) -> bool {
-        self.0.loaded() || self.0.waiting == 0 && !self.0.behind() && self.0.kids_done() && !self.0.films_awaited()
+        if self.0.loaded() {
+            return true;
+        }
+        let ready = |p: &Page| p.waiting == 0 && !p.behind() && p.kids_done() && !p.films_awaited();
+        // Backgrounds are ordered together with the paint commands, and `load` waits for them too.
+        ready(&self.0) && {
+            self.0.completed();
+            ready(&self.0)
+        }
     }
 }
 

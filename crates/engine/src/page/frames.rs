@@ -1146,8 +1146,8 @@ impl Page {
     }
 
     pub(super) fn corner(&self, n: NodeId) -> Option<(f32, f32)> {
-        let ((id, r), (_, list)) = (self.hole(n)?, self.view.as_ref()?);
-        let t = list.clips[list.clip_of(id) as usize].total;
+        let ((id, r), (tree, list)) = (self.hole(n)?, self.view.as_ref()?);
+        let t = list.clips[list.clip_of(tree, id) as usize].total;
         Some((r.x0 + t.0 - self.scroll.0, r.y0 + t.1 - self.scroll.1))
     }
 
@@ -1251,7 +1251,7 @@ impl Page {
     // --- Wejście ---
 
     /// Ramka pod punktem okna i ten punkt w jej oknie.
-    fn under(&self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
+    fn under(&mut self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
         if !self.has_kids() || self.on_bar(at) {
             return None;
         }
@@ -1358,8 +1358,9 @@ impl Page {
         Some(self.frames()?.over.as_ref().filter(|k| !k.closed.get())?.peek(f))
     }
 
-    pub(crate) fn cursor_kid(&self) -> Option<Cursor> {
-        self.over_peek(Page::cursor)
+    pub(crate) fn cursor_kid(&mut self) -> Option<Cursor> {
+        let k = self.frames()?.over.clone().filter(|k| !k.closed.get())?;
+        self.into(&k, Page::cursor)
     }
 
     /// Numer strony, do której trafia klawiatura: tej albo ramki w niej.

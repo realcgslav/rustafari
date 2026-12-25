@@ -1702,9 +1702,10 @@ impl Browser {
     }
 
     /// What the button or the tab under the mouse is: its name, something quieter, and where it begins.
-    fn tip_text(&self) -> Option<(String, String, f32)> {
+    fn tip_text(&mut self) -> Option<(String, String, f32)> {
+        let over = self.bar.as_mut()?.page.node_at(self.mouse);
         let p = &self.bar.as_ref()?.page;
-        let mut id = if self.focus == Focus::Bar { &*self.ring } else { p.node_at(self.mouse).and_then(|n| p.id_of(n))? };
+        let mut id = if self.focus == Focus::Bar { &*self.ring } else { over.and_then(|n| p.id_of(n))? };
         let named = |name: &str, keys: &str| Some((name.to_owned(), keys.to_owned()));
         let tab = id.strip_prefix('t').and_then(|s| s.parse::<u64>().ok()).and_then(|id| self.tabs.iter().find(|t| t.id == id));
         let (text, more) = match id {
@@ -1733,12 +1734,13 @@ impl Browser {
     /// The address of the link under the mouse, the message next to a field, or the name of a button.
     fn refresh_status(&mut self) {
         let (size, top, zoom) = (self.size, self.top(), self.tab().zoom);
+        let named = self.tip.1 || self.focus == Focus::Bar && self.popup.is_none();
+        let tip = if named { self.tip_text() } else { None };
         let page = self.tabs[self.at].page.as_ref();
         let link = || page.filter(|_| self.popup.is_none()).and_then(Page::hovered_link).map(|u| u.to_string());
         let old = self.status.as_ref().map(|o| (o.html.clone(), o.rect));
         let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link).map(|t| (t, String::new(), None));
-        let tip = || self.tip_text().filter(|_| self.tip.1 || self.focus == Focus::Bar && self.popup.is_none()).map(|(text, more, x)| (text, more, Some(x)));
-        if let Some((text, more, under)) = text.or_else(tip) {
+        if let Some((text, more, under)) = text.or(tip.map(|(text, more, x)| (text, more, Some(x)))) {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
             let width = |s: &str| if s.is_empty() { 0.0 } else { self.fonts.width(s, &spec) + 8.0 };
             let w = (width(&text) + width(&more) + 13.0).min(size.0 * 0.6).ceil();

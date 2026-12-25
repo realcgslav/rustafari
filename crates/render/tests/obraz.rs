@@ -1,7 +1,7 @@
 //! Kolory pojedynczych pikseli po całej drodze od HTML do obrazu.
 
 use rf_css::{Cascade, Sheet, State};
-use rf_render::{Frame, Glyphs, View, build, outline, render};
+use rf_render::{Frame, Glyphs, View, arrange, outline, render};
 use std::rc::Rc;
 
 const W: usize = 100;
@@ -13,7 +13,8 @@ fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32>
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
     let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None, &|_, s, b| outline(s, b, &|_| None), &|_| (0.0, 0.0), None).unwrap();
-    let mut list = build(&tree, &fonts, &|_| None, &|_| None, &mut ());
+    let mut list = arrange(&tree);
+    list.fill(&tree, &fonts, &|_| None, &|_| None, &mut ());
     list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
     let mut frame = Frame::new(W, W);
     let view = View { whole: true, scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None, inner: None, bars: [None; 2] };
@@ -163,7 +164,8 @@ fn mysz_trafia_w_kolumne() {
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
     let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None, &|_, _, _| None, &|_| (0.0, 0.0), None).unwrap();
-    let mut list = build(&tree, &fonts, &|_| None, &|_| None, &mut ());
+    let mut list = arrange(&tree);
+    list.fill(&tree, &fonts, &|_| None, &|_| None, &mut ());
     list.settle(&rf_render::Rect::new(0.0, 0.0, W as f32, W as f32));
     let tag = |x: f32, y: f32| list.hit(&tree, (x, y), (0.0, 0.0)).and_then(|h| tree.boxes[h.id].node).and_then(|n| doc.tag(n));
     assert_eq!([tag(20.0, 25.0), tag(80.0, 10.0), tag(80.0, 22.0), tag(50.0, 10.0)], [Some("div"), Some("div"), Some("p"), Some("main")]);

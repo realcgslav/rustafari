@@ -259,6 +259,13 @@ impl Read {
     }
 }
 
+/// Pictures that something new needs: those to order, and those that will take new commands when they come.
+#[derive(Default)]
+struct Asks {
+    wanted: RefCell<Vec<(String, Url)>>,
+    grounds: RefCell<HashSet<String>>,
+}
+
 impl Page {
     /// Strona z gotowego HTML, np. interfejs przeglądarki.
     pub fn from_html(url: Url, html: &str) -> Page {
@@ -664,7 +671,12 @@ impl Page {
                 }
             }
             self.arrived = true;
-            self.repaint |= wrong_size || self.grounds.contains(&url) || !self.put_picture(&url, p);
+            self.repaint |= wrong_size;
+            if (self.grounds.contains(&url) || !self.put_picture(&url, p))
+                && let Some((_, list)) = &mut self.view
+            {
+                list.empty();
+            }
         }
         self.image_arrived(&url, picture.as_ref());
         self.images.insert(url, picture);
@@ -718,8 +730,9 @@ impl Page {
     /// After a change of width the page scrolls to what was at the top of the window, unless something else is being held.
     fn keep_place(&mut self) {
         if self.scroll.1 > 0.0 && self.top.is_none() {
+            let top = self.node_at((self.size.0 / 2.0, 4.0));
             let at = |n: NodeId| self.rect(n).map(|(r, _)| Hold { node: n, text: None, part: (self.scroll.1 - r.y0) / r.h().max(1.0), y: 0.0 });
-            self.top = self.node_at((self.size.0 / 2.0, 4.0)).and_then(at);
+            self.top = top.and_then(at);
         }
     }
 
@@ -794,6 +807,7 @@ impl Page {
             self.heading = self.scripts_loading().then_some(self.scroll);
         }
         loader.into_iter().for_each(|l| self.approach(l));
+        self.complete(fonts, loader);
         self.tend(fonts, loader);
     }
 
@@ -857,8 +871,7 @@ impl Page {
             let nodes: HashSet<NodeId> = self.later.keys().filter_map(|k| self.assumed.get(k)).flat_map(|a| a.keys().copied()).collect();
             let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_)) && b.node.is_some_and(|n| nodes.contains(&n)));
             let ids: HashSet<Id> = boxes.map(|(id, _)| id).collect();
-            let found = list.clips_of(&ids);
-            ids.into_iter().map(|id| (id, found.get(&id).copied().unwrap_or(0))).collect()
+            ids.into_iter().map(|id| (id, list.clip_of(tree, id))).collect()
         });
         let reached = |&&(id, clip): &&(Id, u32)| {
             let (b, moved) = (&tree.boxes[id], list.clips[clip as usize].total);
@@ -894,6 +907,7 @@ impl Page {
         if std::mem::take(&mut self.new_faces) || self.dirty {
             own.set_faces(fonts::faces(&self.slots.iter().filter_map(|s| s.sheet.clone()).collect::<Vec<_>>(), viewport));
         }
+        let asks = Asks::default();
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();
         let measures = self.font_version != own.version();
@@ -924,30 +938,11 @@ impl Page {
         if measures {
             cascade.fonts_changed();
         }
-        let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;
-        let image = |src: &str| -> Option<Picture> {
-            let u = self.resolve(src)?;
-            let key = u.to_string();
-            match self.images.get(&key) {
-                Some(p) => p.clone(),
-                // A page of the interface has only the small pictures it carries.
-                None if loader.is_none() => nested(&key, fonts),
-                None => {
-                    wanted.borrow_mut().push((key, u));
-                    None
-                }
-            }
-        };
+        let bare = loader.is_none();
+        let image = |src: &str| self.image(src, fonts, bare, &asks);
         let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
-        // Everything but the content of an element may use a picture in ways that only a new list can show.
-        let grounds = RefCell::new(HashSet::new());
-        let ground = |src: &str| {
-            image(src).or_else(|| {
-                grounds.borrow_mut().extend(self.resolve(src).map(|u| u.to_string()));
-                None
-            })
-        };
+        let ground = |src: &str| self.ground(src, fonts, bare, &asks);
         let of_node = |n: NodeId| image(source(n)?.url);
         let note = |n: NodeId, ratio: f32| {
             if let Some(u) = source(n).and_then(|s| self.resolve(s.url)) {
@@ -1069,17 +1064,9 @@ impl Page {
             if let Some(list) = kept {
                 return (tree, list);
             }
-            let replaced = |id: Id| {
-                if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
-                    return ground(u);
-                }
-                let n = tree.boxes[id].node?;
-                let frame = || self.frame_key(n).map(Picture::Frame);
-                drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, || of_node(n))).or_else(|| of_node(n))
-            };
             let start = Instant::now();
-            let mut list = rf_render::build(&tree, &own, &ground, &replaced, &mut svg);
-            trace(Some(start), || format!("list of {} boxes", tree.boxes.len()));
+            let mut list = rf_render::arrange(&tree);
+            trace(Some(start), || format!("geometry of {} boxes", tree.boxes.len()));
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -1093,24 +1080,15 @@ impl Page {
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;
-        let grounds = grounds.into_inner();
-        if settled { self.grounds.extend(grounds) } else { self.grounds = grounds }
+        if !settled {
+            self.grounds.clear();
+        }
         self.lazy = self.lazy.take().filter(|_| settled);
         (self.dirty, self.reflow, self.repaint) = (false, false, false);
         self.restyle.clear();
         self.stale.clear();
         self.forget.clear();
-        for (key, u) in wanted.into_inner() {
-            if let Some(l) = loader
-                && !self.images.contains_key(&key)
-            {
-                if self.assumed.get(&key).is_some_and(|a| a.keys().all(|&n| self.lazy(n, "img"))) {
-                    self.later.insert(key, u);
-                } else {
-                    self.want(key, u, l);
-                }
-            }
-        }
+        self.order(asks, loader);
         if let Some(l) = loader {
             self.request_fonts(&own, l);
         }
@@ -1122,6 +1100,82 @@ impl Page {
             && let Some((y, tall)) = h.text.and_then(|p| self.row_of(p)).or_else(|| self.rect(h.node).map(|(r, _)| (r.y0, r.h())))
         {
             self.scroll_to((self.scroll.0, y + h.part * tall - h.y));
+        }
+    }
+
+    /// Makes the paint commands, unless they are there. Every frame and every search under the mouse starts here, while scripts
+    /// that only ask for positions never pay for it.
+    pub(crate) fn complete(&mut self, fonts: &Fonts, loader: Option<&Loader>) {
+        if self.view.as_ref().is_none_or(|v| v.1.is_filled()) {
+            return;
+        }
+        let (Some((tree, mut list)), Some(mut cascade)) = (self.view.take(), self.cascade.take()) else { return };
+        let (own, asks, start) = (self.own(fonts), Asks::default(), Instant::now());
+        let doc = &self.doc;
+        let bare = loader.is_none();
+        let ground = |src: &str| self.ground(src, fonts, bare, &asks);
+        let replaced = |id: Id| {
+            if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
+                return ground(u);
+            }
+            let n = tree.boxes[id].node?;
+            let of_node = || self.image(rf_css::picture::choose(doc, n, self.size, 1.0)?.url, fonts, bare, &asks);
+            let frame = || self.frame_key(n).map(Picture::Frame);
+            self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
+        };
+        let known = cascade.known.take();
+        list.fill(&tree, &own, &ground, &replaced, &mut rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground));
+        cascade.known = known;
+        trace(Some(start), || format!("commands for {} boxes", tree.boxes.len()));
+        (self.view, self.cascade) = (Some((tree, list)), Some(cascade));
+        self.order(asks, loader);
+        self.settle();
+    }
+
+    /// [`Page::complete`] outside a frame.
+    pub(crate) fn completed(&mut self) {
+        if let Some(fonts) = self.fonts.clone() {
+            let loader = self.nest().map(|n| n.loader.clone());
+            self.complete(&fonts, loader.as_ref());
+        }
+    }
+
+    /// A picture of the page. The missing ones are noted down.
+    fn image(&self, src: &str, fonts: &Fonts, bare: bool, asks: &Asks) -> Option<Picture> {
+        let u = self.resolve(src)?;
+        let key = u.to_string();
+        match self.images.get(&key) {
+            Some(p) => p.clone(),
+            // A page of the interface has only the small pictures it carries.
+            None if bare => nested(&key, fonts),
+            None => {
+                asks.wanted.borrow_mut().push((key, u));
+                None
+            }
+        }
+    }
+
+    /// Everything but the content of an element may use a picture in ways that only new commands can show.
+    fn ground(&self, src: &str, fonts: &Fonts, bare: bool, asks: &Asks) -> Option<Picture> {
+        self.image(src, fonts, bare, asks).or_else(|| {
+            asks.grounds.borrow_mut().extend(self.resolve(src).map(|u| u.to_string()));
+            None
+        })
+    }
+
+    /// Orders the pictures that were missing.
+    fn order(&mut self, asks: Asks, loader: Option<&Loader>) {
+        self.grounds.extend(asks.grounds.into_inner());
+        for (key, u) in asks.wanted.into_inner() {
+            if let Some(l) = loader
+                && !self.images.contains_key(&key)
+            {
+                if self.assumed.get(&key).is_some_and(|a| a.keys().all(|&n| self.lazy(n, "img"))) {
+                    self.later.insert(key, u);
+                } else {
+                    self.want(key, u, l);
+                }
+            }
         }
     }
 
@@ -1170,7 +1224,7 @@ impl Page {
         let nodes: HashSet<NodeId> = self.assumed.iter().filter(|(k, _)| matches!(self.images.get(*k), None | Some(None))).flat_map(|(_, a)| a.keys().copied()).collect();
         let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| b.kind == Kind::Replaced && b.node.is_some_and(|n| nodes.contains(&n)));
         let seen = |id: Id, b: &rf_layout::Box| {
-            let moved = list.clips[list.clip_of(id) as usize].total;
+            let moved = list.clips[list.clip_of(tree, id) as usize].total;
             let r = Rect::new(b.x + moved.0 - self.scroll.0, b.y + moved.1 - self.scroll.1, b.w, b.h);
             !r.and(&Rect::new(0.0, 0.0, self.size.0, self.size.1)).is_empty()
         };
@@ -1245,6 +1299,9 @@ impl Page {
         if self.view.is_none() {
             return frame.blank();
         }
+        // A script in the middle of its work may have laid the page out without an update.
+        self.complete(fonts, loader);
+        self.each_kid(|p| p.complete(fonts, loader));
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         // W trakcie wczytywania obrazy pojawiają się, gdy są gotowe. Potem klatka ma być zawsze pełna.
         let whole = loader.is_none() || !std::mem::take(&mut self.arrived) && self.waiting == 0;
@@ -1332,7 +1389,7 @@ impl Page {
             self.repaint = true;
             let spot = self.texts().into_iter().find(|&t| self.view.as_ref().is_some_and(|v| v.0.boxes[t].node == Some(p.node))).and_then(|t| self.spot(t, p.at as u32));
             if let Some((r, id)) = spot {
-                let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
+                let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(&v.0, id));
                 self.bring(clip, r, [Fit::Near(0.0), Fit::Center]);
             }
             return;
