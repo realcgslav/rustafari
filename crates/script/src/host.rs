@@ -99,6 +99,9 @@ pub struct Fetch {
     pub body: Vec<u8>,
     /// Czy odpowiedź z innego serwera wymaga jego zgody (CORS).
     pub cors: bool,
+    /// The mode `same-origin`, see `Request`.
+    pub own: bool,
+    pub dest: &'static str,
     pub credentials: Credentials,
     /// Whether another server has to agree in advance to what forms can't send.
     pub asks: bool,
@@ -112,8 +115,8 @@ pub struct Fetch {
 impl Fetch {
     /// The request of the page at `from`, embedded in the pages `within`.
     pub fn request(self, from: &Url, within: Arc<[Url]>) -> Request {
-        let Fetch { method, headers, body, cors, credentials, asks, redirects, urgent, .. } = self;
-        Request { method, headers, body: body.into(), cors, credentials, asks, redirects, awaited: urgent, within, ..Request::part(self.url, from) }
+        let Fetch { method, headers, body, cors, own, dest, credentials, asks, redirects, urgent, .. } = self;
+        Request { method, headers, body: body.into(), cors, own, dest, credentials, asks, redirects, awaited: urgent, within, ..Request::part(self.url, from) }
     }
 }
 

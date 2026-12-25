@@ -12,6 +12,7 @@ mod h2;
 mod hpack;
 mod http;
 mod login;
+mod metadata;
 pub mod record;
 mod site;
 mod trace;

@@ -58,23 +58,27 @@ pub(crate) fn blob(vm: &mut Vm, url: &Url) -> Option<Response> {
     Some(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), vm.to_text(kind).ok()?)], body })
 }
 
-fn get(vm: &Vm, url: Url, (cors, credentials): (bool, Credentials), urgent: bool) -> Fetch {
-    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, credentials, asks: false, redirects: Redirects::Follow, urgent, flow: None }
+fn get(vm: &Vm, url: Url, dest: &'static str, (cors, credentials): (bool, Credentials), urgent: bool) -> Fetch {
+    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, own: false, dest, credentials, asks: false, redirects: Redirects::Follow, urgent, flow: None }
 }
 
 /// Skrypt z atrybutu `src`. `consent` is what its attribute `crossorigin` means.
 pub(crate) fn script(vm: &mut Vm, url: Url, id: u64, consent: (bool, Credentials), urgent: bool) {
     let (name, cors) = (url.to_string(), consent.0);
-    let f = get(vm, url, consent, urgent);
+    let f = get(vm, url, "script", consent, urgent);
     send(vm, f, Waiting::Script { id, name, cors });
 }
 
-pub(crate) fn module(vm: &mut Vm, u: Url, url: String, ty: String, credentials: Credentials) {
-    let mut f = get(vm, u, (true, credentials), false);
+pub(crate) fn module(vm: &mut Vm, u: Url, url: String, ty: String, credentials: Credentials, dynamic: bool) {
     let stay = world(vm).worker.get().is_some_and(Inside::takes_top);
-    if stay {
-        f.redirects = Redirects::Near;
-    }
+    let dest = match &*ty {
+        "json" => "json",
+        "css" => "style",
+        _ if stay || !dynamic && world(vm).worker.get().is_some() => "worker",
+        _ => "script",
+    };
+    let mut f = get(vm, u, dest, (true, credentials), false);
+    f.own = stay;
     send(vm, f, Waiting::Module { url, ty, stay });
 }
 
@@ -178,7 +182,6 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     };
     let redirects = match arg_opt(vm, &a, 8)?.as_deref() {
         Some("error") => Redirects::Never,
-        _ if mode == "same-origin" => Redirects::Near,
         _ => Redirects::Follow,
     };
     if blind && cross && !is_simple(&method, &headers) {
@@ -187,7 +190,7 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     // What the browser asks for by itself in `EventSource` needs no permission in advance.
     let asks = !blind && mode != "events";
     let tap = flow.clone().map(Tap);
-    let f = Fetch { id, url: u, method, headers, body, cors: !blind, credentials, asks, redirects, urgent: false, flow };
+    let f = Fetch { id, url: u, method, headers, body, cors: !blind, own: mode == "same-origin", dest: "empty", credentials, asks, redirects, urgent: false, flow };
     send(vm, f, Waiting::Js { call, blind, strict: credentials == Credentials::Include, tap });
     Ok(Value::num(id as f64))
 }

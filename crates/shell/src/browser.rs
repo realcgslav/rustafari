@@ -802,7 +802,7 @@ impl Browser {
         if e.request.method != "GET" {
             e.request = e.request.url.clone().into();
         }
-        e.request.reload = false;
+        (e.request.reload, e.request.activated) = (false, false);
         if i == self.at {
             self.leave();
         }
@@ -819,23 +819,24 @@ impl Browser {
             self.close_list();
             return self.put_off(move |b| b.go(step));
         }
-        self.go_in(self.at, step);
+        self.go_in(self.at, step, true);
         self.set_focus(Focus::Page);
     }
 
-    fn go_in(&mut self, i: usize, step: isize) {
+    fn go_in(&mut self, i: usize, step: isize, by_reader: bool) {
         let Some(to) = self.tabs[i].at.checked_add_signed(step).filter(|&t| t < self.tabs[i].history.len()) else { return };
         let t = &self.tabs[i];
         let same = t.history[to].doc == t.turn && t.pending.is_none();
         let i = if same {
             i
         } else {
-            let Some(i) = self.let_go(i, move |b, i| b.go_in(i, step)) else { return };
+            let Some(i) = self.let_go(i, move |b, i| b.go_in(i, step, by_reader)) else { return };
             i
         };
         self.remember(i);
         let t = &mut self.tabs[i];
         t.at = to;
+        t.history[to].request.activated = by_reader;
         let e = &t.history[to];
         if let Some(p) = t.page.as_mut().filter(|_| e.doc == t.turn && t.pending.is_none()) {
             // The same document: another fragment, or an entry added by a script.
@@ -850,15 +851,16 @@ impl Browser {
     }
 
     pub fn reload(&mut self) {
-        self.reload_in(self.at);
+        self.reload_in(self.at, true);
     }
 
-    pub fn reload_in(&mut self, i: usize) {
+    pub fn reload_in(&mut self, i: usize, by_reader: bool) {
         if !self.tabs[i].history.is_empty() {
-            let Some(i) = self.let_go(i, |b, i| b.reload_in(i)) else { return };
+            let Some(i) = self.let_go(i, move |b, i| b.reload_in(i, by_reader)) else { return };
             self.remember(i);
             let t = &mut self.tabs[i];
-            t.history[t.at].request.reload = true;
+            let r = &mut t.history[t.at].request;
+            (r.reload, r.activated) = (true, by_reader);
             self.load(i);
         }
     }
@@ -1225,11 +1227,14 @@ impl Browser {
                 }
             }
             Some(Act::Window(id, order)) => self.order(id, order, background),
-            Some(Act::Reload) => {
-                self.reload_in(i);
+            Some(Act::Reload(activated)) => {
+                let t = &mut self.tabs[i];
+                // Now it is the page itself that asks for its address.
+                t.history[t.at].request.from = t.page.as_ref().map(|p| p.url.clone());
+                self.reload_in(i, activated);
                 self.tabs[i].by_page = true;
             }
-            Some(Act::Step(n)) => self.go_in(i, n as isize),
+            Some(Act::Step(n)) => self.go_in(i, n as isize, false),
             Some(Act::State { url, replace }) => {
                 let t = &mut self.tabs[i];
                 // The old page no longer changes the history while we wait for the next one.
@@ -1281,7 +1286,7 @@ impl Browser {
                     self.open_in(i, r, true);
                 }
             }
-            (Order::Reload, Some(i)) => self.reload_in(i),
+            (Order::Reload, Some(i)) => self.reload_in(i, false),
             (Order::Focus, Some(i)) if i != self.at => self.switch(i),
             // A script can close its window, but not the whole browser.
             (Order::Close, Some(i)) if self.tabs.len() > 1 => {

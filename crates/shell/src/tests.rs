@@ -2745,3 +2745,123 @@ fn signing_in_to_a_router() {
     run(&mut d, &format!("open {a}/again\nwait"));
     assert_eq!(got(&seen, "/again").as_deref(), Some("-"));
 }
+
+/// A server that notes what `Sec-Fetch-*` say about every request, and empties what a site keeps when asked for `/clear`.
+fn curious() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let lines: Vec<String> = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let Some(path) = lines.first().and_then(|l| l.split(' ').nth(1)) else { return };
+                let told = |n: &str| lines.iter().find_map(|l| l.strip_prefix(&format!("Sec-Fetch-{n}: "))).unwrap_or("-");
+                log.lock().unwrap().push(format!("{path} {} {} {} {}", told("Site"), told("Mode"), told("Dest"), told("User")));
+                let (name, rest) = path.split_once('?').unwrap_or((path, ""));
+                let (head, body) = match name {
+                    "/parts" => ("", format!("<!doctype html><title>parts</title><link rel=stylesheet href=/css><style>@font-face {{ font-family: f; src: url(/font) }} p {{ font-family: f }}</style><p>x<img src=/img><img src='{rest}/far'>\
+                        <svg><use href='/svg#a' /></svg><iframe src=/frame></iframe><iframe sandbox srcdoc='<img src=/alone>'></iframe><script src=/js></script><script type=module src=/mod></script>\
+                        <script>fetch('/fetch'); new Worker('/worker'); setTimeout(() => location.href = '/moved', 300)</script>")),
+                    "/worker" => ("Content-Type: text/javascript\r\n", "importScripts('/imported'); fetch('/from-worker'); import('/late-mod')".into()),
+                    "/js" | "/mod" | "/imported" | "/late-mod" => ("Content-Type: text/javascript\r\n", String::new()),
+                    "/hop" => {
+                        _ = write!(s, "HTTP/1.1 302 x\r\nConnection: close\r\nContent-Length: 0\r\nLocation: {rest}\r\n\r\n");
+                        return;
+                    }
+                    "/links" => ("", format!("<!doctype html><title>links</title><a id=own href=/own>own</a> <a id=round href='{rest}'>round</a> <a id=file href=/file download>file</a> <button id=again onclick='location.reload()'>again</button>")),
+                    "/clear" => ("Clear-Site-Data: \"storage\"\r\n", "<!doctype html><title>clear</title><script>1</script>".into()),
+                    _ => ("", "<!doctype html><title>page</title><script>1</script>".into()),
+                };
+                _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\n{head}Content-Length: {}\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn servers_learn_who_asks_and_what_for() {
+    let place = Place::new("asks");
+    let ((a, seen), (b, other)) = (curious(), curious());
+    let b = b.replace("127.0.0.1", "localhost");
+    let mut d = place.driver();
+    // The last request for the path, which has to come.
+    let got = |log: &Arc<Mutex<Vec<String>>>, path: &str| {
+        let find = || log.lock().unwrap().iter().rev().find_map(|l| l.strip_prefix(&format!("{path} ")).map(str::to_owned));
+        let end = Instant::now() + Duration::from_secs(10);
+        while find().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        find().unwrap_or_else(|| panic!("{path} was not asked for"))
+    };
+    let near = |log: &Arc<Mutex<Vec<String>>>, path: &str, want: &str| assert_eq!(got(log, path), want, "{path}");
+    run(&mut d, &format!("open {a}/parts?{b}\nwait\nwatch 1.5"));
+    near(&seen, &format!("/parts?{b}"), "none navigate document ?1");
+    for (path, want) in [
+        ("/css", "same-origin no-cors style -"),
+        ("/font", "same-origin cors font -"),
+        ("/img", "same-origin no-cors image -"),
+        ("/svg", "same-origin same-origin image -"),
+        ("/frame", "same-origin navigate iframe -"),
+        ("/alone", "cross-site no-cors image -"),
+        ("/js", "same-origin no-cors script -"),
+        ("/mod", "same-origin cors script -"),
+        ("/fetch", "same-origin cors empty -"),
+        ("/worker", "same-origin same-origin worker -"),
+        ("/imported", "same-origin no-cors script -"),
+        ("/from-worker", "same-origin cors empty -"),
+        ("/late-mod", "same-origin cors script -"),
+        // The page went there by itself.
+        ("/moved", "same-origin navigate document -"),
+    ] {
+        near(&seen, path, want);
+    }
+    near(&other, "/far", "cross-site no-cors image -");
+    // A link the reader follows, and one that leads back through a foreign server.
+    let links = format!("{a}/links?{b}/hop?{a}/back");
+    run(&mut d, &format!("open {links}\nwait\nclick #own\nwait"));
+    near(&seen, "/own", "same-origin navigate document ?1");
+    run(&mut d, &format!("open {links}\nwait\nclick #round\nwait"));
+    near(&seen, "/back", "cross-site navigate document ?1");
+    // Loading again keeps the page the step came from, but doesn't go round once more.
+    seen.lock().unwrap().clear();
+    run(&mut d, "key F5\nwait");
+    near(&seen, "/back", "same-origin navigate document ?1");
+    run(&mut d, &format!("open {links}\nwait\nclick #file\nwatch 0.3"));
+    near(&seen, "/file", "same-origin navigate empty -");
+    seen.lock().unwrap().clear();
+    run(&mut d, "click #again\nwait\nwatch 0.3");
+    near(&seen, links.strip_prefix(&a).unwrap(), "same-origin navigate document ?1");
+}
+
+#[test]
+fn a_server_empties_what_its_site_keeps() {
+    let place = Place::new("clear");
+    let (a, _) = curious();
+    let b = a.replace("127.0.0.1", "localhost");
+    let mut d = place.driver();
+    let count = |d: &mut Driver| js(d, "[localStorage.length, sessionStorage.length].join()");
+    for base in [&a, &b] {
+        run(&mut d, &format!("open {base}/x\nwait"));
+        js(&mut d, "localStorage.a = 1; sessionStorage.a = 1");
+        assert_eq!(count(&mut d), "1,1");
+    }
+    run(&mut d, &format!("open {a}/clear\nwait"));
+    assert_eq!(count(&mut d), "0,0");
+    // It stays empty after the program, and nobody else lost anything. A new thread has only what is on the disk.
+    d.browser.finish();
+    let mut later = |base: &str| {
+        std::thread::scope(|s| {
+            let run_again = || {
+                let mut d = place.driver();
+                run(&mut d, &format!("open {base}/x\nwait"));
+                count(&mut d)
+            };
+            s.spawn(run_again).join().unwrap()
+        })
+    };
+    assert_eq!((later(&a), later(&b)), ("0,0".into(), "1,0".into()));
+}
