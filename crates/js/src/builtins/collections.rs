@@ -255,11 +255,15 @@ fn table<'a>(vm: &'a mut Vm, a: Args, what: T, name: &str) -> JsResult<(ObjId, &
 }
 impl Vm {
     /// Changes the table of a collection and accounts for its memory.
-    fn edit_table<R>(&mut self, o: ObjId, f: impl FnOnce(&mut Table, &crate::heap::Arena<crate::bigint::BigInt>) -> R) -> Option<R> {
-        let t = match &mut self.heap.objs[o.0].kind {
-            Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t,
-            _ => return None,
+    fn edit_table<R>(&mut self, o: ObjId, new: Option<(Value, Value)>, f: impl FnOnce(&mut Table, &crate::heap::Arena<crate::bigint::BigInt>) -> R) -> Option<R> {
+        let known = if let Kind::WeakMap(_) = self.heap.objs[o.0].kind {
+            self.heap.store_weak(o, new)
+        } else {
+            let (k, v) = new.unwrap_or((Value::UNDEFINED, Value::UNDEFINED));
+            self.heap.stored(o, k);
+            self.heap.stored(o, v)
         };
+        let (Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t)) = &mut self.heap.objs.open(known).kind else { return None };
         let before = t.bytes();
         let r = f(t, &self.heap.bigs);
         let grown = t.bytes().saturating_sub(before);
@@ -268,7 +272,7 @@ impl Vm {
     }
     pub(super) fn table_set(&mut self, o: ObjId, k: Value, v: Value) {
         let k = Table::normalize(&mut self.heap, k);
-        self.edit_table(o, |t, h| t.set(h, k, v));
+        self.edit_table(o, Some((k, v)), |t, h| t.set(h, k, v));
     }
 }
 
@@ -364,11 +368,11 @@ fn delete(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "delete")?;
     let k = a.at(vm, 0);
     let k = Table::normalize(&mut vm.heap, k);
-    Ok(vm.edit_table(o, |t, h| t.remove(h, k)).unwrap_or(false).into())
+    Ok(vm.edit_table(o, None, |t, h| t.remove(h, k)).unwrap_or(false).into())
 }
 fn clear(vm: &mut Vm, a: Args, what: T) -> JsResult {
     let (o, _) = table(vm, a, what, "clear")?;
-    vm.edit_table(o, |t, _| t.clear());
+    vm.edit_table(o, None, |t, _| t.clear());
     Ok(Value::UNDEFINED)
 }
 fn get_or_insert(vm: &mut Vm, a: Args, what: T, computed: bool) -> JsResult {
@@ -485,7 +489,7 @@ fn new_set(vm: &mut Vm, copy: Option<ObjId>) -> ObjId {
 }
 fn remove(vm: &mut Vm, o: ObjId, k: Value) {
     let k = Table::normalize(&mut vm.heap, k);
-    vm.edit_table(o, |t, h| t.remove(h, k));
+    vm.edit_table(o, None, |t, h| t.remove(h, k));
 }
 fn union(vm: &mut Vm, a: Args) -> JsResult {
     let (me, other) = sets(vm, a, "union")?;

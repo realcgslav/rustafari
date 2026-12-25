@@ -94,7 +94,7 @@ pub use value::{ObjId, PropKey, StrId, Value};
 
 use heap::{C, E, NONE, W, WC, WEC};
 use interp::{GenOut, HandleSlab};
-use object::{Closure, HostData, HostFn, Kind, Native, Obj, PState};
+use object::{Closure, HostData, HostFn, Kind, Native, Obj, PState, PromiseData};
 use parser::{Ctx, Options, stack_addr};
 use props::Desc;
 use std::any::Any;
@@ -490,7 +490,7 @@ impl Vm {
         list.into_iter()
             .filter_map(|p| {
                 let v = match self.promise_data(p) {
-                    Some(d) if !d.handled => d.value,
+                    Some(PromiseData { state: PState::Rejected(v), handled: false }) => *v,
                     _ => return None,
                 };
                 Some((self.handle(p), self.handle(v)))
@@ -501,9 +501,9 @@ impl Vm {
     pub fn promise_result(&mut self, p: ObjId) -> Option<Result<Value, Value>> {
         let d = self.promise_data(p)?;
         match d.state {
-            PState::Pending => None,
-            PState::Fulfilled => Some(Ok(d.value)),
-            PState::Rejected => Some(Err(d.value)),
+            PState::Fulfilled(v) => Some(Ok(v)),
+            PState::Rejected(v) => Some(Err(v)),
+            _ => None,
         }
     }
     /// The message, place and stack of an exception. Does not run code of the page.

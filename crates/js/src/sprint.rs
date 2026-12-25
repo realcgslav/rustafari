@@ -620,14 +620,17 @@ impl Vm {
                 }
                 Op::SetProp { obj, val, ic } => {
                     let Some(o) = r!(obj).as_obj() else { stop!() };
-                    let (c, ob) = (code.ics[ic as usize].get(), &mut heap.objs[o.0]);
+                    let (c, v) = (code.ics[ic as usize].get(), r!(val));
+                    let known = heap.stored(o, v);
+                    let ob = heap.objs.open(known);
                     if ob.shape != c.shape {
                         stop!();
                     } else if c.next == NONE {
-                        ob.slots[c.slot as usize] = r!(val);
+                        ob.slots[c.slot as usize] = v;
                     } else if c.epoch == heap.proto_epoch && ob.flags & (Obj::IS_PROTO | Obj::LAZY) == 0 {
-                        ob.slots.push(r!(val));
+                        ob.slots.push(v);
                         ob.shape = c.next;
+                        heap.keep_shape(c.next);
                         heap.charge(8);
                     } else {
                         stop!();
@@ -661,7 +664,8 @@ impl Vm {
                 Op::SetElem { obj, key, val } => {
                     let (Some(o), Some(i)) = (r!(obj).as_obj(), r!(key).as_int()) else { stop!() };
                     let (i, v) = (i as usize, r!(val));
-                    let ob = &mut heap.objs[o.0];
+                    let known = heap.stored(o, v);
+                    let ob = heap.objs.open(known);
                     if let Kind::Array(a) = &mut ob.kind {
                         let n = a.len();
                         match a.get_mut(i) {
