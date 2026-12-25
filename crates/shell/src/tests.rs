@@ -804,10 +804,10 @@ fn what_a_page_may_do_after_a_click() {
     assert_eq!(d.clipboard, "secret");
 }
 
-/// A page that nobody could listen to must not open a line that others can, not even from a frame or a worker without an
-/// address of its own.
+/// Whether a page may open a line that others can listen to depends on its server, also in frames and workers without an address
+/// of their own. This server is on the same computer, so its pages may. A worker from `data:` has no server at all, so it may not.
 #[test]
-fn a_secure_page_opens_no_plain_line() {
+fn plain_lines_depend_on_the_server() {
     let (mut d, _, _) = open("/skrypty");
     let ask = "try { new WebSocket('ws://far.example/').onerror = () => {}; to('opened') } catch (e) { to(e.name) }";
     run(&mut d, &format!("js window.out = []; window.log = {{}}; onmessage = (e) => log[e.data[0]] = e.data[1]; const code = (name) => `const to = (x) => (self.parent ?? self).postMessage(['${{name}}', x], '*'); {ask}`; \
@@ -816,7 +816,7 @@ fn a_secure_page_opens_no_plain_line() {
         add({{ srcdoc: `<script>${{code('srcdoc')}}</script>` }}); add({{ srcdoc: `<script>${{code('alone')}}</script>`, sandbox: 'allow-scripts' }}); add({{ src: URL.createObjectURL(new Blob([`<script>${{code('blob')}}</script>`], {{ type: 'text/html' }})) }}); \
         const inner = {ask:?}; for (const [name, type] of [['worker', 'blob'], ['data', 'data']]) {{ const s = `const to = (x) => postMessage(['${{name}}', x]); ${{inner}}`; new Worker(type === 'blob' ? URL.createObjectURL(new Blob([s])) : 'data:text/javascript,' + encodeURIComponent(s)).onmessage = onmessage; }} 0"));
     until(&mut d, "Object.keys(log).length > 6");
-    assert_eq!(run(&mut d, "js Object.entries(log).map((x) => x.join(' ')).sort().join()"), ["alone", "blank", "blob", "data", "page", "srcdoc", "worker"].map(|n| format!("{n} SecurityError")).join(","));
+    assert_eq!(run(&mut d, "js Object.entries(log).map((x) => x.join(' ')).sort().join()"), "alone opened,blank opened,blob opened,data SecurityError,page opened,srcdoc opened,worker opened");
 }
 
 /// Messages go to the server and back, and the line closes with a goodbye.

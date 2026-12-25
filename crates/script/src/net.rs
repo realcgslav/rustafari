@@ -320,6 +320,12 @@ pub(crate) fn pull(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 
+/// Whether a page would open a line that others could listen to, though nobody could listen to the page. One that comes from
+/// this computer may still talk to devices nearby, as in other browsers.
+fn overheard(secure: bool, site: &Url, to: &Url) -> bool {
+    secure && !matches!(&*site.scheme, "http" | "file") && !trustworthy(to)
+}
+
 /// `$.socket(function, address, protocols)` opens a WebSocket at an address with the scheme of HTTP and gives its number.
 /// `null` means that a secure page asked for a connection that others could listen to. The function gets `(0, protocol)`, then `(1, data)` for every message and at last `(2, code, reason, clean, unsent)`.
 pub(crate) fn socket(vm: &mut Vm, a: Args) -> R {
@@ -328,7 +334,8 @@ pub(crate) fn socket(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let url = Url::parse(&url);
     // The host knows who made a page without an address of its own, so `about:blank` and `blob:` can't get around this.
-    if w.host.borrow().secure() && url.as_ref().is_some_and(|u| !trustworthy(u)) {
+    let (secure, site) = (w.host.borrow().secure(), w.host.borrow().site());
+    if url.as_ref().is_some_and(|u| overheard(secure, &site, u)) {
         return Ok(Value::NULL);
     }
     let id = w.new_id();
@@ -419,6 +426,23 @@ fn answer(vm: &mut Vm, call: Value, reply: Reply, (blind, strict): (bool, bool),
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lines_that_others_could_hear() {
+        let u = |s: &str| super::Url::parse(s).unwrap();
+        for (secure, site, to, bad) in [
+            (true, "https://a.pl/", "http://b.pl/", true),
+            (true, "https://a.pl/", "https://b.pl/", false),
+            (true, "https://a.pl/", "http://localhost:1/", false),
+            // This one hides its server.
+            (true, "null:1", "http://b.pl/", true),
+            (true, "http://localhost:1/", "http://192.168.1.5/", false),
+            (true, "file:///a.html", "http://192.168.1.5/", false),
+            (false, "http://a.pl/", "http://b.pl/", false),
+        ] {
+            assert_eq!(super::overheard(secure, &u(site), &u(to)), bad, "{site} {to}");
+        }
+    }
+
     #[test]
     fn base64() {
         assert_eq!(super::base64(b"SGVs bG8=").unwrap(), b"Hello");

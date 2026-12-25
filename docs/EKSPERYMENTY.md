@@ -2180,7 +2180,7 @@ The program grew by at least 0.3 MB, to 31.1 MB. Why onet.pl pays 3% was not loo
 - *A request given up closes its connection at once*, so the server knows. Leaving a page does the same with everything it had open.
 - *Silent answers don't take the threads that load pages.* Test: 84 silent streams on one page, and the next request is still answered.
 
-`EventSource` comes back by itself with `Last-Event-ID`, listens to `retry`, and gives up for good when the server refuses. `WebSocket` answers pings, holds back a page that sends faster than the network takes, and has no compression. A secure page can open a plain `ws:` line only to this computer, and its frames and workers without an address of their own can't get around that.
+`EventSource` comes back by itself with `Last-Event-ID`, listens to `retry`, and gives up for good when the server refuses. `WebSocket` answers pings, holds back a page that sends faster than the network takes, and has no compression. A page that came over HTTPS can open a plain `ws:` line only to this computer (one from this computer may also reach devices nearby), and its frames and workers without an address of their own can't get around that.
 
 **Two of them at once.** Section 106 brought another WebSocket, written at the same time. One is left: this one, because it holds back a fast sender and counts what waits. From the other come its tests and the rule about secure pages.
 
