@@ -439,6 +439,35 @@ mod tests {
         }
     }
 
+    /// `getComputedStyle` gives the used distances of positioned boxes, which scripts read with `parseFloat`. As in Chrome.
+    #[test]
+    fn distances_of_positioned_boxes_are_lengths() {
+        let loader = Loader::new(|| {});
+        let html = "<!doctype html><style>body { margin: 8px } #c { position: relative; border: 3px solid; width: 300px; height: 200px; padding: 10px } #a { position: absolute; margin: 5px; width: 50px; height: 20px } #p { position: absolute; top: 10%; left: 25%; width: 10px; height: 10px } #r { position: relative; bottom: 4px; left: 10% }</style><div id=c><div style='height: 40px'></div><div id=a></div><div id=p></div><div id=r></div><i id=t style='top: auto'></i></div><script></script>";
+        let mut p = scripted(html, &loader);
+        let fonts = Fonts::system();
+        while p.scripts_loading() {
+            p.work(SIZE, &fonts);
+        }
+        for (id, want) in [("a", "50px 250px 140px 10px"), ("p", "22px 230px 188px 80px"), ("r", "-4px -30px 4px 30px"), ("t", "auto auto auto auto")] {
+            let got = p.eval(&format!("['top', 'right', 'bottom', 'left'].map((s) => getComputedStyle({id})[s]).join(' ')"));
+            assert_eq!(got.as_deref(), Ok(want), "{id}");
+        }
+    }
+
+    /// Frameworks put a sticky header in an inline element of their own, `<app-header><div>`. That is no containing block,
+    /// so the header stays as long as the block around it, and the width of an inline element is no length.
+    #[test]
+    fn a_header_in_an_inline_element_sticks() {
+        let loader = Loader::new(|| {});
+        let mut p = scripted("<!doctype html><style>body { margin: 0 } #h { position: sticky; top: 0; height: 50px } #b { height: 3000px }</style><x-root><div><x-head id=x><div id=h>h</div></x-head><div id=b></div></div></x-root><script></script>", &loader);
+        let fonts = Fonts::system();
+        while p.scripts_loading() {
+            p.work(SIZE, &fonts);
+        }
+        assert_eq!(p.eval("scrollTo(0, 900); [scrollY, h.getBoundingClientRect().top, getComputedStyle(x).width].join()").as_deref(), Ok("900,0,auto"));
+    }
+
     /// Making the paint commands must not ask for another layout, or the page never rests.
     #[test]
     fn a_follower_of_a_sticky_box_rests() {
