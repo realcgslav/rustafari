@@ -200,6 +200,8 @@ pub struct Page {
     /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
     live: Option<Box<live::Live>>,
     /// Miejsce strony w drzewie ramek. Nie ma go strona bez skryptów i bez ramek.
+    /// Files with shapes for `<use>`, without the fragment of the address: `None` until they come, then `Some(None)` when they can't be used.
+    sprites: HashMap<String, Option<Option<Rc<rf_svg::Sprite>>>>,
     frames: Option<Box<frames::Frames>>,
 }
 
@@ -269,7 +271,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), live: None, frames: None, copying: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -597,6 +599,14 @@ impl Page {
                 }
                 let image = match image {
                     Some(Raw::Photo(p)) => Some(Picture::Photo(p)),
+                    // The first answer with this address is for the elements of the file, if anything asked for them.
+                    image if self.sprites.get(&url).is_some_and(|s| s.is_none()) => {
+                        let sprite = image.filter(|_| !foreign).and_then(|i| if let Raw::Svg(s) = i { rf_svg::Sprite::new(&s) } else { None });
+                        self.sprites.insert(url, Some(sprite.map(Rc::new)));
+                        self.drawings.clear();
+                        self.reflow = true;
+                        return true;
+                    }
                     Some(Raw::Svg(s)) => {
                         self.sources.push((url, s));
                         self.repaint = true;
@@ -947,6 +957,18 @@ impl Page {
                 None
             })
         };
+        let ordered = RefCell::new(Vec::new());
+        let sprites = |src: &str| {
+            let u = self.resolve(src).map(|u| Url { fragment: None, ..u }).filter(|u| u.scheme == "file" || u.origin() == *self.origin())?;
+            let key = u.to_string();
+            match self.sprites.get(&key) {
+                Some(s) => s.clone().flatten(),
+                None => {
+                    ordered.borrow_mut().push((key, u));
+                    None
+                }
+            }
+        };
         let outline = |n: Option<NodeId>, s: &Style, b: &rf_layout::Outlined| {
             if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
                 natural(n, Some(u));
@@ -994,6 +1016,7 @@ impl Page {
         // Wnętrza rysunków nie zapamiętujemy, bo zostają całe sceny.
         let known = cascade.known.take().unwrap_or_default();
         let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
+        svg.sprites = &sprites;
         if let Some(tree) = &tree {
             let touched: HashSet<NodeId> = self.restyle.iter().chain(&self.stale).copied().collect();
             let above: HashSet<NodeId> = touched.iter().flat_map(|&n| doc.flat_ancestors(n)).collect();
@@ -1048,6 +1071,15 @@ impl Page {
         self.restyle.clear();
         self.stale.clear();
         self.forget.clear();
+        for (key, u) in ordered.into_inner() {
+            if let Some(l) = loader
+                && !self.sprites.contains_key(&key)
+            {
+                self.waiting += 1;
+                self.push(l, Job::Image(u, false));
+                self.sprites.insert(key, None);
+            }
+        }
         for (key, u) in wanted.into_inner() {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)

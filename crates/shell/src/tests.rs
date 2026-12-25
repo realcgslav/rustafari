@@ -168,6 +168,9 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/skrypty" => SCRIPTS.into(),
                         "/has" => HAS.into(),
                         "/ramki" => FRAMES.into(),
+                        "/icons" => format!("<!doctype html><style>body {{ margin: 0; color: #0f0 }} svg {{ position: absolute; top: 0; width: 50px; height: 50px }}</style><svg><use href='/icons.svg#a' /></svg><svg style='left:50px;color:#00f'><use href='/icons.svg#a' /></svg>\
+                            <svg style='left:100px'><use href='//localhost:{port}/icons.svg#a' /></svg><img src=/icons.svg style='position:absolute;left:150px;top:0;width:50px;height:50px'>").into(),
+                        "/icons.svg" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><symbol id='a' viewBox='0 0 10 10'><path fill='currentColor' d='M0 0h10v10H0z'/></symbol><path fill='#f00' d='M0 0h10v10H0z'/></svg>".into(),
                         "/plotno" => CANVAS.into(),
                         "/w-ramce" => INNER.into(),
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
@@ -613,6 +616,15 @@ fn a_frame_gets_the_mouse_and_keys() {
     assert_eq!(d.pixel((100.0, top + 100.0)), 0x00FF00);
 }
 
+/// Icons kept in one file: the same file serves many `<use>` and an `<img>`, but not a page from another origin.
+#[test]
+fn icons_from_a_file() {
+    let (mut d, _, log) = open("/icons");
+    run(&mut d, "wait");
+    let top = d.browser.top();
+    assert_eq!([25.0, 75.0, 125.0, 175.0].map(|x| d.pixel((x, top + 25.0))), [0x00FF00, 0x0000FF, 0xFFFFFF, 0xFF0000]);
+    assert!(log.lock().unwrap().iter().filter(|l| l.contains("/icons.svg")).count() <= 2);
+}
 #[test]
 fn a_canvas_draws_and_guards_the_origin() {
     let (mut d, _, _) = open("/plotno");
