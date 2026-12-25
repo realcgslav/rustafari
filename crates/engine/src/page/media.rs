@@ -1193,12 +1193,6 @@ impl Page {
         self.state.full.is_some()
     }
 
-    /// Text for the tests: the controls of the film `n` as they are drawn now.
-    #[cfg(test)]
-    pub(crate) fn film_drawing(&self, n: NodeId) -> &str {
-        &self.media.as_ref().unwrap().reels[&n].drawn
-    }
-
     /// Makes room for the films of a page that has no scripts to find them.
     pub(super) fn films_settle(&mut self, loader: &crate::Loader) {
         let list: Vec<NodeId> = self.doc.descendants(NodeId::ROOT).filter(|&n| is_media(&self.doc, n)).collect();

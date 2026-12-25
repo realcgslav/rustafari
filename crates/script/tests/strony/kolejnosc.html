@@ -37,7 +37,8 @@ addEventListener('load', async () => {
   const i = setInterval(() => { order.push('i'); if (order.filter((v) => v === 'i').length === 3) clearInterval(i); }, 1);
   clearTimeout(setTimeout(() => order.push('zle'), 0));
   await new Promise((r) => requestAnimationFrame((t) => { order.push('raf ' + (t > 0)); r(); }));
-  await new Promise((r) => setTimeout(r, 30));
+  // On a busy computer three ticks may take longer.
+  for (let n = 0; n < 100 && (!n || order.filter((v) => v === 'i').length < 3); n++) await new Promise((r) => setTimeout(r, 30));
   check('zegary', [order.includes('t0'), order.includes('t1'), order.includes('raf true'), order.filter((v) => v === 'i').length, order.includes('zle')], [true, true, true, 3, false]);
   const at = (v) => log.findIndex((x) => x === v);
   check('kolejność', log.filter((v) => !String(v).startsWith('dyn')), ['blok1', 'mikro w bloku', 'po bloku', true, 'SCRIPT', 'blok2', 'onerror', 'wstawiony true', 'po wstawieniu', 'z write true', 'koniec skryptu', 'mikro', 'mikro2', 'rs interactive', 'defer1', 'moduł 42', 'object', 'defer2', 'dcl interactive', 'rs complete', 'load complete', 'import 42']);
