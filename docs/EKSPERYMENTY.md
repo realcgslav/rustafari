@@ -2660,7 +2660,7 @@ On gazeta.pl the two together went from 1,563 to 1,324 ms on average, but the lo
 - One task waits at most 30 s for all its requests together. Then the request fails with an error. Chrome once had a limit of 10 s for each request by mistake (crbug.com/844268), and WPT has a test against it, which took 12 s, so our first limit of 10 s was wrong too.
 - What it costs: scripts of other tabs wait as well, because all pages share one thread for scripts.
 
-WPT `xhr`, with the server of WPT: %%XHR%%
+WPT `xhr`, with the server of WPT: 194 → 273 of 416 files pass whole, 1,465 of 2,123 subtests.
 
 **Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
 
