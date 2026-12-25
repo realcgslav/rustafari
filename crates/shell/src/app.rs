@@ -307,6 +307,7 @@ fn quick(m: &Msg, b: &mut Browser) -> bool {
     match m {
         Msg::Wake | Msg::Event(WindowEvent::RedrawRequested) => true,
         Msg::Event(WindowEvent::MouseWheel { .. }) => b.can_glance(),
+        Msg::Event(WindowEvent::CursorMoved { .. }) => !b.is_dragging(),
         _ => false,
     }
 }

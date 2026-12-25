@@ -8,7 +8,7 @@ mod media;
 mod motion;
 
 pub(crate) use frames::number;
-use lent::Drift;
+use lent::{Drift, Habits};
 pub use lent::Lent;
 pub use media::ALL_MAY_START;
 
@@ -178,12 +178,13 @@ pub struct Page {
     /// How much further the reader has scrolled than the running script knows.
     lead: (f32, f32),
     /// Where the running script thinks the window is, while the reader has the page.
-    told: Option<(f32, f32)>,
+    pub(crate) told: Option<(f32, f32)>,
     /// Whether this is only the picture of a page that is being laid out, see `lent.rs`.
     still: bool,
     /// Przewinięcia pudełek na stronie. Przeżywają przeliczenie układu.
     pub(crate) offsets: HashMap<NodeId, (f32, f32)>,
     pub(crate) glide: Option<Glide>,
+    pub(crate) habits: Habits,
     pub(crate) mouse: Option<(f32, f32)>,
     pub(crate) drag: Option<Drag>,
     /// Które z kolei było ostatnie wciśnięcie przycisku.
@@ -297,7 +298,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -1145,8 +1146,10 @@ impl Page {
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;
-        if let Some(Drift { lead, glide }) = drift {
+        let mut behind = vec![];
+        if let Some(Drift { lead, glide, moved, .. }) = drift {
             (self.lead, self.glide) = (lead, glide);
+            behind = moved;
         }
         let grounds = grounds.into_inner();
         if settled { self.grounds.extend(grounds) } else { self.grounds = grounds }
@@ -1155,6 +1158,8 @@ impl Page {
         self.restyle.clear();
         self.stale.clear();
         self.forget.clear();
+        // Where the reader has moved the areas inside the page during this layout.
+        behind.into_iter().for_each(|(n, to)| _ = self.scroll_target(Some(n), to));
         for (key, u) in ordered.into_inner() {
             if let Some(l) = loader
                 && !self.sprites.contains_key(&key)
