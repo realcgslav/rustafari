@@ -1718,10 +1718,10 @@ impl<'a> Canvas<'a> {
                     let r = shape.rect.and(&op.clip);
                     let whole = r.and(tile) == r && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.fract() == 0.0);
                     if exact && whole && op.rounded.is_empty() && !shape.rounded() {
-                        // Piksel w piksel: kopiujemy całe wiersze.
+                        // Pixel for pixel: whole rows are copied.
                         self.rows(op, &r, |y, x0, row| {
                             let start = (y - tile.y0 as i32) as usize * pixels.w as usize + (x0 - tile.x0 as i32) as usize;
-                            row.iter_mut().zip(&pixels.data[start..]).for_each(|(px, &c)| over(px, c));
+                            onto(row, &pixels.data[start..start + row.len()], 255);
                         });
                         continue;
                     }
@@ -1823,14 +1823,7 @@ impl<'a> Canvas<'a> {
             let k = (opacity * 255.0 + 0.5) as u32;
             return self.rows(op, &area, |cy, x0, row| {
                 let from = (cy - y) as usize * w + (x0 - x) as usize;
-                eights(row, &data[from..from + row.len()], |px, c| {
-                    if all(c, !0, 0) {
-                    } else if k >= 255 && all(c, 0xFF00_0000, 0xFF00_0000) {
-                        px.copy_from_slice(c);
-                    } else {
-                        px.iter_mut().zip(c).filter(|p| *p.1 != 0).for_each(|(px, &c)| over(px, if k >= 255 { c } else { scale_px(c, k) }));
-                    }
-                });
+                onto(row, &data[from..from + row.len()], k);
             });
         }
         self.each(op, &area, |cx, cy, clip, px| {
@@ -2028,6 +2021,18 @@ fn sample(data: &[u32], w: i32, h: i32, x: f32, y: f32, extend: bool) -> u32 {
 /// Prostokąt powiększony z każdej strony o `k` swoich rozmiarów.
 fn around(r: &Rect, k: f32) -> Rect {
     if k == 0.0 { *r } else { r.grow([k * r.h(), k * r.w(), k * r.h(), k * r.w()]) }
+}
+
+/// Lays a row of colours with the opacity `k` of 255 over a row of the picture. Most of them are transparent or opaque.
+fn onto(row: &mut [u32], colors: &[u32], k: u32) {
+    eights(row, colors, |px, c| {
+        if all(c, !0, 0) {
+        } else if k >= 255 && all(c, 0xFF00_0000, 0xFF00_0000) {
+            px.copy_from_slice(c);
+        } else {
+            px.iter_mut().zip(c).filter(|p| *p.1 != 0).for_each(|(px, &c)| over(px, if k >= 255 { c } else { scale_px(c, k) }));
+        }
+    });
 }
 
 /// Rysuje widoczną część strony do `frame`. Oddaje obrazy z okna i jego okolicy.
