@@ -1178,7 +1178,8 @@ impl Style {
         of(self) == of(o)
     }
 
-    /// Whether the styles differ only in what [`List::recolor`] in the painting crate can replace: colours and lines at the text.
+    /// Whether the styles differ only in what [`List::recolor`] in the painting crate can replace: colours, lines at the text
+    /// and the place of the background, which placeholders of content move all the time.
     pub fn same_but_ink(&self, o: &Style) -> bool {
         self.inked(o) == *o
     }
@@ -1196,8 +1197,28 @@ impl Style {
         if s.rare.underline_offset != o.rare.underline_offset {
             Rc::make_mut(&mut s.rare).underline_offset = o.rare.underline_offset;
         }
+        s.lay_ground(o);
         (s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color) = (o.border_top_color, o.border_right_color, o.border_bottom_color, o.border_left_color);
         s
+    }
+
+    fn lay_ground(&mut self, o: &Style) {
+        if !self.same_ground(o) {
+            let r = Rc::make_mut(&mut self.rare);
+            (r.bg_position, r.bg_size) = (o.rare.bg_position.clone(), o.rare.bg_size.clone());
+        }
+    }
+
+    /// Whether the styles differ only in the place of the background images.
+    pub fn same_but_ground(&self, o: &Style) -> bool {
+        let mut s = self.clone();
+        s.lay_ground(o);
+        s == *o
+    }
+
+    /// Whether the background images lie in the same place.
+    pub fn same_ground(&self, o: &Style) -> bool {
+        (&self.rare.bg_position, &self.rare.bg_size) == (&o.rare.bg_position, &o.rare.bg_size)
     }
 
     pub fn border_colors(&self) -> [Color; 4] {
@@ -3190,15 +3211,20 @@ fn background(s: &mut Style, c: &mut Cur) -> Option<()> {
     let clips = if clips.iter().all(|c| *c == BgBox::Border) { None } else { list(clips) };
     // Kolor bez obrazu też może przewijać się z treścią.
     let attached = if attached.iter().any(|a| *a == Attach::Local || any && *a != Attach::Scroll) { list(attached) } else { None };
+    // Settings of a layer without an image count too: a later rule may give only the image.
+    fn kept<T: PartialEq>(any: bool, v: Vec<T>, initial: &T) -> List<T> {
+        if any || v.iter().any(|x| x != initial) { list(v) } else { None }
+    }
+    let positions = kept(any, positions, &(Len::ZERO, Len::ZERO));
+    let sizes = kept(any, sizes, &BgSize::Size(Size::Auto, Size::Auto));
+    let repeats = kept(any, repeats, &(Repeat::Repeat, Repeat::Repeat));
+    let origins = kept(any, origins, &BgBox::Padding);
     let r = &s.rare;
-    if any || attached != r.bg_attach || clips != r.bg_clip || [r.bg_image.is_some(), r.bg_position.is_some(), r.bg_size.is_some(), r.bg_repeat.is_some(), r.bg_origin.is_some()].contains(&true) {
+    if any || attached != r.bg_attach || clips != r.bg_clip || r.bg_image.is_some() || positions != r.bg_position || sizes != r.bg_size || repeats != r.bg_repeat || origins != r.bg_origin {
         let r = Rc::make_mut(&mut s.rare);
         r.bg_clip = clips;
         r.bg_image = if any { list(images) } else { None };
-        r.bg_position = if any { list(positions) } else { None };
-        r.bg_size = if any { list(sizes) } else { None };
-        r.bg_repeat = if any { list(repeats) } else { None };
-        r.bg_origin = if any { list(origins) } else { None };
+        (r.bg_position, r.bg_size, r.bg_repeat, r.bg_origin) = (positions, sizes, repeats, origins);
         r.bg_attach = attached;
     }
     Some(())

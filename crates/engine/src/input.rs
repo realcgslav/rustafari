@@ -57,6 +57,8 @@ pub enum Act {
     State { url: Url, replace: bool },
     /// Otwarcie okienka, w którym wypełnia się pole: listy, kalendarza, kolorów albo wyboru plików.
     Pick(NodeId),
+    /// A script puts text on the clipboard.
+    Copy(String),
     /// Komunikat dla użytkownika.
     Note(&'static str),
     /// Something on the page wants the whole screen, or gives it back. The page waits for [`Page::filled`].
@@ -221,6 +223,9 @@ impl Page {
                 let Some(to) = self.pos_at(at) else { return false };
                 let Some((from, old)) = self.selection else { return false };
                 self.selection = Some((from, to));
+                if from != to {
+                    self.marked.caret = None;
+                }
                 if old == to {
                     return false;
                 }
@@ -235,7 +240,8 @@ impl Page {
                 let (Some(r), Some(across)) = (self.window_rect(n), self.sliding(n)) else { return false };
                 let (a, b, p, thick) = if across.0 { (r.y0, r.y1, at.1, r.w()) } else { (r.x0, r.x1, at.0, r.h()) };
                 // Uchwyt ma stały rozmiar, więc jego środek nie dochodzi do końców toru.
-                let half = thick.min(16.0) / 2.0;
+                let thumb = self.view.as_ref().and_then(|v| v.0.slider_thumb(v.0.box_of(n)?).map(|t| v.0.boxes[t].w));
+                let half = thumb.unwrap_or(thick.min(16.0)) / 2.0;
                 let k = ((p - a - half) / (b - a - 2.0 * half).max(1.0)).clamp(0.0, 1.0) as f64;
                 let range = self.doc.range(n);
                 self.slide(n, range.min + if across.1 { 1.0 - k } else { k } * (range.max - range.min));
@@ -304,6 +310,8 @@ impl Page {
         let target = chain.iter().copied().find(|&n| self.focusable(n));
         let same = target.is_some() && target == self.state.focus;
         self.set_focus(target, target.is_some_and(|n| self.doc.is_editable(n)));
+        // The user's choice wins over one that a script made before the last layout.
+        (self.marked.chosen, self.marked.caret) = (None, None);
         if let Some(n) = target.filter(|&n| self.doc.is_editable(n)) {
             self.selection = None;
             let to = self.field_point(n, at).map_or(0, |p| self.offset_at(n, p));
@@ -319,12 +327,16 @@ impl Page {
             }
             self.drag = Some(Drag::Field(n));
         } else {
-            let label = chain.iter().any(|&n| self.anchor_of(n) == Some(n) || self.doc.control(n).is_some() || self.doc.is_html(n, "summary"));
+            let host = n.and_then(|n| self.doc.editing_host(n));
+            let label = host.is_none() && chain.iter().any(|&n| self.anchor_of(n) == Some(n) || self.doc.control(n).is_some() || self.doc.is_html(n, "summary"));
             let pos = if label { None } else { self.pos_at(at) };
             match (pos, self.selection) {
                 (Some(p), Some((from, _))) if mods.shift => self.selection = Some((from, p)),
                 (Some(p), _) if clicks >= 2 => self.select_around(p, clicks > 2),
                 (p, _) => self.selection = p.map(|p| (p, p)),
+            }
+            if let Some(h) = host.filter(|_| clicks == 1 && !mods.shift) {
+                self.marked.caret = self.place_near(at, Some(h));
             }
             self.drag = pos.filter(|_| clicks == 1).map(|_| Drag::Page);
         }
@@ -462,7 +474,7 @@ impl Page {
         if let Some(kind) = d.control(n) {
             return kind != Control::Hidden && !d.is_disabled(n);
         }
-        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary") || self.has_controls(n) || self.can_enter(n)
+        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary") || d.editing_host(n) == Some(n) || self.has_controls(n) || self.can_enter(n)
     }
 
     pub(crate) fn set_focus(&mut self, n: Option<NodeId>, visible: bool) {
@@ -489,6 +501,7 @@ impl Page {
             let max = self.doc.attr(n, "maxlength").and_then(|m| m.trim().parse().ok());
             Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max)
         });
+        self.enter_host();
     }
 
     /// Przenosi fokus do następnego lub poprzedniego elementu. Zwraca `false` za ostatnim.
@@ -693,6 +706,9 @@ impl Page {
         if self.state.focus.is_none_or(|n| self.doc.attr(n, "readonly").is_some()) {
             return false;
         }
+        if self.edit.is_some() && let Some(n) = self.state.focus && !self.may_write(n, kind, data) {
+            return true;
+        }
         let Some(e) = &mut self.edit else { return false };
         let changed = f(e);
         self.commit(changed);
@@ -702,9 +718,28 @@ impl Page {
         true
     }
 
+    /// Text that didn't come from the clipboard, for example from an input method.
+    pub fn insert(&mut self, text: &str) -> bool {
+        if let Some(done) = self.in_focus(|p| p.insert(text)) {
+            return done;
+        }
+        if self.writes_in().is_some() {
+            self.edit_host("insertText", text, false, false);
+            return true;
+        }
+        self.write("insertText", text, |e| e.insert(text))
+    }
+
     pub fn paste(&mut self, text: &str) -> bool {
         if let Some(done) = self.in_focus(|p| p.paste(text)) {
             return done;
+        }
+        if self.carry("paste", text).0 {
+            return true;
+        }
+        if self.writes_in().is_some() {
+            self.edit_host("insertFromPaste", text, false, false);
+            return true;
         }
         self.write("insertFromPaste", text, |e| e.insert(text))
     }
@@ -713,6 +748,9 @@ impl Page {
     pub fn cut(&mut self) {
         if self.in_focus(Page::cut).is_some() {
             return;
+        }
+        if self.writes_in().is_some() {
+            return self.edit_host("deleteByCut", "", false, false);
         }
         self.write("deleteByCut", "", |e| !e.range().is_empty() && e.delete(Step::Left));
     }
@@ -727,7 +765,7 @@ impl Page {
                 return act;
             }
         } else {
-            // Escape gets the reader out of things, so it gives a page no new rights.
+            // Escape only takes things away, so it doesn't let a page do anything.
             if *key != Key::Escape {
                 self.gesture(false);
             }
@@ -804,6 +842,9 @@ impl Page {
         let kind = self.doc.control(n);
         if self.edit.is_some() {
             return self.key_in_text(n, key, mods);
+        }
+        if self.writes_in().is_some() {
+            return self.key_in_host(key, mods);
         }
         let space = matches!(key, Key::Text(t) if t == " ") && !mods.ctrl;
         match (kind, key) {
@@ -1039,13 +1080,18 @@ impl Page {
     /// Kółko myszy przewija najgłębsze pudełko pod wskaźnikiem, które ma jeszcze dokąd się przewinąć.
     /// Zwraca, czy ruch na coś się przydał. Resztę dostaje strona wokół ramki.
     pub fn wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
-        if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy) {
+        if self.wheel_kid(at, |p, at| p.wheel(at, dx, dy)) || self.tell_wheel(at, dx, dy, Mods::default()) {
             return true;
         }
         let target = self.scroller_at(at, dx, dy);
         let (dx, dy) = if target.is_none() && !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
         self.glide.is_some()
+    }
+
+    /// Whether the page itself takes a zooming movement, which it sees as a wheel with Ctrl. Maps and drawing boards do.
+    pub fn takes_zoom(&mut self, at: (f32, f32), dy: f32) -> bool {
+        self.wheel_kid(at, |p, at| p.takes_zoom(at, dy)) || self.tell_wheel(at, 0.0, dy, Mods { ctrl: true, ..Mods::default() })
     }
 
     /// Where a glide is heading. A rolling page has no destination of its own, so a new movement starts from where it is.
@@ -1197,7 +1243,7 @@ impl Page {
 
     /// Czy pisze się teraz w polu, więc widać kursor.
     pub fn typing(&self) -> bool {
-        self.focus_peek(Page::typing).unwrap_or(self.edit.is_some())
+        self.focus_peek(Page::typing).unwrap_or(self.edit.is_some() || self.writes_in().is_some())
     }
 
     /// Element z fokusem i wpisywana w nim treść, do odczytu w testach i w interfejsie.

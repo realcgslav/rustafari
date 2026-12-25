@@ -773,10 +773,83 @@ fn wiersz_pola_tekstowego_nie_nizszy_niz_normal() {
     check(&field("3"), &[("a", [0., 0., 100., 48.])]);
 }
 
+/// The old `-webkit-line-clamp` cuts letters off the line that is full anyway, the new one breaks the line before a whole word.
+#[test]
+fn the_ellipsis_of_a_clamped_line() {
+    let second = |css: &str| line_texts(&format!("<div style='width:60px;overflow:hidden;{css}'>aaaaaaaaaa aaa bbbbbb aaaaaaaaaa</div>"))[1];
+    let old = second("display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2");
+    assert_eq!(second("line-clamp:2"), "aaa…".chars().count());
+    assert_eq!(old, "aaa bbbbb…".chars().count());
+}
+
 #[test]
 fn a_least_width_of_fit_content_does_not_push_a_flexible_column() {
     // Pictures that follow the column can shrink, so only `max-content` holds the column at their natural 200 px.
     let grid = |least: &str| format!("<div style='display:grid;grid-template-columns:1fr 1fr 1fr;width:300px'><div id=a style='min-width:{least}'><img style='width:100%;display:block'></div><div id=b></div></div>");
     check(&grid("fit-content"), &[("a", [0., 0., 100., 50.]), ("b", [100., 0., 100., 50.])]);
     check(&grid("max-content"), &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])]);
+}
+
+#[test]
+fn a_tall_button_centres_blocks_too() {
+    let of = |css: &str| format!("<div style='display:flex;height:60px'><button id=b style='border:0;padding:0;width:32px;{css}'><i id=i style='display:block;height:20px'></i></button></div>");
+    check(&of("display:block"), &[("b", [0., 0., 32., 60.]), ("i", [0., 20., 32., 20.])]);
+    check(&of("display:flex;flex-direction:column"), &[("i", [0., 0., 32., 20.])]);
+}
+
+#[test]
+fn pretty_leaves_a_longer_last_line_alone() {
+    // The first line is shorter than the second, which fits as it is.
+    let lines = |css: &str| line_texts(&format!("<div style='width:200px;{css}'>aaaaaaaa bbbbbbbbbbbbbbbbbb cccc</div>"));
+    assert_eq!(lines("text-wrap:pretty"), lines(""));
+}
+
+/// Measured in Chromium: beside a rigid neighbour a field with a width in percent gives way,
+/// a button, an image and a field without a percentage do not.
+#[test]
+fn a_field_in_percent_shrinks_in_a_flex_row() {
+    let row = |x: &str, w: f32| {
+        let html = format!("<div style='display:flex;align-items:flex-start;width:200px'>{x}<b id=b style='flex:none;width:100px'></b></div>");
+        check(&html, &[("b", [w, 0., 100., 0.])]);
+    };
+    let full = "style='box-sizing:border-box;width:100%;margin:0'";
+    row(&format!("<input {full}>"), 100.);
+    row(&format!("<select {full}><option>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</select>"), 100.);
+    row(&format!("<input type=range {full}>"), 100.);
+    row(&format!("<img {full}>"), 200.);
+    row("<input style='box-sizing:border-box;width:170px;margin:0'>", 170.);
+}
+
+/// Measured in Chromium: the parts of a slider that the page styles are boxes, the handle stays in the middle of the row.
+#[test]
+fn a_styled_slider_has_a_track_and_a_handle() {
+    let parts = |html: &str| {
+        let (_, tree) = page(html);
+        let id = tree.boxes.iter().position(|b| matches!(b.widget, rf_layout::Widget::Range { .. })).unwrap();
+        let of = |i: usize| { let b = &tree.boxes[i]; [b.x, b.y, b.w, b.h] };
+        (of(id), tree.slider_thumb(id).map(of))
+    };
+    let css = "<style>input{appearance:none;margin:0;width:200px;display:block}input::-webkit-slider-thumb{appearance:none;width:20px;height:20px;border:2px solid}</style>";
+    assert_eq!(parts(&format!("{css}<input type=range value=25>")), ([0., 0., 200., 20.], Some([45., 0., 20., 20.])));
+    assert_eq!(parts(&format!("{css}<input type=range value=100 style='height:4px;margin-top:20px'>")), ([0., 20., 200., 4.], Some([180., 12., 20., 20.])));
+    assert_eq!(parts(&format!("{css}<input type=range value=25 dir=rtl>")).1, Some([135., 0., 20., 20.]));
+    let track = "<style>input::-webkit-slider-runnable-track{height:6px;padding:0 10px}input::-webkit-slider-thumb{margin-top:-7px}</style>";
+    assert_eq!(parts(&format!("{css}{track}<input type=range value=50 style='height:30px'>")), ([0., 0., 200., 30.], Some([90., 5., 20., 20.])));
+    // Without `appearance: none` on the handle, or on the slider itself, the browser draws it.
+    assert_eq!(parts("<style>input::-webkit-slider-thumb{appearance:none;width:50px}</style><input type=range>").1, None);
+    assert_eq!(parts("<style>input::-webkit-slider-thumb{width:50px}</style><input type=range>").1, None);
+}
+
+/// Measured in Chromium: the inner margins of a list go away with its native look, and the padding of the page adds to them.
+#[test]
+fn inner_margins_of_a_list() {
+    let width = |style: &str| {
+        let (_, tree) = page(&format!("<select style='font:10px/20px Arial;border:0;{style}'><option>x</select>"));
+        let b = tree.boxes.iter().find(|b| b.widget == rf_layout::Widget::Select).unwrap();
+        (b.w - 5.0, [b.padding.top, b.padding.right, b.padding.bottom, b.padding.left])
+    };
+    assert_eq!(width(""), (20.0, [1., 16., 1., 4.]));
+    assert_eq!(width("padding:3px 8px"), (36.0, [4., 24., 4., 12.]));
+    assert_eq!(width("direction:rtl"), (20.0, [1., 4., 1., 16.]));
+    assert_eq!(width("appearance:none"), (0.0, [0.; 4]));
 }

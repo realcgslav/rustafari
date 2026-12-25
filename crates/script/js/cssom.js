@@ -75,11 +75,19 @@
     get cssText() { return this.#body === null ? `${this.#head};` : `${this.#head} { ${this.#body.trim()} }`; }
     set cssText(v) {}
     static head(r) { return r.#head; }
-    static body(r) { return r.#body; }
-    static change(r, head, body) { r.#head = head; r.#body = body; r.#parent && touch(r.#parent); }
+    /** The text inside the braces. After a change among the rules in it (`undefined`) it is put together again. */
+    static body(r) { return r.#body === undefined ? r.#body = nested.get(r).map(source).join('\n') : r.#body; }
+    static change(r, head, body) { r.#head = head; r.#body = body; touch(r.#parent); }
+    /** After a change in a rule its text and that of the rules around it is stale, and the sheet has to be sent again. */
+    static touch(o) {
+      while (o instanceof CSSRule) { if (nested.has(o)) o.#body = undefined; o = o.#parent; }
+      if (o) store(o);
+    }
+    /** The rule as the page wrote it, for the engine. */
+    static source(r) { const b = body(r); return b === null ? `${r.#head};` : `${r.#head} {${b}}`; }
   }
-  const { head, body, change } = CSSRule;
-  delete CSSRule.head; delete CSSRule.body; delete CSSRule.change;
+  const { head, body, change, touch, source } = CSSRule;
+  for (const k of ['head', 'body', 'change', 'touch', 'source']) delete CSSRule[k];
   for (const [k, value] of Object.entries(kinds)) for (const o of [CSSRule, CSSRule.prototype]) Object.defineProperty(o, k, { value, enumerable: true });
 
   const nested = new WeakMap();
@@ -87,10 +95,6 @@
     let l = nested.get(r);
     if (!l) nested.set(r, l = split(body(r)).map(([h, b]) => make(r, h, b)));
     return l;
-  };
-  /** Zmiana w regule albo jej dziecku: tekst składa się od nowa aż do arkusza. */
-  const touch = (o) => {
-    if (o instanceof CSSRule) { const l = nested.get(o); change(o, head(o), l ? l.map((r) => r.cssText).join('\n') : body(o)); } else store(o);
   };
   const styled = (C) => {
     const styles = new WeakMap();
@@ -103,7 +107,7 @@
     get type() { return 1; }
     get selectorText() { return $.selector(head(this)) ?? head(this); }
     set selectorText(v) { if ($.selector(v = `${v}`) !== null) change(this, v, body(this)); }
-    get cssText() { return `${this.selectorText} { ${this.style.cssText}${this.style.cssText ? ' ' : ''}}`; }
+    get cssText() { const s = this.style.cssText; return `${this.selectorText} { ${s}${s && ' '}}`; }
     get cssRules() { return ruleList(() => []); }
   }
   class CSSFontFaceRule extends CSSRule { get type() { return 5; } }
@@ -146,7 +150,7 @@
     if (i < 0 || i > list.length) throw err(`Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided (${i}) is larger than the maximum index (${list.length}).`, 'IndexSizeError');
     const [r, more] = split(`${text}`);
     if (!r || more || r[1] !== null && !r[0].startsWith('@') && !/[^\s{}]/.test(r[0])) throw err(`Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule '${text}'.`, 'SyntaxError');
-    if (!r[0].startsWith('@')) try { document.createDocumentFragment().querySelector(r[0]); } catch {
+    if (!r[0].startsWith('@') && !(parent instanceof CSSKeyframesRule) && $.selector(r[0]) === null) {
       throw err(`Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule '${text}'.`, 'SyntaxError');
     }
     list.splice(i, 0, make(parent, ...r));
@@ -169,7 +173,7 @@
       this.#disabled = !!o.disabled;
     }
     static of(owner, text) { const s = new CSSStyleSheet({ media: owner.media }); s.#owner = owner; s.#text = text; return s; }
-    static text(s) { return s.#disabled ? '' : s.#rules ? s.#rules.map((r) => r.cssText).join('\n') : s.#text; }
+    static text(s) { return s.#disabled ? '' : s.#rules ? s.#rules.map(source).join('\n') : s.#text; }
     static scopes(s) { return s.#scopes; }
     // Biblioteki CSS-in-JS dodają reguły setkami, więc nowy tekst składamy raz na zadanie.
     static store(s) {

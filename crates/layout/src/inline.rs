@@ -1150,7 +1150,7 @@ impl Layout<'_> {
                 continue;
             }
             let mark = self.block_ellipsis(id).map(|t| self.phrase(&t, &plain, *pieces.rtl.get(paragraph).or(pieces.rtl.last()).unwrap_or(&false)));
-            let reserve = mark.as_ref().map_or(0.0, Slice::width);
+            let reserve = self.reserve(mark.as_ref().map_or(0.0, Slice::width));
             // Założona wysokość wiersza. Gdy wyższy wiersz trafia na węższe miejsce, układamy go jeszcze raz.
             let (tall, again, locked) = higher.take().unwrap_or((min_line, false, false));
             let start = (floats.len(), open.clone());
@@ -1621,17 +1621,18 @@ impl Layout<'_> {
             }
             return (0, hi);
         }
-        // `pretty` rusza tylko koniec akapitu, i to wtedy, gdy w ostatnim wierszu zostało jedno słowo.
+        // `pretty` moves only the end of a paragraph, and only when a single word is left in the last line.
         let alone = |l: &[(usize, f32)]| l.last().is_some_and(|&(at, _)| !units[at + 1..].iter().any(|u| u.2));
         let from = n.saturating_sub(4);
-        let mut l = natural;
+        let (mut l, mut found) = (natural, NONE);
         for _ in 0..8 {
             if !alone(&l) {
-                return if l.len() == n && from < n { (from, l[from..n - 1].iter().map(|l| l.1).fold(0.0, f32::max)) } else { NONE };
+                return found;
             }
-            let widest = l[from..l.len() - 1].iter().map(|l| l.1).fold(0.0, f32::max);
-            match lines(from, widest - 0.5).filter(|l| l.len() == n) {
-                Some(next) => l = next,
+            // The limit holds for the last line as well, which may be the longest one.
+            let limit = l[from..n - 1].iter().map(|l| l.1).fold(0.0, f32::max) - 0.5;
+            match lines(from, limit).filter(|l| l.len() == n) {
+                Some(next) => (l, found) = (next, (from, limit)),
                 None => break,
             }
         }
@@ -2067,7 +2068,9 @@ impl Layout<'_> {
             (free, dx, spread)
         };
         let mut content_end = content_end;
-        if let Some(mark) = &lb.mark {
+        // An ellipsis for which no room was left takes the place of the last letters.
+        let tight = lb.mark.as_ref().is_some_and(|m| has_content && content_end + m.width() > lb.avail + 0.05 && self.reserve(1.0) == 0.0);
+        if let Some(mark) = lb.mark.as_ref().filter(|_| !tight) {
             // Wielokropek należy do kontenera, nie zmienia wysokości wiersza i stoi za całą jego treścią.
             let w = mark.width();
             if !has_content {
@@ -2107,7 +2110,7 @@ impl Layout<'_> {
         let (up, down) = real(extents.line);
         let down = down.max(tallest(true) - up);
         let up = up.max(tallest(false) - down);
-        let cut = container.ellipsis.as_deref().filter(|_| container.overflow_hidden() && content_end > lb.avail + 0.5);
+        let cut = if tight { container.rare.block_ellipsis.as_deref() } else { container.ellipsis.as_deref().filter(|_| container.overflow_hidden() && content_end > lb.avail + 0.5) };
         let (free, dx, spread) = aligned(content_end);
         pins.into_iter().for_each(|(b, x)| self.tree.boxes[b].x = x + dx);
         if spread {
@@ -2133,7 +2136,7 @@ impl Layout<'_> {
             }
         }
         if let Some(text) = cut {
-            self.ellipsize(&mut frags, text, (lb.left, lb.left + lb.avail), lb.rtl, (id, led), baseline);
+            self.ellipsize(&mut frags, text, (lb.left, lb.left + lb.avail), lb.rtl, (id, led), baseline, tight);
         }
         if flipped {
             let sum = 2.0 * lb.y + up + down;
@@ -2268,7 +2271,7 @@ impl Layout<'_> {
     }
 
     /// Usuwa z końca wiersza to, przy czym nie zmieści się tekst z `text-overflow`, i dostawia ten tekst.
-    fn ellipsize(&mut self, frags: &mut Vec<Frag>, text: &str, (left, right): (f32, f32), rtl: bool, (id, lead): (Id, bool), baseline: f32) {
+    fn ellipsize(&mut self, frags: &mut Vec<Frag>, text: &str, (left, right): (f32, f32), rtl: bool, (id, lead): (Id, bool), baseline: f32, tight: bool) {
         let s = if lead { self.tree.leads[&id][0].1.clone() } else { self.tree.boxes[id].style.clone() };
         let mark = self.phrase(text, &s, rtl);
         let w = mark.width();
@@ -2316,6 +2319,14 @@ impl Layout<'_> {
         }
         frags.retain(|f| !matches!(f, Frag::Text { runs, .. } if runs.is_empty()));
         hidden.into_iter().for_each(|b| self.hide(b, false, false));
+        // The ellipsis of clamped lines stands right after the last word.
+        let blank = self.phrase(" ", &s, rtl).glyphs().next().map(|g| g.id).filter(|_| tight && !rtl);
+        while let Some(Frag::Text { w, runs, .. }) = frags.last_mut()
+            && let Some(r) = runs.last_mut().filter(|r| r.glyphs.len() > 1 && r.glyphs.last().map(|g| g.id) == blank)
+        {
+            let gone = r.glyphs.pop().map_or(0.0, |g| g.advance);
+            (*w, end) = (*w - gone, end - gone);
+        }
         let mut runs = Vec::with_capacity(1);
         append(&mut runs, &mark, 0.0);
         frags.push(Frag::Text { owner: id, x: if rtl { right - end - w } else { left + end }, y: baseline, w, runs });
@@ -2473,6 +2484,17 @@ pub fn x_at(runs: &[Run], at: usize) -> f32 {
         end = g.x + g.advance;
     }
     end
+}
+
+/// Where the bytes `from..to` of a text begin and end in its part `runs` of width `w`, from the left. Nothing when they are elsewhere.
+pub fn stretch(runs: &[Run], w: f32, from: usize, to: usize) -> Option<(f32, f32)> {
+    let (start, end) = clusters(runs).unwrap_or_default();
+    if from > end || to <= start {
+        return None;
+    }
+    let a = x_at(runs, from);
+    let b = if to > end && !backwards(runs) { w } else { x_at(runs, to) };
+    Some((a.min(b), a.max(b)))
 }
 
 /// Zastępuje kawałek `i` dwiema częściami, między którymi złamie się wiersz.

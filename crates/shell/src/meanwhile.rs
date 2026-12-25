@@ -5,8 +5,12 @@
 //! whether something is waiting. The finished layout can be moved and painted at such a moment, and the browser's own bar has
 //! nothing to do with the script at all. What a page has to be told waits until its script ends.
 
-use crate::browser::Browser;
-use rf_engine::{Lent, Page};
+use crate::{
+    browser::Browser,
+    popup::{Kind, Popup},
+    ui,
+};
+use rf_engine::{Lent, Page, Question, Rect};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -17,8 +21,8 @@ use std::{
     },
 };
 
-/// Handles what is waiting: input and frames.
-pub type Desk = Rc<dyn Fn(&mut Browser)>;
+/// Handles what is waiting: input and frames. With `true` it sleeps first until something comes.
+pub type Desk = Rc<dyn Fn(&mut Browser, bool)>;
 
 /// What the browser needs for that.
 #[derive(Default)]
@@ -30,6 +34,10 @@ pub struct Meanwhile {
     running: Option<(u64, Lent)>,
     /// What has to wait for the end of the script.
     later: Vec<Box<dyn FnOnce(&mut Browser)>>,
+    /// What the reader has answered to a script.
+    pub answer: Option<String>,
+    /// The page that asked last, how many times, and whether the reader wants no more of it.
+    pub asked: (u64, u32, bool),
     /// An empty browser that stands in for the real one while that one is parked.
     spare: Option<Box<Browser>>,
 }
@@ -44,6 +52,12 @@ pub fn pause() -> bool {
     let Some(b) = PARKED.take() else { return false };
     let mut b = Parked(Some(b));
     b.0.as_mut().is_some_and(|b| b.attend())
+}
+
+/// A script asks the reader and waits for the answer. The browser goes on meanwhile.
+pub fn ask(text: &str, q: &Question) -> Option<String> {
+    let mut b = Parked(Some(PARKED.take()?));
+    b.0.as_mut()?.ask(text, q)
 }
 
 /// Puts the browser back in its place, also when something fails on the way.
@@ -117,22 +131,82 @@ impl Browser {
     }
 
     fn attend(&mut self) -> bool {
-        if !self.meanwhile.waiting.load(Ordering::Relaxed) {
-            return false;
+        self.meanwhile.waiting.load(Ordering::Relaxed) && self.with_page(|b, desk| desk(b, false)).is_some()
+    }
+
+    /// Whether a script waits for an answer.
+    pub fn asks(&self) -> bool {
+        matches!(&self.popup, Some(Popup { kind: Kind::Ask, .. }))
+    }
+
+    /// Chrome shows such a question for a tab in the background when the reader comes back to it. Here all tabs would stand
+    /// still until then, so the question gets a refusal, and so does everything that the reader leaves without an answer.
+    fn ask(&mut self, text: &str, q: &Question) -> Option<String> {
+        let front = self.meanwhile.running.as_ref().is_some_and(|r| r.0 == self.tab().id);
+        if !front || self.covered {
+            return None;
         }
-        let Some(desk) = self.meanwhile.desk.clone() else { return false };
-        let Some((tab, page)) = self.meanwhile.running.as_ref().and_then(|(id, l)| Some((*id, l.take()?))) else { return false };
+        self.with_page(|b, desk| {
+            let page = b.page().map_or(0, Page::id);
+            let asked = &mut b.meanwhile.asked;
+            if asked.0 != page {
+                *asked = (page, 0, false);
+            }
+            asked.1 += 1;
+            if asked.2 {
+                return None;
+            }
+            let again = asked.1 > 1;
+            b.show_question(text, q, again);
+            while b.asks() && !b.quit {
+                desk(b, true);
+            }
+            b.meanwhile.answer.take()
+        })?
+    }
+
+    fn show_question(&mut self, text: &str, q: &Question, again: bool) {
+        self.close_list();
+        self.meanwhile.answer = None;
+        let host = self.page().map_or(String::new(), |p| p.url.host.to_string());
+        let (top, size) = (self.top(), self.size);
+        let (w, most) = (420.0f32.min(size.0 - 16.0), (size.1 - top - 24.0).max(1.0));
+        let rect = |h: f32| Rect::new(((size.0 - w) / 2.0).max(0.0), top + 8.0, w, h);
+        self.show_popup(Kind::Ask, 0, ui::question(&host, text, q, again), rect(most));
+        if let Some(l) = &mut self.list {
+            l.page.update((w, most), &self.fonts, None);
+            let tall = l.page.by_id("all").and_then(|n| l.page.window_rect(n)).map_or(most, |r| r.h() + 2.0);
+            l.rect = rect(tall.min(most));
+            l.page.focus_on(if matches!(q, Question::Text(_)) { "query" } else { "ok" });
+        }
+    }
+
+    /// The reader's answer.
+    pub fn answer_question(&mut self, id: &str) {
+        match id {
+            "ok" => self.meanwhile.answer = Some(self.list.as_ref().map_or(String::new(), |l| l.page.text_in("query"))),
+            "enough" => self.meanwhile.asked.2 = true,
+            "no" => {}
+            _ => return,
+        }
+        self.close_list();
+    }
+
+    /// Does something with the browser whole, the page of the running script included. `None` when that page can't be taken now.
+    fn with_page<T>(&mut self, f: impl FnOnce(&mut Browser, Desk) -> T) -> Option<T> {
+        let desk = self.meanwhile.desk.clone()?;
+        let (tab, page) = self.meanwhile.running.as_ref().and_then(|(id, l)| Some((*id, l.take()?)))?;
         let place = |b: &mut Browser| b.tabs.iter().position(|t| t.id == tab);
         if let Some(i) = place(self) {
             self.tabs[i].page = Some(page);
         }
-        desk(self);
+        let out = f(self, desk);
         // Nothing closes the tab meanwhile, see `put_off`.
         if let Some(page) = place(self).and_then(|i| self.tabs[i].page.take())
             && let Some((_, l)) = &self.meanwhile.running
         {
             l.put(page);
         }
-        true
+        Some(out)
     }
 }

@@ -121,6 +121,8 @@ pub enum Travel {
     State { url: Url, replace: bool, scroll: bool },
     Submit { form: NodeId, button: Option<NodeId> },
     Open(Url),
+    /// Text for the system clipboard.
+    Copy(String),
     /// Okienko pola: wybór plików, koloru, dnia albo pozycji listy.
     Pick(NodeId),
 }
@@ -238,6 +240,11 @@ pub fn find_frame(from: Rc<dyn Frame>, name: &str) -> Option<Rc<dyn Frame>> {
 /// Strona, do której skrypty innych stron też mają dostęp.
 pub type Shared = Rc<RefCell<dyn Host>>;
 
+/// Whether nobody on the way could have changed what came from this address.
+pub fn trustworthy(u: &Url) -> bool {
+    matches!(&*u.scheme, "https" | "file") || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 /// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
 pub trait Host {
     /// Ramka strony. `None`, gdy strony nie ma już na ekranie.
@@ -251,6 +258,14 @@ pub trait Host {
     /// Adres, od którego zależy dostęp do ciasteczek i pamięci. Pusta ramka ma go po stronie, która ją założyła.
     fn site(&self) -> Url {
         self.url().clone()
+    }
+    /// Whether the page may use what the standards give only to secure contexts.
+    fn secure(&self) -> bool {
+        trustworthy(&self.site())
+    }
+    /// Whether the policies let the page write to the clipboard. It also needs the user's action: `active`.
+    fn may_copy(&self) -> bool {
+        false
     }
     /// Nazwa miejsca na `localStorage`. `None`, gdy strona nie może nic zapisywać.
     fn place(&self) -> Option<String> {
@@ -307,6 +322,18 @@ pub trait Host {
     /// Whether the box of the element cuts what sticks out of it.
     fn cuts(&mut self, n: NodeId) -> bool;
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId>;
+    /// Where the caret stands in a place of the document: x, y and height in the window.
+    fn caret_box(&mut self, _place: (NodeId, usize)) -> Option<[f32; 3]> {
+        None
+    }
+    /// The place nearest to a point of the window, looked for in the element or under the point.
+    fn place_at(&mut self, _at: (f32, f32), _inside: Option<NodeId>) -> Option<(NodeId, usize)> {
+        None
+    }
+    /// The rectangles of the text between two places.
+    fn range_boxes(&mut self, _ends: [(NodeId, usize); 2]) -> Vec<[f32; 4]> {
+        vec![]
+    }
     /// Wartość obliczona. `pseudo` to np. `::before`.
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;
     fn has_box(&mut self, n: NodeId) -> bool;
@@ -401,7 +428,15 @@ pub trait Host {
 
     fn fetch(&mut self, f: Fetch);
     fn abort(&mut self, id: u64);
+    /// Opens a line for messages. What comes on it goes to `Runtime::hear`.
+    fn socket(&mut self, _id: u64, _url: Url, _protocols: Vec<String>) -> Option<rf_net::Socket> {
+        None
+    }
     fn travel(&mut self, t: Travel);
+    /// Whether the user has just done something here, so the page may open a tab or write to the clipboard. With `ever`: whether at any time.
+    fn active(&self, _ever: bool) -> bool {
+        false
+    }
     fn cookies(&self) -> String;
     fn set_cookie(&mut self, s: &str);
     /// Numer karty. Dzieli `sessionStorage` między kartami.

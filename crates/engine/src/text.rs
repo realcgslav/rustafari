@@ -121,7 +121,10 @@ impl Page {
     }
 
     pub(crate) fn caret(&self, fonts: &Fonts) -> Option<(Id, Rect)> {
-        self.place(self.state.focus?, self.edit.as_ref().filter(|e| e.range().is_empty())?.caret(), fonts)
+        match &self.edit {
+            Some(e) => self.place(self.state.focus?, Some(e).filter(|e| e.range().is_empty())?.caret(), fonts),
+            None => self.caret_rect(self.marked.caret.filter(|c| self.writes_in().is_some_and(|h| self.doc.editing_host(c.0) == Some(h)))?),
+        }
     }
 
     /// Miejsce w wartości pola pod punktem układu.
@@ -176,6 +179,12 @@ impl Page {
         let hit = self.hit(at);
         let (tree, _) = self.view.as_ref()?;
         let (start, (x, y)) = hit.map_or((tree.root, (at.0 + self.scroll.0, at.1 + self.scroll.1)), |h| (h.lines.unwrap_or(h.id), h.at));
+        self.nearest_text(start, (x, y)).map(|b| b.1)
+    }
+
+    /// The place in the texts of a box nearest to a point of the layout, and how far it is, across the lines and along them.
+    pub(crate) fn nearest_text(&self, start: Id, (x, y): (f32, f32)) -> Option<((f32, f32), Pos)> {
+        let (tree, _) = self.view.as_ref()?;
         let mut best: Option<((f32, f32), Pos)> = None;
         let mut stack = vec![start];
         while let Some(id) = stack.pop() {
@@ -193,6 +202,9 @@ impl Page {
                 }
                 for f in &l.frags {
                     let Frag::Text { owner, x: fx, w, runs, .. } = f else { continue };
+                    if clusters(runs).is_none() {
+                        continue;
+                    }
                     let (o, d) = (&tree.boxes[*owner], (dy, dist(x, (*fx, fx + w))));
                     if let Some(node) = o.node.filter(|_| o.style.selectable && o.seen())
                         && best.is_none_or(|b| d < b.0)
@@ -202,7 +214,7 @@ impl Page {
                 }
             }
         }
-        best.map(|b| b.1)
+        best
     }
 
     /// Zaznacza słowo albo cały akapit wokół miejsca.
@@ -305,14 +317,23 @@ impl Page {
     /// Prostokąt miejsca w pudełku tekstu i jego kontener wierszy.
     pub(crate) fn spot(&self, owner: Id, at: u32) -> Option<(Rect, Id)> {
         let (tree, _) = self.view.as_ref()?;
-        let lines = tree.boxes.iter().enumerate().flat_map(|(i, b)| b.lines.iter().map(move |l| (i, l)));
+        let (id, line, x, _) = self.line_spot(owner, at)?;
+        let l = &tree.boxes[id].lines[line];
+        Some((tree.turn(id).rect((x, l.y, 1.0, l.h)).into(), id))
+    }
+
+    /// The box with lines, the line and the distance along it of a place in a text box, and the byte at which the text of this line ends.
+    pub(crate) fn line_spot(&self, owner: Id, at: u32) -> Option<(Id, usize, f32, usize)> {
+        let (tree, _) = self.view.as_ref()?;
+        let lines = tree.boxes.iter().enumerate().flat_map(|(i, b)| b.lines.iter().enumerate().map(move |(k, l)| (i, k, l)));
         let ends = |runs: &[Run]| clusters(runs).map(|(a, b)| (a as u32, b as u32));
         let mut after = None;
-        for (i, l) in lines {
+        for (i, k, l) in lines {
             for f in &l.frags {
                 let Frag::Text { owner: o, x, runs, .. } = f else { continue };
                 let Some((start, end)) = ends(runs).filter(|_| *o == owner) else { continue };
-                let here = Some((Rect::from(tree.turn(i).rect((x + x_at(runs, at as usize), l.y, 1.0, l.h))), i));
+                let last = end as usize;
+                let here = Some((i, k, x + x_at(runs, at as usize), last + text_of(tree, owner)[last..].chars().next().map_or(0, char::len_utf8)));
                 if at <= end {
                     // Miejsce między wierszami, np. po usuniętej spacji, należy do końca poprzedniego.
                     return if at < start && after.is_some() { after } else { here };
@@ -368,13 +389,18 @@ impl Page {
 
     /// The rectangle of an element in the coordinates of the layout, and the scrolling area it lies in.
     pub(crate) fn rect(&self, n: NodeId) -> Option<(Rect, u32)> {
+        self.held_rect(n).map(|(r, clip, _)| (r, clip))
+    }
+
+    /// The same with the box that holds the rectangle: the element's own, or that of the lines it is in.
+    fn held_rect(&self, n: NodeId) -> Option<(Rect, u32, Id)> {
         let (tree, list) = self.view.as_ref()?;
         let nodes = [n].into_iter().chain(self.doc.descendants(n));
         // Pusty element, np. kotwica, nie ma pudełka: bierzemy pierwsze, które je ma, albo rodzica.
         let id = nodes.chain(self.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n))?;
         let b = &tree.boxes[id];
         if !matches!(b.kind, Kind::Inline | Kind::Break) {
-            return Some((Rect::new(b.x, b.y, b.w, b.h), list.clip_of(tree, id)));
+            return Some((Rect::new(b.x, b.y, b.w, b.h), list.clip_of(tree, id), id));
         }
         let mut inside = vec![id];
         let mut i = 0;
@@ -389,7 +415,7 @@ impl Page {
             _ => None,
         });
         let (r, c) = found.reduce(|(a, c), (b, _)| (Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }, c))?;
-        Some((r, list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(tree, c))))
+        Some((r, list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(tree, c)), c))
     }
 
     /// Prostokąt elementu w oknie strony, z uwzględnieniem przewinięcia.
@@ -402,19 +428,20 @@ impl Page {
 
     /// Przewija stronę i pudełka na niej tak, by element albo kursor w nim był widoczny.
     pub(crate) fn show(&mut self, n: NodeId, fonts: &Fonts) {
-        if let Some((_, r)) = self.edit.is_some().then(|| self.caret(fonts)).flatten()
-            && let Some(id) = self.rows(n).map(|r| r.id)
-            && let Some((tree, list)) = &self.view
-        {
+        if let (Some((id, r)), Some((tree, list))) = (self.caret(fonts), &self.view) {
             let clip = list.clip_of_lines(tree, id);
-            self.bring(clip, r, [Fit::Near(0.0); 2]);
+            self.bring(id, clip, r, [Fit::Near(0.0), Fit::Near(if self.edit.is_some() { 0.0 } else { 12.0 })]);
+        }
+        // What one writes in may be longer than the window; there the place of the caret decides.
+        if self.writes_in() == Some(n) {
+            return;
         }
         self.bring_node(n, [Fit::Near(0.0), Fit::Near(12.0)]);
     }
 
     /// Scrolls everything around the element, so that its place in each area is the asked one.
     pub(crate) fn bring_node(&mut self, n: NodeId, fit: [Fit; 2]) {
-        let Some((r, clip)) = self.rect(n) else { return };
+        let Some((r, clip, id)) = self.held_rect(n) else { return };
         let own = self.view.as_ref().and_then(|(tree, _)| tree.box_of(n).map(|id| &tree.boxes[id].style.rare));
         let r = match own {
             Some(s) => {
@@ -422,11 +449,12 @@ impl Page {
             }
             None => r,
         };
-        self.bring(clip, r, fit);
+        self.bring(id, clip, r, fit);
     }
 
     /// Scrolls every area from `clip` up, so that the rectangle of the layout takes the asked place in each of them.
-    pub(crate) fn bring(&mut self, mut clip: u32, mut r: Rect, fit: [Fit; 2]) {
+    /// The page stays where it is when the rectangle, which box `id` holds, doesn't move with it.
+    pub(crate) fn bring(&mut self, id: Id, mut clip: u32, mut r: Rect, fit: [Fit; 2]) {
         // The part of an area that `scroll-padding` leaves for what has been scrolled to. Sticky headers cover the rest.
         let port = |p: Rect, s: &Style| {
             let of = |v: &Size, base: f32| if let Size::Len(l) = v { l.resolve(base) } else { 0.0 };
@@ -450,9 +478,18 @@ impl Page {
             }
             clip = parent;
         }
+        let (by, still) = list.carried(tree, id);
+        let goes = if still { list.follows_page(tree, id) } else { (true, true) };
+        if goes == (false, false) {
+            return self.settle();
+        }
+        if still {
+            let (x, y) = (by.0 + self.scroll.0, by.1 + self.scroll.1);
+            r = Rect { x0: r.x0 + x, x1: r.x1 + x, y0: r.y0 + y, y1: r.y1 + y };
+        }
         let window = port(Rect::new(0.0, 0.0, self.size.0, self.size.1), &tree.boxes[tree.root].style);
         let to = place(&r, &window, self.scroll);
-        if !self.scroll_to(to) {
+        if !self.scroll_to((if goes.0 { to.0 } else { self.scroll.0 }, if goes.1 { to.1 } else { self.scroll.1 })) {
             self.settle();
         }
     }

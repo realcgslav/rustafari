@@ -18,6 +18,9 @@ pub enum Pseudo {
     Placeholder,
     /// Przycisk w polu wyboru pliku.
     FileButton,
+    /// The track of `<input type=range>` and the handle that moves on it.
+    SliderTrack,
+    SliderThumb,
     Backdrop,
     FirstLetter,
     FirstLine,
@@ -438,7 +441,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
     let mut l = Lexer::new(src);
     let mut parts: Vec<(Vec<Simple>, Comb)> = vec![(Vec::new(), Comb::Descendant)];
     let (mut lead, mut pending, mut nested, mut pseudo) = (None, None, false, None);
-    while let Some(t) = l.next() {
+    while let (from, Some(t)) = (l.pos, l.next()) {
         if t == Token::Ws {
             pending = pending.or(Some(Comb::Descendant));
             continue;
@@ -473,7 +476,8 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                 nested = true;
                 simples.push(parent.map_or(Simple::Root, |p| Simple::Is(p.clone())));
             }
-            Token::Hash(n) if Lexer::is_ident(l.src[..l.pos].rsplit('#').next()?) => simples.push(Simple::Id(n.into())),
+            // The name as written, after any comment: `#1a` is a hash but not an id, `#\#` is one.
+            Token::Hash(n) if Lexer::is_ident(l.src[from..l.pos].rsplit("*/").next()?.get(1..)?) => simples.push(Simple::Id(n.into())),
             Token::Delim('.') => match l.next()? {
                 Token::Ident(n) => simples.push(Simple::Class(n.into())),
                 _ => return None,
@@ -518,6 +522,8 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         },
                         "placeholder" => Pseudo::Placeholder,
                         "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
+                        "-webkit-slider-runnable-track" => Pseudo::SliderTrack,
+                        "-webkit-slider-thumb" => Pseudo::SliderThumb,
                         "first-letter" => Pseudo::FirstLetter,
                         "first-line" => Pseudo::FirstLine,
                         "backdrop" => Pseudo::Backdrop,
@@ -1117,4 +1123,18 @@ fn attr_matches(v: &str, op: AttrOp, want: &str, ignore_case: bool) -> bool {
 /// Czy element jest z HTML. Reguły z atrybutów prezentacyjnych dotyczą tylko takich.
 pub fn is_html(doc: &Document, n: NodeId) -> bool {
     doc.ns(n) == Some(Ns::Html)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers() {
+        // The first ones are how StyleX raises the weight of its rules.
+        for s in [r".a:not(#\#)", r"#\#", r"a /* # */#b", r".a:not(#\#):not(#\#)::before"] {
+            assert!(parse_list(s, None).is_some(), "{s}");
+        }
+        assert!(parse_list("#1a", None).is_none());
+    }
 }

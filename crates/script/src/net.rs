@@ -9,7 +9,7 @@ use crate::{
     world::{R, World, arg_opt, arg_text, world},
 };
 use rf_js::{Args, Value, Vm};
-use rf_net::{Response, Url};
+use rf_net::{Heard, Response, Socket, Url};
 
 /// Kto czeka na odpowiedź.
 pub(crate) enum Waiting {
@@ -22,6 +22,8 @@ pub(crate) enum Waiting {
     Js { call: Value, blind: bool, tap: Option<Tap> },
     /// The script has the answer without its content, and `ask` waits for a part of that or, with `true`, for the whole.
     Body { tap: Tap, ask: Option<(Value, bool)> },
+    /// A line for messages and the function that gets them.
+    Line { call: Value, socket: Socket },
     /// Pytanie do obcego serwera, czy wolno wysłać właściwe żądanie.
     Preflight { call: Value, request: Box<Fetch> },
 }
@@ -30,7 +32,7 @@ impl Waiting {
     pub fn value(&self) -> Option<Value> {
         match self {
             Waiting::Body { ask, .. } => ask.map(|a| a.0),
-            Waiting::Js { call, .. } | Waiting::Preflight { call, .. } => Some(*call),
+            Waiting::Js { call, .. } | Waiting::Line { call, .. } | Waiting::Preflight { call, .. } => Some(*call),
             _ => None,
         }
     }
@@ -280,6 +282,7 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
             w.waiting.borrow_mut().insert(id, Waiting::Body { tap, ask });
             serve(vm, id)
         }
+        Waiting::Line { .. } => Ok(()),
     }
 }
 
@@ -333,6 +336,60 @@ pub(crate) fn pull(vm: &mut Vm, a: Args) -> R {
         w.timers.borrow_mut().flow(id);
     }
     Ok(Value::UNDEFINED)
+}
+
+/// `$.socket(function, address, protocols)`: opens a line for messages. The function gets `('open', protocol)`,
+/// `('message', data)` and at the end `('close', code, reason, clean)`.
+pub(crate) fn socket(vm: &mut Vm, a: Args) -> R {
+    let (call, url, list) = (a.at(vm, 0), arg_text(vm, &a, 1, "WebSocket")?, a.at(vm, 2));
+    let protocols = vm.iterate(list)?.into_iter().map(|v| vm.to_text(v)).collect::<R<Vec<_>>>()?;
+    let w = world(vm);
+    let id = w.new_id();
+    // The first step of such a line is an HTTP request.
+    let url = url.strip_prefix("ws").and_then(|rest| Url::parse(&format!("http{rest}")));
+    let socket = url.and_then(|u| w.host.borrow_mut().socket(id, u, protocols));
+    match socket {
+        Some(socket) => _ = w.waiting.borrow_mut().insert(id, Waiting::Line { call, socket }),
+        None => {
+            let args = vec![vm.string("close"), Value::int(1006), vm.string(""), Value::FALSE];
+            w.timers.borrow_mut().queue(call, args);
+        }
+    }
+    Ok(Value::num(id as f64))
+}
+
+/// `$.say(id, data)` sends a text or bytes, and `$.say(id, null, code, reason)` closes the line.
+pub(crate) fn say(vm: &mut Vm, a: Args) -> R {
+    let (id, data, code, reason) = (a.at(vm, 0), a.at(vm, 1), a.at(vm, 2), arg_opt(vm, &a, 3)?);
+    let id = vm.to_number(id)? as u64;
+    let bytes = data.as_obj().and_then(|o| vm.bytes(o)).map(<[u8]>::to_vec);
+    let text = if data.is_null() || bytes.is_some() { None } else { Some(vm.to_text(data)?) };
+    let w = world(vm);
+    if let Some(Waiting::Line { socket, .. }) = w.waiting.borrow().get(&id) {
+        match (bytes, text) {
+            (Some(b), _) => socket.binary(b),
+            (_, Some(s)) => socket.text(s),
+            _ => socket.close(code.as_num().map(|c| c as u16), &reason.unwrap_or_default()),
+        }
+    }
+    Ok(Value::UNDEFINED)
+}
+
+pub(crate) fn hear(vm: &mut Vm, id: u64, heard: Heard) -> R<()> {
+    let w = world(vm);
+    let Some(call) = w.waiting.borrow().get(&id).and_then(Waiting::value) else { return Ok(()) };
+    let args = match heard {
+        Heard::Open(protocol) => vec![vm.string("open"), vm.string(protocol)],
+        Heard::Text(s) => vec![vm.string("message"), vm.string(s)],
+        Heard::Binary(b) => vec![vm.string("message"), vm.array_buffer(b).into()],
+        Heard::Closed { code, reason, clean } => vec![vm.string("close"), Value::int(code as i32), vm.string(reason), clean.into()],
+    };
+    let r = enter(vm, |vm| vm.call(call, Value::UNDEFINED, &args).map(drop));
+    // The function lives in the table of lines, so the line leaves it only after the last call.
+    if vm.to_text(args[0])? == "close" {
+        w.waiting.borrow_mut().remove(&id);
+    }
+    r
 }
 
 /// `rest`: the number to ask for the content with, when it isn't in the answer.

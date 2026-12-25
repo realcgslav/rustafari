@@ -234,6 +234,10 @@ impl Vm {
     pub fn string(&mut self, s: impl Into<JsStr>) -> Value {
         Value::str(self.heap.str_from(s))
     }
+    /// The UTF-16 units of a string, lone surrogates included.
+    pub fn text_units(&mut self, s: StrId) -> Vec<u16> {
+        self.heap.flat(s).iter().collect()
+    }
     pub fn to_key(&mut self, v: Value) -> JsResult<PropKey> {
         // Arithmetic leaves whole numbers as floating point.
         let v = if v.is_double() { Value::num(v.as_num().unwrap_or(0.0)) } else { v };
@@ -623,15 +627,14 @@ impl Vm {
     /// Text of the stack in the format of Chrome.
     pub(crate) fn stack_text(&mut self, o: ObjId) -> String {
         let head = self.error_text(Value::obj(o));
-        let mut out = head;
-        let mut frames = Vec::new();
-        if let Kind::Error(t) = &self.heap.objs[o.0].kind {
-            for f in t.iter() {
-                let (l, c) = f.script.line_col(f.pos);
-                frames.push((f.func, format!("{}:{l}:{c}", f.script.name)));
-            }
-        }
-        for (func, at) in frames {
+        let trace = if let Kind::Error(t) = &self.heap.objs[o.0].kind { t.to_vec() } else { Vec::new() };
+        head + &self.frames_text(&trace)
+    }
+    pub(crate) fn frames_text(&mut self, trace: &[TraceFrame]) -> String {
+        let mut out = String::new();
+        for f in trace {
+            let (l, c) = f.script.line_col(f.pos);
+            let (func, at) = (f.func, format!("{}:{l}:{c}", f.script.name));
             let name = if func == PropKey::NONE { String::new() } else { self.key_text(func) };
             if name.is_empty() {
                 out += &format!("\n    at {at}");

@@ -85,13 +85,13 @@ We measure layout quality with WPT reference tests: the engine draws a test and 
 
 *The set: CSS 2, flexbox, tables and part of grid. Since 24 December every pixel has to match; before that 40 pixels could differ. Tests that need JavaScript (509) and blank images (15–17) don't count. The same engine draws the reference, so this is not a comparison with Chrome.*
 
-Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 24 December we pass 90.0%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting and text work), still ahead. The browsers' own results have no such rule at all.
+Here we compare ourselves directly with the public Chrome and Firefox results from [wpt.fyi](https://wpt.fyi). These are all the CSS image tests, including features we don't support yet. The goal is to beat both. **As of 25 December we pass 90.1%, against 86.9% for Chrome and 81.2% for Firefox.** Part of that depends on how you count. A page painted in a single colour used to count against us even when it matched, as proof of nothing. Now only an all-white page does, unless the reference is meant to be blank. By our old, stricter rule we last scored 87.7% (before the latest painting and text work), still ahead. The browsers' own results have no such rule at all.
 
-An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind Chrome in `css-pseudo` and `css-inline`, though ahead of Firefox in both. 3579 tests that we pass fail in Chrome or Firefox, and 662 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
+An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-overflow` and `css-counter-styles`, where the whole lead in the last one comes from rare numbering styles that Chrome and Firefox don't build in. We are far behind Chrome in `css-pseudo` and `css-inline`, though ahead of Firefox in both. 3579 tests that we pass fail in Chrome or Firefox, and 651 that both of them pass fail here. **It doesn't mean pages look better here than in Chrome:** real pages use the features where Chrome is strong more often than the ones where we are.
 
 | Area | Tests | Rustafari | Chrome 159 | Firefox 162 |
 |---|---|---|---|---|
-| **All of CSS** | 24,466 | **90.0%** | 86.9% | 81.2% |
+| **All of CSS** | 24,466 | **90.1%** | 86.9% | 81.2% |
 | `CSS2` | 6,308 | 97.5% | 97.9% | 97.7% |
 | `css-grid` | 1,856 | **89.4%** | 52.7% | 51.1% |
 | `css-text` | 1,585 | **80.7%** | 80.4% | 75.6% |
@@ -99,7 +99,7 @@ An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-ov
 | `css-writing-modes` | 1,173 | 97.8% | 96.6% | 97.8% |
 | `css-flexbox` | 1,030 | 92.4% | 98.9% | 92.0% |
 | `css-ui` | 965 | 90.8% | 98.2% | 95.9% |
-| `css-transforms` | 798 | 96.6% | 99.0% | 98.7% |
+| `css-transforms` | 798 | 96.7% | 99.0% | 98.7% |
 | `css-overflow` | 773 | **77.2%** | 56.3% | 41.1% |
 | `css-sizing` | 618 | 84.6% | 89.6% | 79.0% |
 | `css-backgrounds` | 584 | 94.2% | 82.4% | 94.3% |
@@ -113,7 +113,7 @@ An average also hides a lot. We are far ahead in `css-grid`, `css-gaps`, `css-ov
 | `css-text-decor` | 339 | **92.3%** | 76.1% | 85.8% |
 | `css-color` | 321 | **94.4%** | 92.5% | 91.9% |
 | `css-pseudo` | 281 | 72.6% | 90.0% | 70.1% |
-| `css-position` | 268 | 92.5% | 98.9% | 78.0% |
+| `css-position` | 268 | 93.7% | 98.9% | 78.0% |
 | `css-shapes` | 245 | **98.0%** | 97.6% | 90.6% |
 | `css-inline` | 196 | 66.8% | 85.2% | 58.2% |
 
@@ -151,9 +151,10 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Interaction:** `:hover`, `:focus` and `:active`, text selection in the page's own colours (`::selection`), highlights from scripts (`CSS.highlights`), links to words on a page (`#:~:text=`), the clipboard, scrollable areas, `position: sticky`. On a touchpad the page speeds up with the fingers and keeps rolling after they lift.
 - **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.9% of the test262 tests we run. The garbage collector works in small steps: scrolling through wp.pl and gazeta.pl, its longest stop is about 4 ms of CPU time, where it was 57 and 45. It runs lodash, prettier and the TypeScript compiler, among others.
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
+- **What pages keep and share:** `localStorage` and IndexedDB stay after the program closes, apart for each site and in your own folder. WebSocket, `crypto.subtle`, dialogs of scripts, and writing in `contenteditable` (undo and bold there are still missing). A page may write to the clipboard only right after you do something, and may never read it unless you paste. Position, camera, microphone and notifications are always refused.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
-- **Video and sound:** MP4, WebM, MP3, Ogg, FLAC and WAV files play, with quiet controls of our own. Decoding uses the system's FFmpeg in a separate process that can't open files or reach the network; without that sandbox films don't play. Sound goes through PipeWire or PulseAudio. A 720p film takes 112 MB against Chromium's 473 MB, but 45% of a core against 20%
+- **Video and sound:** MP4, WebM, MP3, Ogg, FLAC and WAV files play, with quiet controls of our own. Players that put a film together by scripts (Media Source Extensions) work too, checked on arte.tv and Dailymotion. Decoding uses the system's FFmpeg in a separate process that can't open files or reach the network; without that sandbox films don't play. Sound goes through PipeWire or PulseAudio. A 720p film takes 112 MB against Chromium's 473 MB, but 45% of a core against 20%
 - **Window:** one 44 px line in which the active tab is also the address: it shows the site, and a click opens the full address. The field searches, suggests, completes known sites and has "Paste and go". There are bookmarks (Ctrl+D, Ctrl+Shift+O), history (Ctrl+H), downloads straight to disk (Ctrl+J) that open with a click if their type is harmless, find in page, zoom, full screen (F11). A new tab is the logo with the address field under it. Tabs have site icons and follow the hand when dragged. Among many tabs, switching doesn't move the others, and a closed tab comes back with its history and place on the page. The whole bar works from the keyboard. Right-click menus show the shortcuts. On a touchpad, two fingers sideways go back and forward, and Ctrl with two fingers zooms, sharp at every step. Settings (Ctrl+,) hold the search engine, what opens at the start (the last tabs too), colours, default zoom, the downloads folder and deleting history or site data. The interface and pages that support it follow the system's dark mode. There is no separate title bar: the browser's own bar moves the window and a double click maximizes it. The interface is an HTML page drawn by the same engine.
 - **Your data** stays in `~/.local/share/rustafari`, unencrypted but readable only by you. The environment variables `RUSTAFARI_DATA` and `RUSTAFARI_DOWNLOADS` change the folders.
 - **Crashes:** a bug in the engine closes only the page that caused it. Running out of stack is the exception and still ends the whole program.
@@ -165,7 +166,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - rounded window corners
 - calm news portals: wp.pl, gazeta.pl and onet.pl, their consent windows included, scroll at a median of about 17 ms between frames while their scripts run, but single frames still take 50–150 ms, and once in a while a page stops for over a second. At rest wp.pl uses about a quarter of a core for its snow (Chrome without a GPU: two thirds)
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
-- video on YouTube, Twitch and most news portals: their players need Media Source Extensions, which are being written. Films from plain files play, but aren't decoded on the graphics card yet, and take about twice Chromium's processor time
+- YouTube plays only the first minute of a film: then its server asks for a proof that we are a browser it knows, and we don't work around that. Films under DRM don't play at all. Films aren't decoded on the graphics card yet, and take about twice Chromium's processor time
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
 - in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, `window.open` with a window handle, XPath, synchronous `XMLHttpRequest` and context menus
@@ -178,7 +179,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - `palette-mix()` for colour fonts
 - `exportparts`
 - sites that check the browser with a script before letting it in, such as nytimes.com
-- resuming downloads, dropping files onto a page, private windows, and `localStorage` that survives closing the program
+- resuming downloads, dropping files onto a page, and private windows
 - a shadow and rounded corners around the window, because the browser draws its own frame
 - AVIF images
 
@@ -214,7 +215,7 @@ What a person waits for is a different question from a finished screenshot, so t
 
 | Public test | Status |
 |---|---|
-| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 90.0% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
+| [WPT](https://wpt.fyi), layout and CSS | ahead of Chrome: 90.1% of all of CSS against 86.9%. Our older, stricter count gave 87.7% before the latest painting and text work and has not been repeated since |
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
 | [test262](https://test262.fyi), the JavaScript language | 44,496 of 54,111 (82.2%), or 99.9% without the skipped ones. Most of those are `Temporal`, which we don't have |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window, before the latest work on the engine. Not yet compared with Chrome and Firefox |
@@ -228,7 +229,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 30.6 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 31.4 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |

@@ -72,6 +72,34 @@ impl Rules {
     }
 }
 
+/// Whether a list of origins from `allow` or `Permissions-Policy` names `who`.
+/// `own` is the origin of the page which wrote the list, `src` the address of the frame.
+fn listed(list: &str, own: &str, src: Option<&str>, who: &str) -> bool {
+    let list = list.trim();
+    if list.is_empty() {
+        return src == Some(who);
+    }
+    list.split_ascii_whitespace().map(|t| t.trim_matches(['(', ')', '"', '\''])).any(|t| match t {
+        "*" => true,
+        "self" => who == own,
+        "src" => src == Some(who),
+        _ => Url::parse(t).is_some_and(|u| u.is_http() && u.origin() == who),
+    })
+}
+
+/// The list which the attribute `allow` gives to a feature.
+fn allowed_by<'a>(allow: &'a str, feature: &str) -> Option<&'a str> {
+    allow.split(';').map(str::trim).map(|d| d.split_once(|c: char| c.is_ascii_whitespace()).unwrap_or((d, ""))).find(|d| d.0.eq_ignore_ascii_case(feature)).map(|d| d.1)
+}
+
+/// The list which the header `Permissions-Policy` gives to a feature.
+pub(super) fn policy_of(header: &str, feature: &str) -> Option<String> {
+    header.split(',').filter_map(|d| d.split_once('=')).find(|d| d.0.trim() == feature).map(|d| d.1.split(';').next().unwrap_or_default().trim().to_owned())
+}
+
+/// Tells which origins may write to the clipboard in a frame.
+type Copiers = Rc<dyn Fn(&str) -> bool>;
+
 /// Co strona w ramce ma ze swojego miejsca.
 pub(super) struct Frames {
     me: Weak<Nook>,
@@ -168,6 +196,7 @@ pub(super) struct Nook {
     /// Uprawnienia dla następnej strony i te, które ma bieżąca.
     rules: Cell<Rules>,
     own: Cell<Rules>,
+    copiers: RefCell<Copiers>,
     refresh: RefCell<Option<(Instant, Url)>>,
 }
 
@@ -319,6 +348,7 @@ impl Nook {
             last: RefCell::new((Source::Blank, heir)),
             rules: Cell::new(rules),
             own: Cell::new(rules),
+            copiers: RefCell::new(Rc::new(|_| true)),
             refresh: RefCell::default(),
         })
     }
@@ -552,8 +582,9 @@ impl Nook {
         let fonts = up.as_ref().and_then(|n| n.peek(|p| p.fonts.as_ref().map(|f| Rc::new(f.for_page()))));
         let frames = Frames { me: self.me.clone(), cell: Weak::new(), root: None, origin, site: local.then(|| heir.site.clone()), base: local.then(|| heir.base.clone()), rules, within: self.within.clone(), grab: None, over: None };
         let scripted = read.trusted && rules.scripts && rf_script::preload(&read.html);
+        let copying = read.copying;
         let mut page = Page::new(read.url, if scripted { Document::default() } else { rf_html::page(&read.html, read.xml) }, number());
-        (page.fonts, page.frames) = (fonts, Some(Box::new(frames)));
+        (page.fonts, page.frames, page.copying) = (fonts, Some(Box::new(frames)), copying);
         let referrer = referrer(&heir.from, &page.url);
         self.shows.set(page.id);
         self.own.set(rules);
@@ -596,8 +627,8 @@ impl Nook {
         if local && !self.lazy.get() {
             let wait = self.wait.take().unwrap();
             let read = match &wait.source {
-                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, xml: false, modified: None },
-                _ => Read { url: about("blank"), html: String::new(), trusted: true, xml: false, modified: None },
+                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, xml: false, modified: None, copying: None },
+                _ => Read { url: about("blank"), html: String::new(), trusted: true, xml: false, modified: None, copying: None },
             };
             self.install(read, wait);
         }
@@ -851,6 +882,32 @@ impl Page {
         self.within().iter().any(|u| site(u) != site(&own))
     }
 
+    /// Whether this page and all it lies in came over connections nobody could change. A page without an origin hides its address,
+    /// but it could only get into a secure one over a secure connection.
+    pub(super) fn secure(&self) -> bool {
+        rf_script::trustworthy(&self.site()) && self.within().iter().all(|u| u.scheme == "null" || rf_script::trustworthy(u))
+    }
+
+    /// Whether the policies let this page write to the clipboard after the user's action.
+    pub(super) fn may_copy(&self) -> bool {
+        let own = self.origin();
+        self.secure() && self.nook().is_none_or(|n| n.copiers.borrow()(&own)) && self.copying.as_ref().is_none_or(|list| !list.is_empty() && listed(list, &own, None, &own))
+    }
+
+    /// Who may write to the clipboard in the frame `n`: pages of the same origin, unless `allow` says otherwise.
+    fn copiers(&self, n: NodeId) -> Copiers {
+        let (may, own, header) = (self.may_copy(), self.origin(), self.copying.clone());
+        let src = self.doc.attr(n, "src").and_then(|s| self.base().join(s)).map(|u| u.origin());
+        let allow = self.doc.attr(n, "allow").and_then(|a| allowed_by(a, "clipboard-write")).map(str::to_owned);
+        Rc::new(move |who| {
+            let given = match &allow {
+                Some(list) => listed(list, &own, src.as_deref(), who),
+                None => who == &*own,
+            };
+            may && given && header.as_ref().is_none_or(|h| listed(h, &own, None, who))
+        })
+    }
+
     /// Klucz `localStorage`. Strona w obcej witrynie ma osobne miejsce, a bez pochodzenia żadnego.
     pub(super) fn storage(&self) -> Option<String> {
         let origin = self.origin();
@@ -993,7 +1050,9 @@ impl Page {
         let get = |a: &str| self.doc.attr(n, a);
         let heir = self.heir();
         let blank = matches!(source, Source::Blank);
+        let copiers = self.copiers(n);
         if let Some(k) = known {
+            *k.copiers.borrow_mut() = copiers;
             k.aside.set(!blank && self.lazy(n, "iframe"));
             k.lazy.set(k.aside.get() && k.zone.get() == Zone::Far);
             // Zmiana adresu, zanim strona się wczyta, nie jest krokiem użytkownika.
@@ -1011,6 +1070,7 @@ impl Page {
         page.frames = Some(Box::new(Frames { me: Weak::new(), cell: Weak::new(), root: None, origin: Some(origin), site: Some(heir.site.clone()), base: Some(heir.base.clone()), rules, within: within.clone(), grab: None, over: None }));
         let k = Nook::new(&Rc::downgrade(nest), Some((Rc::downgrade(nook), n)), within, page.id, Rc::default(), rules, heir.clone());
         page.frames.as_mut().unwrap().me = Rc::downgrade(&k);
+        *k.copiers.borrow_mut() = copiers;
         k.replace_page(page);
         k.rename(get("name").unwrap_or_default());
         k.told.set(blank);
@@ -1504,4 +1564,31 @@ pub(super) fn sorry(url: &Url, why: &str) -> String {
         escape(&url.to_string()),
         escape(why)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_may_use_a_feature() {
+        let (own, src) = ("https://a.pl", Some("https://b.pl"));
+        for (allow, b, c) in [
+            ("clipboard-write", true, false),
+            ("fullscreen; Clipboard-Write *", true, true),
+            ("clipboard-write 'src'", true, false),
+            ("clipboard-write 'none'", false, false),
+            ("clipboard-write 'self'", false, false),
+            ("clipboard-write https://c.pl", false, true),
+        ] {
+            let list = allowed_by(allow, "clipboard-write").unwrap();
+            assert_eq!((listed(list, own, src, "https://b.pl"), listed(list, own, src, "https://c.pl")), (b, c), "{allow}");
+        }
+        assert_eq!(allowed_by("clipboard-read; fullscreen *", "clipboard-write"), None);
+        for (header, a, b) in [("camera=(), clipboard-write=()", false, false), ("clipboard-write=(self)", true, false), ("clipboard-write=*", true, true), ("clipboard-write=(self \"https://b.pl\")", true, true)] {
+            let list = policy_of(header, "clipboard-write").unwrap();
+            assert_eq!((listed(&list, own, None, own), listed(&list, own, None, "https://b.pl")), (a, b), "{header}");
+        }
+        assert_eq!(policy_of("camera=()", "clipboard-write"), None);
+    }
 }

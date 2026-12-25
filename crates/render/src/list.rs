@@ -174,8 +174,9 @@ pub struct List {
     pub(crate) fluid: bool,
     /// Czy kolor tła podała sama strona.
     pub(crate) backed: bool,
-    /// Whether something here refers to a clip, mask or filter from the document, which may change without a trace in any box.
-    linked: bool,
+    /// Whether something here refers to a clip, mask or filter from the document, which may change
+    /// without a trace in any box when styles are computed again. A movement of boxes alone never changes them.
+    pub linked: bool,
     /// The box that gives the page its background.
     canvas: Option<Id>,
     /// Inny dla każdej listy i po każdym przewinięciu.
@@ -211,6 +212,16 @@ pub struct Tiles<'a> {
     pub near: bool,
     /// `zoom` enlarges the natural size of a picture.
     pub zoom: f32,
+}
+
+/// Where the only background image of a box lies. It knows nothing about unusual cases, so the result has to be compared
+/// with what is in the list.
+fn grounds(tree: &Tree, id: Id, s: &Style, draw: &Draw) -> Option<(Rect, Tiling)> {
+    let (b, r) = (&tree.boxes[id], &s.rare);
+    let natural = if let Draw::Image { picture, .. } = draw { picture.natural() } else { Default::default() };
+    let tiles = Tiles { position: &r.bg_position, size: &r.bg_size, repeat: &r.bg_repeat, attach: &None, near: Tiling::of(s).near, zoom: r.zoomed };
+    let area = Rect::new(b.x + b.border.left, b.y + b.border.top, b.w - b.border.h(), b.h - b.border.v());
+    r.bg_image.as_ref().filter(|l| l.len() == 1).and_then(|_| tiles.place(0, &natural.by(r.zoomed), &area))
 }
 
 fn absolute(s: &Style) -> bool {
@@ -321,7 +332,7 @@ pub struct Cast {
 
 /// Grupa w czasie przechodzenia przez jej treść.
 struct Nest {
-    /// Its box, or [`NONE`] for an inline element.
+    /// Its box.
     id: u32,
     /// Przycinanie wokół grupy.
     clip: u32,
@@ -351,9 +362,10 @@ fn both(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
     (a.0.min(b.0), a.1.max(b.1))
 }
 
-/// Whether the box can paint away from its place in the page. A filter may also throw a shadow at any distance.
+/// Whether the box can paint away from its place in the page. A filter may also throw a shadow at any distance,
+/// and an animation may take the box anywhere before the next list.
 fn roams(s: &Style) -> bool {
-    s.transformed() || s.rare.lifted.0 || s.rare.filter.is_some() || s.rare.border_image.is_some()
+    s.transformed() || s.rare.moves.as_ref().is_some_and(|m| m.animation_name.is_some()) || s.rare.lifted.0 || s.rare.filter.is_some() || s.rare.border_image.is_some()
 }
 
 /// How far the shadows and the outline stick out, at most. `box-shadow: 0 0 0 9999px` is a common way to darken a page.
@@ -558,21 +570,53 @@ impl List {
         self.plan.sliced.get(&clip).and_then(|s| s.parts.first()).map_or(clip, |p| p.1)
     }
 
+    /// The groups a box is in, from the innermost. The first may be its own.
+    fn groups<'a>(&'a self, tree: &'a Tree, id: Id) -> impl Iterator<Item = Id> + 'a {
+        let first = if self.plan.layer(tree, id) { id as u32 } else { self.plan.around[id] };
+        let known = |g: u32| (g != NONE).then_some(g as Id);
+        std::iter::successors(known(first), move |&g| known(self.plan.around[g])).filter(|&g| g != tree.root)
+    }
+
+    /// Whether the group of a box stands still in the window.
+    fn still(&self, tree: &Tree, id: Id) -> bool {
+        tree.boxes[id].style.position == Position::Fixed && !self.plan.anchored.contains(&id)
+    }
+
+    /// The rectangle of a box as the window shows it when the page is scrolled by `scroll`, with everything that has moved it.
+    pub fn in_window(&self, tree: &Tree, id: Id, scroll: (f32, f32)) -> Rect {
+        let area = |id: Id| Rect::new(tree.boxes[id].x, tree.boxes[id].y, tree.boxes[id].w, tree.boxes[id].h);
+        let by = |r: Rect, t: (f32, f32)| Rect { x0: r.x0 + t.0, y0: r.y0 + t.1, x1: r.x1 + t.0, y1: r.y1 + t.1 };
+        let mut r = by(area(id), self.clips[self.clip_of(tree, id) as usize].total);
+        for g in self.groups(tree, id) {
+            r = by(moved_by(tree, g, &area(g)).map_or(r, |p| p.bounds(&r)), self.clips[self.plan.clip_of[g] as usize].total);
+            if self.still(tree, g) {
+                return r;
+            }
+        }
+        by(r, (-scroll.0, -scroll.1))
+    }
+
     /// How far the groups around a box have moved it, and whether one of them stands still in the window.
     /// `clip_of` tells only what happens inside the innermost one.
     pub fn carried(&self, tree: &Tree, id: Id) -> ((f32, f32), bool) {
         let mut by = (0.0, 0.0);
-        let mut at = if self.plan.layer(tree, id) { id as u32 } else { self.plan.around[id] };
-        while at != NONE && at as Id != tree.root {
-            let id = at as Id;
-            let t = self.clips[self.plan.clip_of[id] as usize].total;
+        for g in self.groups(tree, id) {
+            let t = self.clips[self.plan.clip_of[g] as usize].total;
             by = (by.0 + t.0, by.1 + t.1);
-            if tree.boxes[id].style.position == Position::Fixed && !self.plan.anchored.contains(&id) {
+            if self.still(tree, g) {
                 return (by, true);
             }
-            at = self.plan.around[id];
         }
         (by, false)
+    }
+
+    /// In which directions a fixed box goes with the page all the same, because it follows an anchor there.
+    pub fn follows_page(&self, tree: &Tree, id: Id) -> (bool, bool) {
+        let clips = |c: u32| std::iter::successors(Some(c), |&c| (c != 0).then(|| self.clips[c as usize].parent));
+        self.groups(tree, id).flat_map(|g| clips(self.plan.clip_of[g])).fold((false, false), |on, c| match &self.clips[c as usize].motion {
+            Motion::Follow(f) if f.page > 0.0 => (on.0 || f.follow.x, on.1 || f.follow.y),
+            _ => on,
+        })
     }
 
     /// Wpisuje do gotowej listy nowe przekształcenie, przezroczystość i filtry pudełek `ids`.
@@ -616,7 +660,7 @@ impl List {
     /// Gives the finished list the new colours and lines of the boxes in `changes`, which come with their previous styles.
     /// `false` means that something else changed too, or a colour reaches further, and the list has to be built again.
     pub fn recolor(&mut self, tree: &Tree, fonts: &Fonts, changes: &[(Id, Rc<Style>)]) -> bool {
-        if self.linked || !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) || self.filled && !self.reline(tree, fonts, changes) {
+        if !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) || self.filled && !self.reline(tree, fonts, changes) {
             return false;
         }
         self.stamp += 1;
@@ -625,13 +669,19 @@ impl List {
         }
         // The colours of a first line are not in the boxes, and none of them has changed.
         let led: HashSet<u32> = tree.leads.values().flatten().map(|l| l.0 as u32).collect();
-        for (at, item) in self.items.iter_mut().enumerate().filter(|i| i.1.ink != NONE && !led.contains(&i.1.ink)) {
+        for (at, item) in self.items.iter_mut().enumerate().filter(|i| i.1.ink != NONE) {
             let s = &tree.boxes[item.ink as usize].style;
             let changed = match &mut item.draw {
                 Draw::Fill(_, c) => set(c, s.bg_color.resolve(s.color)),
+                Draw::Text { .. } | Draw::Line { .. } if led.contains(&item.ink) => false,
                 Draw::Text { color, .. } => set(color, s.ink()),
                 Draw::Line { color, .. } => set(color, s.decoration_color.resolve(s.color)),
                 Draw::Border { colors, .. } => set(colors, s.border_colors()),
+                draw @ (Draw::Gradient { .. } | Draw::Image { .. }) => match (grounds(tree, item.ink as usize, s, draw), draw) {
+                    (Some(new), Draw::Gradient { tile, tiling, current, .. }) => set(tile, new.0) | set(tiling, new.1) | set(current, s.color),
+                    (Some(new), Draw::Image { tile, tiling, .. }) => set(tile, new.0) | set(tiling, new.1),
+                    _ => false,
+                },
                 _ => false,
             };
             if changed {
@@ -751,15 +801,24 @@ impl List {
     fn only_ink(&self, tree: &Tree, id: Id, old: &Rc<Style>) -> bool {
         let b = &tree.boxes[id];
         let new = &b.style;
-        // Styles of a first line live outside the boxes, and a part with visible colour may have no item yet.
-        let led = tree.leads.values().flatten().any(|l| l.0 == id);
+        // Styles of a first line live outside the boxes, but they have only what concerns the text. A part with visible colour may have no item yet.
+        let led = || tree.leads.values().flatten().any(|l| l.0 == id);
         let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
         let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
         let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.marker.is_none();
-        let ok = plain && !led && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
+        let ok = plain && (old.same_but_ground(new) || !led()) && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
+        // Commands that aren't there yet will be made from the new style.
+        let unmade = !self.filled || self.far(id);
         // A background that was there before has left its item.
-        let ground = || !self.filled || self.far(id) || !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
-        ok && !border() && ground() && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
+        let ground = || unmade || !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
+        // The background can move when the old style gives exactly the place it has in the list, and the new one some place.
+        let moves = || {
+            let mut own = self.items.iter().filter(|i| i.ink == id as u32 && matches!(i.draw, Draw::Gradient { .. } | Draw::Image { .. })).map(|i| &i.draw);
+            let (Some(draw @ (Draw::Gradient { tile, tiling, .. } | Draw::Image { tile, tiling, .. })), None) = (own.next(), own.next()) else { return false };
+            grounds(tree, id, old, draw) == Some((*tile, *tiling)) && grounds(tree, id, new, draw).is_some()
+        };
+        let same = || old.rare.bg_image.is_none() || old.same_ground(new) && old.color == new.color;
+        ok && !border() && ground() && (unmade || same() || moves()) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
     }
 
     /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.
@@ -1019,7 +1078,7 @@ fn columns(tree: &Tree, port: u32) -> impl Iterator<Item = u32> {
 impl<'a> Planner<'a> {
     /// Jedno przejście, które wyznacza przycinanie, podkreślenia i pudełka malowane osobno.
     fn prepare(&mut self, id: Id, (flow, abs, fixed): (u32, u32, u32), deco: Option<Id>, item: bool, area: (Rect, Id, u32), port: u32) {
-        self.list.plan.around[id] = self.nest.iter().rev().map(|n| n.id).find(|&n| n != NONE).unwrap_or(NONE);
+        self.list.plan.around[id] = self.nest.last().map_or(NONE, |n| n.id);
         let b = &self.tree.boxes[id];
         let s = &b.style;
         let plain = matches!(b.kind, Kind::Text(_) | Kind::Break | Kind::Inline);
@@ -1102,13 +1161,15 @@ impl<'a> Planner<'a> {
         let mut inner = if layer { 0 } else { clip };
         if layer {
             let fixed = !plain && s.position == Position::Fixed && !self.held;
-            self.nest.push(Nest { id: if plain { NONE } else { id as u32 }, clip, turned: s.transformed(), plane: moved_by(self.tree, id, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
+            self.nest.push(Nest { id: id as u32, clip, turned: s.transformed(), plane: moved_by(self.tree, id, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
         }
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
-        if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
+        // The chosen option doesn't leave its list either, but nothing scrolls there.
+        let list = b.widget == Widget::Select;
+        if !plain && (s.overflow_hidden() || field || list || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
             let mut shape = shape_of(self.tree, id, BgBox::Padding);
             let (end, back) = ((shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom), scrolls_back(s));
-            if field {
+            if field || list {
                 // Tekst pola nie wchodzi na jego boczne dopełnienie, bo tam bywają ikony.
                 (shape.rect.x0, shape.rect.x1) = (shape.rect.x0 + b.padding.left, end.0);
             }
@@ -1125,7 +1186,7 @@ impl<'a> Planner<'a> {
             };
             let parent = inner;
             let fixed = matches!(motion, Motion::None);
-            if fixed {
+            if fixed && !list {
                 shape = clip_shape(s, |which| shape_of(self.tree, id, which));
             }
             inner = self.list.clip(shape, self.list.plan.slice(self.tree, parent, port), motion);
@@ -2194,7 +2255,7 @@ impl<'a> Builder<'a> {
             let (x, y, _, h) = turn.inverse().rect((shape.rect.x0, shape.rect.y0, shape.rect.w(), shape.rect.h()));
             self.symbol(k, (x, y + h), turn, h, clip, &style);
         } else if b.node.is_some() {
-            self.paint_widget(b.widget, shape, clip, &style);
+            self.paint_widget(id, b.widget, shape, clip, &style);
         }
         let picture = if b.kind == Kind::Replaced && !style.rare.contain.skip { Some((self.replaced)(id)) } else { None };
         if let Some(picture) = picture {
@@ -2285,7 +2346,9 @@ impl<'a> Builder<'a> {
                     b.push(clip, Draw::Layer { end: 0, matrix: Plane::IDENTITY, origin: (0.0, 0.0), fixed: false, owner: None, fx: Effects { blend, ..Effects::default() }.into() });
                     clip = 0;
                 }
+                let before = b.list.items.len();
                 b.paint_tiles(if unfixed { &loose } else { &tiles }, i, image, shape, place, s.color, clip);
+                b.list.items[before..].iter_mut().for_each(|i| i.ink = owner.0 as u32);
                 if blend != Blend::Normal {
                     b.close(start, None);
                 }

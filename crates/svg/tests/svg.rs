@@ -199,3 +199,25 @@ fn filtr_z_dokumentu() {
     let p = graph("<filter id='f'><feImage href='#r'/></filter><rect id='r' width='9' height='9' filter='url(#f)'/>");
     assert_eq!(p.images.len(), 1);
 }
+
+#[test]
+fn shapes_from_another_file() {
+    let file = "<svg xmlns='http://www.w3.org/2000/svg'><style>.b{fill:#00f}</style><symbol id='a' viewBox='0 0 10 10'><rect width='10' height='10' fill='currentColor'/></symbol>\
+        <g id='c'><rect class='b' width='4' height='4'/></g><linearGradient id='g'/><use id='loop' href='#loop'/><use id='far' href='other.svg#a'/></svg>";
+    let sprite = Rc::new(rf_svg::Sprite::new(file).unwrap());
+    let page = |body: &str| {
+        let mut doc = rf_html::parse(&format!("<svg style='color:#f00'>{body}</svg>"));
+        doc.quirks = rf_dom::Quirks::No;
+        let svg = doc.descendants(rf_dom::NodeId::ROOT).find(|&n| doc.tag(n) == Some("svg")).unwrap();
+        let (mut cascade, state) = (rf_css::Cascade::new(vec![], (100.0, 100.0), doc.quirks), rf_css::State::default());
+        let (style, fonts) = (cascade.style(&doc, svg, None, &state), FONTS.with(Rc::clone));
+        let files = |href: &str| href.starts_with("icons.svg").then(|| sprite.clone());
+        let mut b = rf_svg::Builder::new(&doc, &mut cascade, &state, &fonts, &|_| None);
+        b.sprites = &files;
+        paths(&b.scene(svg, &style, (100.0, 100.0)).nodes)
+    };
+    let rgb = |r, g, b| Some(Color { r, g, b, a: 255 });
+    assert_eq!(page("<use href='icons.svg#a' x=10 width=20 height=20 /><use xlink:href='icons.svg#c' />"), [([10, 0, 20, 20], rgb(255, 0, 0)), ([0, 0, 4, 4], rgb(0, 0, 255))]);
+    assert_eq!(page("<use href='icons.svg' />").len(), 1);
+    assert!(page("<use href='icons.svg#loop' /><use href='icons.svg#far' /><use href='icons.svg#none' /><use href='missing.svg#a' />").is_empty());
+}

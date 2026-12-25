@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ring.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
 flate2.workspace = true

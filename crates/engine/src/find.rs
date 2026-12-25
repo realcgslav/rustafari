@@ -56,7 +56,7 @@ impl Page {
         if let Some((r, id)) = self.spot(start.owner, start.from) {
             let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(&v.0, id));
             self.glide = None;
-            self.bring(clip, r, [Fit::Near(0.0), Fit::Near(self.size.1 * 0.3)]);
+            self.bring(id, clip, r, [Fit::Near(0.0), Fit::Near(self.size.1 * 0.3)]);
         }
         self.remark();
         (self.find.at + 1, n)

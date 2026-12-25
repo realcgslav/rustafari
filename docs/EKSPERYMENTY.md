@@ -2129,6 +2129,85 @@ Measured once each, with a load of about 11 from other work. Not compared with o
 
 **What doesn't work.** `MediaSource` in workers, `ManagedMediaSource`, `audioTracks` and `videoTracks`, MP3 and AAC without a container, `drawImage` of a film. The full page of Dailymotion plays too, but it takes 170 to 207% of a core at 14 to 36 frames a second, against 65% for the player alone. The cause has not been looked for. The player of wideo.wp.pl doesn't start without consent, and that was not given.
 
+## 106. Fifty everyday pages: what stopped a reader
+
+**The question.** What keeps a person in Poland from using this browser every day? About 50 pages were opened next to Chromium at 1280 pixels: portals, shops, offices, maps, search, video sites up to the player. They were compared at the top and after scrolling, and then used: menus, suggestions, filters, sliders, going back. Nothing was accepted, sent or signed in to; dialogs were refused where the page allows it, otherwise hidden by a local script.
+
+**Causes, from the ones that broke whole pages.**
+
+- *One unknown thing stops a whole program.* `:not(#\#)`, which StyleX writes on every rule, a `var` in a module named like a function, `await` in the parameters of a function that isn't async, a missing `indexedDB` or `WebSocket`: each left a page empty or half built. IndexedDB, WebSocket, `crypto.subtle`, clipboard, locks and the interfaces of SVG elements are here now.
+- *Embedded frames had a border the page had switched off* (`frameborder`), and the base address was read too late.
+- *Maps*: pinching and the wheel with Ctrl belonged only to the browser, so they enlarged the page. Now the page may take them.
+- *A script that moves the focus* did not scroll, and later scrolled the page for a field in a fixed bar, so a shop opened 250 pixels down.
+- *Fields*: styled sliders had no track, a field with a width in percent pushed its neighbours out of a flex row, a long choice spilled out of a list.
+- *Writing* in `contenteditable`, and `alert`, `confirm` and `prompt`, did nothing.
+
+**A hundred placeholders below the window.** A list of laptops in a price comparison kept a core busy at rest: 96 grey placeholders with a sliding gradient, nearly all outside the window, and the whole display list of 12,000 boxes was built again in every frame. A background that an animation moves or resizes now moves in the finished list. That alone changed nothing, because three guards refused in turn, each hiding the next: a list with a clip from the document was never recoloured, nor one of a page with `::first-line`, and one box that turned refused the change for all. Only logging the refusals on the live page showed them.
+
+| Laptop list, at rest, 1280x752, shared computer | Before | Now |
+|---|---|---|
+| processor | 90 to 93% of a core | 47% |
+| frames a second | 32 to 45 | 58 to 59 |
+
+**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts:
+
+| | instructions, million | memory, MB |
+|---|---|---|
+| a page of one paragraph | 29.0, now 29.1 | 25.0, now 25.5 |
+| Hacker News | 117.2, now 117.4 | 27.0, now 27.8 |
+| Wikipedia | 1892, now 1897 | 83.8, now 84.6 |
+| onet.pl | 6581, now 6768 | 114.7, now 117.5 |
+
+The program grew by at least 0.3 MB, to 31.1 MB. Why onet.pl pays 3% was not looked into.
+
+**What did not work, and what was wrong at first.**
+
+- The first test of the sliding background read a flag that the function under test had already cleared, so it failed on working code.
+- The zoom-out button on OpenStreetMap looked missing. It lies over a street name of the same colour, and in Chromium too.
+- A filter in the laptop list "did nothing": it was covered by the consent dialog, and it waits for a second button.
+- Six reference tests passed only because neither the page nor its reference scrolled to the focus. When scripts began to scroll there, a fixed box that follows an anchor on the page showed that it needs an exception.
+- Sideways scrolling on Wikipedia and gazeta.pl is as wide in Chromium (2539 and 1320 pixels).
+
+**What is left.** While a results page of Bing loads, every script it adds to `<body>` costs about 35 ms of styles and 75 ms of painting the whole window; it is quiet after about 14 seconds. pl.wikipedia.org/wiki/Polska (36,600 boxes) pays 70 to 110 ms of layout and 60 ms of list for any change. Missing: undo and bold in `contenteditable`, `beforeunload`, `EventSource`, XPath, `Intl.DisplayNames`, WebSocket and IndexedDB in workers. Pages behind bot checks (allegro, mediaexpert, Stack Overflow, claude.ai) could not be judged.
+
+## 107. The display list: places first, paint only near the window, and a first picture from the start of the page
+
+After 103 the largest cost of a layout on long pages was the display list, built whole each time, also when a script only asked for a position.
+
+**What is there now:**
+
+- Building has two steps. After a layout only the geometry is found: areas, groups, the size of the page and how far each box paints. Paint commands and hit targets are made before a frame, before a search under the mouse, and before `load` is declared, because backgrounds are ordered there.
+- Commands exist only for boxes within four windows of the visible part. They are made again when less than two windows remain. Boxes that move by themselves (transforms, sticky, followers of anchors) are always in. Where a box is no longer comes from a search through the hit targets, but from the geometry.
+- A `data:` picture is no longer copied character by character when its address is parsed.
+- In pages with vertical text or `::first-line`, where trees can't be joined, new colours are put into the finished tree (`tint.rs`), also next to `::before` and `::after`.
+- A page of over 12,000 elements gets its first picture from its first 4,000. The whole layout follows right after that frame, and always before a script can ask for a position.
+
+**Medians of 3 live runs in turns, `pomiar`, before (103) → after (without the last merge of `main`):**
+
+| | layouts, ms | list, ms (places + commands) | PSS, MB |
+|---|---:|---:|---:|
+| wp.pl | 1443 → 1170 | 397 → 118 + 73 | 109.0 → 103.9 |
+| gazeta.pl | 1085 → 933 | 358 → 132 + 57 | 111.8 → 112.1 |
+| Wikipedia ("Polska") | 2758 → 1910 | 775 → 304 + 60 | 115.3 → 113.0 |
+
+"After" also has work merged from `main` in the meantime, so not every millisecond is from here. The split alone, without the limit to a few windows, gained nothing on Wikipedia: nearly every layout there is followed by a frame.
+
+**First content / `load`, ms, medians of 5, `pomiar`, load average 8 to 20:**
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| Wikipedia | 1012 / 3349 | 518 / 2910 | 724 / 2042 |
+| gazeta.pl | 630 / 5099 | 476 / 5108 | 616 / 1246 |
+| wp.pl | 521 / 2266 | 396 / 2086 | 864 / 1829 |
+| GitHub | 929 / 2845 | 903 / 2609 | 1092 / 1790 |
+| MDN | 251 / 1042 | 235 / 1364 | 552 / 671 |
+
+The first content is ahead of Chromium on all five, `load` is behind on all five. On MDN it came later than before: in the one pair of traces compared, the live example's frame now starts and `load` waits for it. The first picture of Wikipedia, held still, differs from the finished page only in its scroll bars.
+
+**What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
+
+**A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
@@ -2141,4 +2220,4 @@ The bytes given to a `SourceBuffer` are taken apart in the browser's own process
 
 - A frame of length zero where playing should start panicked (`clamp` with its limits reversed).
 - Frames without data didn't count towards the limit of memory, so a table of a few bytes could describe half a million of them for free. Each now costs 160 bytes, and there is a limit inside one `appendBuffer` too.
-- Every new frame looked through all those of the last ten seconds. Six million short frames took over a minute. Now it looks only as far as frames have really been reordered: 0.36 s until the limit stops them.
+- Every new frame looked through all those of the last ten seconds. A file with nothing but very short frames ran for over a minute without reaching the limit. Now it looks only as far as frames have really been reordered, and reaches the limit in 0.36 s.
