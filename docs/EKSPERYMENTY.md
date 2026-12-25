@@ -2499,6 +2499,8 @@ The scripts and adverts of a portal differ from visit to visit and between brows
 
 **What got worse.** A page that changes its mind about a key sees one step of scrolling before its answer counts. A script that measures the scroll position in its own `wheel` listener hears about the movements made during another script late, and all at once.
 
+**What it costs.** Nothing measurable. An empty window holds 25.7 MB with and without this work and shows its first frame after 33 to 43 ms on the loaded computer. Loading and scrolling copies without scripts takes 2,394 M instructions on Wikipedia (before 2,394), 2,809 on onet.pl (2,792) and 3,303 on bbc.com (3,398). The pictures of Wikipedia and bbc.com are the same to the bit; on onet.pl `main` differs from itself as much, where the page moves.
+
 **What still waits.** The browser's bar, and frames that scroll by themselves, wait for the end of a layout that is being made: mostly under 100 ms, several hundred for the first ones of a very long page. Clicks on the page wait for its script, because the script may be changing what is under the mouse.
 
 **Measurements that were wrong at first.**
