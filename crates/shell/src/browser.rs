@@ -987,8 +987,10 @@ impl Browser {
                 self.keep_tabs();
             } else if let Some(p) = &mut t.page {
                 // A picture decoded ahead of time needs no new frame.
+                // A film speaks many times a second, and the bar has nothing to say about it.
+                let film = matches!(e.done, Done::Media(_));
                 let changed = p.accept(e, &self.loader);
-                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, true);
+                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, self.stale[1] || !film);
                 t.due = Some(Instant::now());
                 continue;
             }

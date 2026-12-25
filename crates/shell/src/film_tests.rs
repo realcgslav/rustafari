@@ -206,6 +206,33 @@ fn the_picture_is_where_it_should_be() {
     assert_ne!(at(&d, 160.0, 20.0), 0x00FF00);
 }
 
+/// The clock of a film says nothing about what is on the screen.
+#[test]
+fn the_picture_on_the_screen_moves() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v muted loop src=a.mp4 style='display:block;width:640px;height:360px'></video><div style='height:3000px'></div>"));
+    let moves = |d: &mut Driver| {
+        let mut looks = std::collections::HashSet::new();
+        for _ in 0..8 {
+            run(d, "watch 0.1");
+            looks.insert(d.px.clone());
+        }
+        looks.len()
+    };
+    until(&mut d, "v.readyState == 4");
+    // Started long after its first picture, then out of sight, then seen again.
+    run(&mut d, "watch 1.5\njs v.play(), 0");
+    assert!(moves(&mut d) > 5);
+    run(&mut d, "js scrollTo(0, 2000)\nwatch 1.5");
+    assert_eq!(moves(&mut d), 1);
+    let still = run(&mut d, "watch 0.5");
+    assert!(still.starts_with("0 frames"), "{still}");
+    run(&mut d, "js scrollTo(0, 0)\nwatch 0.3");
+    assert!(moves(&mut d) > 5);
+}
+
 #[test]
 fn controls_work_and_then_rest() {
     if !able() {

@@ -92,8 +92,8 @@ struct Reel {
     told: Instant,
     came: (Instant, u64),
     played: Vec<(f64, f64)>,
-    /// When it was last painted, and whether it was on the screen then.
-    painted: Instant,
+    /// Since when a new picture has been waiting for somebody to paint it, and whether the film was on the screen the last time.
+    waiting: Option<Instant>,
     seen: bool,
     /// The controls stay until this moment.
     until: Option<Instant>,
@@ -133,7 +133,7 @@ impl Reel {
             told: now,
             came: (now, 0),
             played: vec![],
-            painted: now,
+            waiting: None,
             seen: false,
             until: None,
             hover: None,
@@ -326,7 +326,7 @@ impl Page {
         (r.muted, r.volume, r.awaited) = (old.muted, old.volume, old.awaited);
         r.show.controls = old.show.controls;
         (r.drawn, r.until, r.hover) = (old.drawn, old.until, old.hover);
-        (r.painted, r.seen) = (old.painted, old.seen);
+        r.seen = old.seen;
         (r.network, r.choosing) = (NO_SOURCE, true);
         if was == LOADING || was == IDLE {
             self.tell(n, "abort");
@@ -423,7 +423,8 @@ impl Page {
         }
         r.player = Some(player);
         r.set_volume();
-        (r.network, r.last, r.came) = (LOADING, Status::default(), (Instant::now(), 0));
+        (r.network, r.last, r.came, r.seen) = (LOADING, Status::default(), (Instant::now(), 0), false);
+        self.film_place(n);
         self.repaint = true;
     }
 
@@ -651,8 +652,11 @@ impl Page {
         let poster = uncovered && poster;
         let fresh = r.show.film.is_fresh();
         let seen = r.seen;
-        if seen && !r.paused && r.painted.elapsed() > UNSEEN {
-            r.seen = false;
+        if fresh {
+            r.waiting.get_or_insert_with(Instant::now);
+        }
+        if seen && !r.paused && r.waiting.is_some_and(|w| w.elapsed() > UNSEEN) {
+            (r.seen, r.waiting) = (false, None);
             r.player.iter().for_each(|p| p.set_size((0, 0)));
         }
         let ended = s.ended && !old.ended && !r.paused;
@@ -756,13 +760,15 @@ impl Page {
     pub(super) fn films_painted(&mut self) {
         for r in self.media.iter_mut().flat_map(|m| m.reels.values_mut()) {
             let size = r.show.film.painted();
-            (r.seen, r.painted) = (size != (0, 0), Instant::now());
+            r.seen = size != (0, 0);
+            r.waiting = r.waiting.filter(|_| !r.seen);
             if (r.seen || !r.paused)
                 && let Some(p) = &r.player
             {
                 p.set_size(size);
             }
         }
+        self.films().into_iter().for_each(|n| self.film_place(n));
     }
 
     /// What the element shows. `poster` finds its picture, when there is one.
@@ -872,17 +878,22 @@ impl Page {
     pub(super) fn films_laid(&mut self) {
         for n in self.films() {
             self.see(n);
-            // The first picture is made before anybody has painted the film, so it needn't be made again for that.
-            if !self.known_reel(n).is_some_and(|r| r.player.is_some() && !r.seen && r.last.shown == 0) {
-                continue;
-            }
-            let (Some((_, area)), Some((x, y))) = (self.hole(n), self.corner(n)) else { continue };
-            if x < self.size.0 && x + area.w() > 0.0 && y < self.size.1 && y + area.h() > 0.0 {
-                let size = ((area.w() * self.ratio) as u32, (area.h() * self.ratio) as u32);
-                let r = self.reel(n);
-                r.seen = true;
-                r.player.iter().for_each(|p| p.set_size(size));
-            }
+            self.film_place(n);
+        }
+    }
+
+    /// The first picture is made a little before anybody can see the film, and in the right size at once. Films further away wait.
+    fn film_place(&mut self, n: NodeId) {
+        if !self.known_reel(n).is_some_and(|r| r.player.is_some() && !r.seen && r.last.shown == 0) {
+            return;
+        }
+        let (Some((_, area)), Some((x, y))) = (self.hole(n), self.corner(n)) else { return };
+        let (w, h) = self.size;
+        if x < w && x + area.w() > 0.0 && y < 2.0 * h && y + area.h() > -h {
+            let size = ((area.w() * self.ratio) as u32, (area.h() * self.ratio) as u32);
+            let r = self.reel(n);
+            r.seen = true;
+            r.player.iter().for_each(|p| p.set_size(size));
         }
     }
 
