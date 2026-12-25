@@ -14,6 +14,7 @@
 use super::paint::{Colours, Painter, Plane};
 use crate::demux::{Codec, Micros};
 use std::{
+    cell::Cell,
     ffi::{CStr, CString, c_char, c_int, c_void},
     mem::transmute_copy,
     ptr::{null, null_mut},
@@ -212,6 +213,7 @@ pub struct Decoder {
     frame: Ptr,
     scaler: Ptr,
     painter: Painter,
+    hurries: Cell<bool>,
 }
 
 // SAFETY: FFmpeg's objects may be used from any thread, one at a time, which `&mut` guarantees.
@@ -230,7 +232,7 @@ impl Decoder {
             if codec.is_null() {
                 return None;
             }
-            let d = Decoder { lib: lib.clone(), context: (f.avcodec_alloc_context3)(codec), packet: (f.av_packet_alloc)(), frame: (f.av_frame_alloc)(), scaler: null_mut(), painter: Painter::default() };
+            let d = Decoder { lib: lib.clone(), context: (f.avcodec_alloc_context3)(codec), packet: (f.av_packet_alloc)(), frame: (f.av_frame_alloc)(), scaler: null_mut(), painter: Painter::default(), hurries: Cell::default() };
             if d.context.is_null() || d.packet.is_null() || d.frame.is_null() {
                 return None;
             }
@@ -270,6 +272,13 @@ impl Decoder {
         // SAFETY: as above, and the result goes to a live number.
         unsafe { (self.lib.f.av_opt_get_int)(self.context, name.as_ptr(), 0, &mut v) };
         v
+    }
+
+    /// Whether the decoder should leave out pictures that no other picture needs.
+    pub fn hurry(&self, on: bool) {
+        if self.hurries.replace(on) != on {
+            self.set(c"skip_frame", if on { 8 } else { 0 });
+        }
     }
 
     /// Puts a packet in, or with `None` says that there are no more. `false` means that frames have to be taken out first.
@@ -333,9 +342,9 @@ pub struct Frame<'a> {
 }
 
 impl Frame<'_> {
-    /// Whether the decoder should leave out pictures that no other picture needs.
+    /// As [`Decoder::hurry`].
     pub fn hurry(&self, on: bool) {
-        self.d.set(c"skip_frame", if on { 8 } else { 0 });
+        self.d.hurry(on);
     }
 
     fn raw(&self) -> &RawFrame {

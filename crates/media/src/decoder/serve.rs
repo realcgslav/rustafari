@@ -155,6 +155,8 @@ fn decode(shared: &Shared, lib: &Arc<Ffmpeg>, lane: usize, mut each: impl FnMut(
     // At the end the decoder has to be woken up before it takes more.
     let mut ended = false;
     let mut length = 0;
+    // On the way from the last key picture to the place asked for, most pictures are needed by nobody.
+    let mut far = false;
     loop {
         let (work, turn, from) = next(shared, lane);
         match work {
@@ -183,6 +185,9 @@ fn decode(shared: &Shared, lib: &Arc<Ffmpeg>, lane: usize, mut each: impl FnMut(
                 if let Some(d) = &mut decoder {
                     if std::mem::take(&mut ended) {
                         d.flush();
+                    }
+                    if std::mem::replace(&mut far, !sound && time + long + 100_000 < from) || far {
+                        d.hurry(far);
                     }
                     let mut tries = 0;
                     while !shared.stale(lane, turn) && tries < 3 {
@@ -213,7 +218,6 @@ const ROUNDING: Micros = 100;
 fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
     let mut slots: [Option<Mapped>; SLOTS] = Default::default();
     let mut last = Instant::now();
-    let mut hurry = false;
     decode(shared, lib, 0, |d, turn, from, length| {
         while let Some(mut f) = d.frame() {
             let time = f.time().unwrap_or(from);
@@ -224,11 +228,7 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
             let mut s = shared.lock();
             // A computer that can't keep up shows fewer pictures, but those at the right time. Some are shown in any case.
             let late = s.now - time;
-            if std::mem::replace(&mut hurry, late > 100_000) != (late > 100_000) {
-                drop(s);
-                f.hurry(hurry);
-                s = shared.lock();
-            }
+            f.hurry(late > 100_000);
             if late > length.max(10_000) && last.elapsed() < Duration::from_millis(200) {
                 drop(s);
                 shared.answer(Answer::Late { turn });
