@@ -372,7 +372,7 @@ pub(crate) fn wait(w: &World, id: u64, limit: Option<Duration>) -> Option<Reply>
 /// Asks for a script and waits. With `stay` only the server asked may answer.
 fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
-    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, credentials: Credentials::Include, asks: false, redirects: if stay { Redirects::Near } else { Redirects::Follow }, urgent: false, flow: None });
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, own: stay, dest: if stay { "worker" } else { "script" }, credentials: Credentials::Include, asks: false, redirects: Redirects::Follow, urgent: false, flow: None });
     wait(w, id, None)?.ok()
 }
 

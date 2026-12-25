@@ -469,7 +469,7 @@ pub(crate) fn prepare(vm: &mut Vm, n: NodeId) -> R<()> {
             if attribute == Credentials::Include {
                 w.scripts.borrow_mut().trusting.insert(name.clone());
             }
-            load_module(vm, &name, "")?;
+            load_module(vm, &name, "", false)?;
             wait_module(vm, name, Waiter::Script(id))
         } else {
             let consent = world(vm).doc(|d| Credentials::of(d.attr(n, "crossorigin")));
@@ -634,7 +634,7 @@ fn resolve(vm: &mut Vm, spec: &str, referrer: &str) -> R<Url> {
 }
 
 /// Zaczyna pobieranie modułu, jeśli jeszcze go nie znamy.
-fn load_module(vm: &mut Vm, url: &str, ty: &str) -> R<()> {
+fn load_module(vm: &mut Vm, url: &str, ty: &str, dynamic: bool) -> R<()> {
     let w = world(vm);
     let key = module_key(url, ty);
     if w.scripts.borrow().modules.contains_key(&key) {
@@ -643,7 +643,7 @@ fn load_module(vm: &mut Vm, url: &str, ty: &str) -> R<()> {
     if let Some(u) = Url::parse(url) {
         w.scripts.borrow_mut().modules.insert(key, Entry::Loading);
         let credentials = if w.scripts.borrow().trusting.contains(url) { Credentials::Include } else { Credentials::Same };
-        net::module(vm, u, url.to_owned(), ty.to_owned(), credentials);
+        net::module(vm, u, url.to_owned(), ty.to_owned(), credentials, dynamic);
     }
     Ok(())
 }
@@ -700,7 +700,7 @@ fn settle_module(vm: &mut Vm, key: &str, m: ModuleId) -> R<()> {
                 if trusting {
                     w.scripts.borrow_mut().trusting.insert(u.clone());
                 }
-                load_module(vm, &u, &ty)?
+                load_module(vm, &u, &ty, false)?
             }
             Err(t) if t.is_termination() => return Err(t),
             Err(t) => {
@@ -796,7 +796,7 @@ fn wake(vm: &mut Vm) -> R<()> {
 fn import(vm: &mut Vm, req: rf_js::ImportRequest) -> R<()> {
     let u = resolve(vm, &req.specifier, &req.referrer)?;
     let url = Url { fragment: None, ..u }.to_string();
-    load_module(vm, &url, &req.kind)?;
+    load_module(vm, &url, &req.kind, true)?;
     wait_module(vm, module_key(&url, &req.kind), Waiter::Import(req.promise))
 }
 

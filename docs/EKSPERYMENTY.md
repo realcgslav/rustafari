@@ -2928,7 +2928,105 @@ In section 101 it was 45% against 20% at 720p, and 164% against 82% at 1080p60. 
 
 This doesn't say how it is in a window. There the others decode and compose with the graphics card, and all three also pay for showing the picture. Browsers in windows were not compared.
 
-## 124. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
+## 124. Who asks and what for, and a server that empties its data
+
+**`Sec-Fetch-*`.** Servers use these four headers to refuse requests forged by another site. We sent none. The reference was Chrome 159 with a local server on three origins (own, same site, foreign): 145 kinds of requests, with redirects between the origins, links, forms, scripts with and without a click, loading again and going back, frames, sandboxes and workers.
+
+| Compared kinds | Count |
+|---|---|
+| different before | 126 of 128 |
+| different now | 12 of 145 |
+
+The twelve that are left:
+
+| Kind | Ours | Chrome |
+|---|---|---|
+| WebSocket (2) | `websocket`, `empty`, as the specification says | nothing |
+| `<object>` and `<embed>` with a page (2) | first tried as a picture, then asked for as a page, so the server gets two requests | one request |
+| `SharedWorker`, `<track>`, the manifest (3) | not asked for at all | asked for |
+| the site icon after loading again (5) | kept | asked for again |
+
+- A redirect is remembered: own → foreign → own is `cross-site`. The page that typed the address is `none`, also after a redirect.
+- `Sec-Fetch-User` needs the reader's click within the last five seconds, or the reader's own act in our interface. It isn't sent when a page moves by itself.
+- They go only over connections nobody can listen to (HTTPS and the own computer), as the specification says. A page on a router gets none.
+- Our cache takes `Vary: Sec-Fetch-Dest` seriously, so things fetched ahead carry the same words as the later real request.
+- Three faults came out of the comparison. The parts of a sandboxed page were fetched ahead in the name of its server, with its cookies, and then once more without them. `location.reload()` repeated the request of whoever had led to the page. An outside drawing in `<use>` followed redirects to foreign servers.
+
+**`Clear-Site-Data`** emptied only cookies and logins. Now `"storage"` empties `localStorage`, `IndexedDB` and `sessionStorage` of all tabs, `"cache"` the cached answers, and `"*"` everything. It happens before anybody gets the answer, so the next script sees the empty storage. A server shown inside a page of another site can empty only what it keeps there. Requests without credentials change nothing. Thirteen steps on two origins gave the same results as Chrome. `"executionContexts"` and `"clientHints"` are ignored.
+
+**The two unknown causes from section 120** are both outside the browser:
+
+- *The row of the clinic.* The page chooses its layout by `screen.availWidth`, and Chrome without a window says 800 px, so it was Chrome that got the layout for phones. Read from the page's code and the numbers both browsers gave. A second run with a real screen got an empty page, so there is no direct proof. Comparisons now give Chrome a screen of 1920x1080.
+- *The shop's `undefined (reading 'prototype')`.* The page reads `window.HIncludeElement.prototype`, which nothing on it defines in the scripts we could read, catches the error itself and prints it. Any browser would.
+
+## 125. Session cookies last as long as the tabs
+
+A site that signs in with a cookie without a date forgot the reader at every start, even when the browser brought the last tabs back. Chrome and Firefox keep such cookies then. Now we do too, only with the setting "Last tabs".
+
+- They have a file of their own, `cookies-session`, with the same rules as the other: readable by the owner only, replaced whole, shared by several windows under a lock. Turning the setting off is then the removal of one file, and the start doesn't have to read anything to know that nothing was left.
+- *The setting on the disk decides at every save.* A window that still remembers "on" would otherwise bring the file back after another window has turned it off.
+- With the setting off nothing is noted or written. A file left by a run that ended badly goes away at the start, before any page.
+- "Cookies and site data", `Clear-Site-Data` and a server that takes a cookie back empty both files. Logins of HTTP Basic stay in memory only.
+- *What it costs the reader:* with "Last tabs" on, "until the browser closes" no longer means that. A site's own sign-out still works, and so does deleting cookies.
+
+## 126. The longest wait, and whatever can nest
+
+**Question.** The median wait for the wheel on wp.pl was fine, and yet once in every ride the page stood still for 0.1 to 0.9 s. What runs then? And after a page had nested the postponed wheel until the program died (section 117), what else can a page nest?
+
+**The longest wait on wp.pl** had four causes, each found from a trace of what was refused to the reader and why:
+
+- *The finished picture had lost its commands.* While a layout builds its boxes, the reader moves the picture of the layout before it (section 114). When a script asks for two layouts in a row, nobody has painted the first one, so it has no commands yet, and the whole second layout, 110 to 210 ms with all styles, passed with nothing to show. A background in SVG that had just arrived emptied the list too, at the very beginning of the layout. Now the commands are made before a layout that is going to be long, about 2 ms.
+- *A script was asked for a pause after a hundred native calls*, however long they took. A chain of small layouts of 5 to 10 ms each let nobody in for up to 0.4 s. A layout now tells the engine to ask at the next occasion.
+- *A frame under the mouse took the wheel over.* The wheel over a frame that scrolls has to wait for the end of a layout, and advertisements pass under the mouse all the time. As in Chrome, a gesture that scrolls the page goes on scrolling it until the fingers lift, the mouse moves or half a second passes. This also is what the reader expects.
+- *The wheel waited for what had been put off before it.* `catch_up` and the page's own listener came before the movement. A page that is already scrolling now moves first and hears about it afterwards. It can't stop a movement that it has let begin, as in Chrome.
+
+12 rounds by turns, `--drive`, consent dialog removed by a local script, load 14 to 22, ms:
+
+| | median wait | 95% | longest wait: median of rounds | highest |
+|---|---|---|---|---|
+| `ride 15 10` before | 13.7 | 28.2 | 252 | 616 |
+| now | 12.6 | 21.6 | 45 | 91 |
+| `ride 60 4` before | 11.0 | 27.9 | 64 | 250 |
+| now | 10.4 | 24.0 | 42 | 72 |
+
+What remains are 50 ms at the beginning of a layout with new sheets, before it builds its first box, and the first picture with new fonts.
+
+**What a page can nest.** 40 pages that call themselves through the browser's own code: clicks, events, focus, custom elements, frames, `document.write`, getters, sorting with a function that sorts, and so on. Scripts stop at the engine's own limit everywhere. Four things ended the whole program with a stack overflow: about 400 frames made by a function that calls itself for each of them, and 20,000 nested rules, `calc()` or `:not()` in CSS. Frames now go 64 deep, brackets in CSS 200. Conditions of `@supports` have the same limit. The page's scripts no longer run in the middle of drawing either: at the end of a glide, while a selection pulls the page, and when the window changes its size. A script that measured something there led back to the window that was being drawn, and that is a panic.
+
+Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s.
+
+**Ten minutes in a hidden window** on each page: fingers, held arrows, letters in the address bar and Home, 25 rounds. No crash and no panic in any of them.
+
+| | memory (PSS), start to end, MB | gap between pictures, fingers: median / 95% / worst, ms | held arrow | letter to picture |
+|---|---|---|---|---|
+| wp.pl | 114 → 175, still growing | 20.5 / 38.6 / 200 | 20.7 / 35.5 / 279 | 9.9 / 21.4 / 52 |
+| wp.pl, with the leak below closed | 111 → 150, still growing | 21.1 / 40.3 / 307 | 19.7 / 37.0 / 256 | 10.1 / 26.2 / 249 |
+| gazeta.pl | 178 → 479, level after about 4 minutes | 25.1 / 51.6 / 246 | 20.3 / 43.8 / 393 | 26.2 / 58.4 / 282 |
+| onet.pl | 208 → 389, level after about 5 minutes | 18.9 / 33.5 / 183 | 17.0 / 28.0 / 275 | 10.4 / 25.0 / 59 |
+| Wikipedia | 111 → 134, level after about 3 minutes | 16.8 / 35.6 / 244 | 12.4 / 47.2 / 247 | 13.7 / 119.8 / 292 |
+
+One run each at a load of 18 to 39, so the worst gaps are partly the machine's, and the two rows of wp.pl aren't a clean comparison. Gaps of 0.2 to 0.4 s are still there on every page.
+
+**In a hidden window**, `tools/window.py --ride`, six rides of 8 s by turns, machine with no idle time (load 28 to 40), medians of rounds, ms:
+
+| | gap: median / 95% / worst | wait: median / 95% / worst | highest wait |
+|---|---|---|---|
+| wp.pl before | 23.5 / 37.5 / 66.8 | 11.6 / 27.6 / 58.2 | 131 |
+| now | 19.5 / 31.5 / 50.2 | 9.9 / 24.2 / 44.0 | 74 |
+| onet.pl before | 21.6 / 40.0 / 70.3 | 10.6 / 29.0 / 60.1 | 88 |
+| now | 21.2 / 39.5 / 78.7 | 10.9 / 28.4 / 70.0 | 102 |
+
+wp.pl gains, onet.pl doesn't: its worst waits are, if anything, longer, within the spread of six rides. An empty window starts as before: first frame after 44 ms, 27.1 MB.
+
+**A leak of styles.** The cascade keeps computed styles for elements with the same rules and parent, and throws away those nobody uses. The key holds the parent's style, so one pass let go only of the innermost styles of an old branch. The limit then was set to twice of what was left and grew with every pass. An animated element makes a new branch in every frame. The cleaning now goes on until nothing more can go. The test holds more than 200 styles without it. On wp.pl it is only a small part of the growth: 136 MB after 15 rounds of arrows against 137. The heap of scripts isn't the rest: with a full collection every 5 s its live part stays at 15 to 16 MB, without one it swings between 18 and 33 MB, and memory grows in both cases (102 to 121 MB and 102 to 136 MB in 12 rounds). What the rest of the growth is, is still open.
+
+**Measurements that were wrong at first.**
+
+- *The traces themselves stopped the program.* They went to a file on a busy disk, and one write took up to 0.4 s, seemingly inside painting. They now go to a file in memory.
+- *Nobody saw programs die*, because their messages went to `/dev/null`. `tools/window.py` now says so and ends with an error.
+- *`ride` counts a movement as shown only by a picture after the whole wheel was handled*, also when an earlier one may already have had it. Part of the longest waits in the old version may be that, so the rides in the window below count more.
+
+## 127. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
 
 **The survey.** 24 pages (news, shops, maps, front pages of mail, video) were opened here and in Chromium, with the names a page
 touches counted there. Nothing was accepted, logged into or worked around; shops behind a wall against bots were left alone.
@@ -2985,7 +3083,10 @@ read past its end. Everything kept by box number was gone through:
 
 Focus, selection, `reveal`, offsets, the drag of a scrollbar and frames go by node. A test now does random things to random pages:
 scripts ask for places, change, shrink, focus, select and scroll, and the reader clicks, types, searches and lets the tab sleep.
-Without the clearing it fails in 3 of the first 100 seeds, in two readers of the table other than the one that crashed. FUZZRESULT
+Without the clearing it fails in 3 of the first 100 seeds, in two readers of the table other than the one that crashed. With it, one of 3,000
+seeds found another fault: a place in a text is a number of bytes, and when a page replaced selected text by one with Polish
+letters, the place fell inside a letter and the browser crashed. Now it goes back to the letter that is there. After that 6,000 other seeds
+ran without a panic. The suite runs 60 (`SEEDS` and `FROM` choose others).
 
 ## Do zbadania
 

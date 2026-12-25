@@ -129,9 +129,9 @@ fn remove_item(vm: &mut Vm, a: Args) -> R {
 }
 fn clear(vm: &mut Vm, a: Args) -> R {
     let m = map(vm, a.this)?;
-    let all: Vec<Vec<u8>> = lock(&m).keys().cloned().collect();
-    all.iter().for_each(|k| _ = lock(&m).put(k, None));
-    if !all.is_empty() {
+    let had = lock(&m).len() > 0;
+    lock(&m).empty();
+    if had {
         let session = vm.host_data::<Data>(a.this).is_some_and(|d| d.1);
         windows::stored(vm, session, None, None, None);
     }

@@ -630,10 +630,10 @@ impl Page {
             if ["preload", "modulepreload"].iter().any(|r| rel.eq_ignore_ascii_case(r)) && l.preloaded.insert(n) {
                 l.notes.push(Note::Resource { node: n, ok: true });
                 if scripted
-                    && let Some((_, Some((href, (cors, credentials), rank)))) = lookahead::link(|a| doc.attr(n, a))
+                    && let Some((_, Some((href, (cors, credentials), rank, dest)))) = lookahead::link(|a| doc.attr(n, a))
                     && let Some(url) = base.join(href.trim()).filter(Url::is_http)
                 {
-                    wanted.push(Request { cors, credentials, rank, awaited: rank == rf_net::Rank::Now, within: within.clone(), ..Request::part(url, &sender) });
+                    wanted.push(Request { cors, credentials, rank, dest, awaited: rank == rf_net::Rank::Now, within: within.clone(), ..Request::part(url, &sender) });
                 }
             }
         }
@@ -644,6 +644,8 @@ impl Page {
     /// Zapamiętuje style z ekranu, zanim zniknie układ. Skrypt mógł dopisać przejście razem ze zmianą wartości.
     pub(super) fn note_styles(&mut self) {
         let Some(l) = &mut self.live else { return };
+        // The table of boxes goes with the layout too: focus is brought into view right after the new one is made.
+        l.boxes = None;
         let mut m = self.motion.borrow_mut();
         l.asked.1.drain().for_each(|(n, s)| m.remember(n, &s, true));
         for b in self.view.iter().filter(|_| self.dirty || self.reflow).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
@@ -1714,7 +1716,7 @@ impl Host for Stage {
     fn travel(&mut self, t: Travel) {
         let act = match t {
             Travel::Go { url, replace } => return self.leave(url.into(), Some("_self"), false, replace),
-            Travel::Reload => Act::Reload,
+            Travel::Reload => Act::Reload(self.active(false)),
             Travel::Step(n) => Act::Step(n),
             Travel::State { url, replace, scroll } => {
                 self.0.url = url.clone();
@@ -1750,9 +1752,9 @@ impl Host for Stage {
                 let to = |p: &Page, url: Url| Request { from: Some(p.sender()), ..url.into() };
                 let order = match order {
                     // Like any tab, it takes an action of the user.
-                    Order::Open(url) if self.0.may_open() && self.live_mut().gesture.take().is_some_and(|t| t.elapsed() <= GESTURE) => Order::Open(to(&self.0, url)),
+                    Order::Open(url) if self.0.may_open() && self.live_mut().gesture.take().is_some_and(|t| t.elapsed() <= GESTURE) => Order::Open(Request { activated: true, ..to(&self.0, url) }),
                     Order::Open(_) => return forget_tab(id),
-                    Order::Go(url) => Order::Go(to(&self.0, url)),
+                    Order::Go(url) => Order::Go(Request { activated: self.active(false), ..to(&self.0, url) }),
                     Order::Reload => Order::Reload,
                     Order::Focus => Order::Focus,
                     Order::Close => Order::Close,
@@ -1764,7 +1766,7 @@ impl Host for Stage {
                 if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {
                     return;
                 }
-                return self.leave(url.into(), None, true, false);
+                return self.leave(Request { activated: true, ..url.into() }, None, true, false);
             }
         };
         self.live_mut().acts.push(act);
@@ -1810,6 +1812,7 @@ impl Host for Stage {
 impl Stage {
     /// Przejście, o które poprosił skrypt.
     fn leave(&mut self, request: Request, target: Option<&str>, tab: bool, replace: bool) {
+        let request = Request { activated: request.activated || self.active(false), ..request };
         let act = self.0.leave_for(request, target, tab, replace);
         self.push(act);
     }

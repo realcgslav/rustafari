@@ -563,7 +563,7 @@ mod tests {
                  () => { const s = getSelection(), a = at(deep()), b = at(deep()); s.setBaseAndExtent(...a, ...b) }, () => getSelection().removeAllRanges(), () => { const r = new Range(); r.setStart(...at(deep())); r.setEnd(...at(deep())); CSS.highlights.set('x', new Highlight(r)) }, () => { if ('value' in n) n.value = words() }, () => { n.setSelectionRange?.(next(9), next(20)) },
                  () => n.animate({ opacity: [0, 1] }, 30), () => n.toggleAttribute('open'), () => n.toggleAttribute('disabled'), () => n.contentEditable = any(['true', 'false']), () => document.execCommand(any(['insertText', 'delete', 'bold', 'selectAll', 'undo']), false, 'zz'), () => location.hash = next(9),
                  () => { if (!n.shadowRoot && n.localName == 'div') n.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><p>shade</p>' }, () => n.shadowRoot && (n.shadowRoot.innerHTML = '<p>other</p>'), () => { new IntersectionObserver(() => ask(n)).observe(n); new ResizeObserver(() => { try { change() } catch {} }).observe(n) }][next(35)]() };
-            const failed = {}, turn = k => { while (all().length < 9) document.body.append(make()); for (let i = 0; i < k; i++) try { next(2) ? change() : ask(any(all())) } catch (e) { failed[e] = (failed[e] ?? 0) + 1 } };
+            const turn = k => { while (all().length < 9) document.body.append(make()); for (let i = 0; i < k; i++) try { next(2) ? change() : ask(any(all())) } catch {} };
             for (const e of ['focusin', 'blur', 'scroll', 'input', 'selectionchange', 'pointerdown', 'keydown']) document.addEventListener(e, () => next(4) || turn(2), true);
             turn(50);
             </script>";

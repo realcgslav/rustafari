@@ -189,7 +189,10 @@ impl Screen {
 
     fn take(me: &Rc<RefCell<Screen>>, b: &mut Browser, m: Msg) {
         match m {
-            Msg::Window(window, display) => me.borrow_mut().open(b, window, display),
+            Msg::Window(window, display) => {
+                me.borrow_mut().open(b, window, display);
+                Screen::resized(me, b);
+            }
             Msg::Event(WindowEvent::RedrawRequested) => {
                 me.borrow_mut().asked = false;
                 let outer = std::mem::replace(&mut me.borrow_mut().framing, true);
@@ -207,7 +210,6 @@ impl Screen {
         let surface = Surface::new(&context, window.clone()).expect("no window buffer");
         self.window = Some((surface, window));
         self.ask(b);
-        self.resized(b);
     }
 
     fn draw(&mut self, b: &mut Browser) {
@@ -239,12 +241,13 @@ impl Screen {
         self.clipboard.get_or_insert_with(|| Clipboard::new(window));
     }
 
-    fn resized(&mut self, b: &mut Browser) {
-        if let Some((_, w)) = &self.window {
-            let (s, k) = (w.inner_size(), w.scale_factor() as f32);
+    fn resized(me: &Rc<RefCell<Screen>>, b: &mut Browser) {
+        let now = me.borrow().window.as_ref().map(|(_, w)| (w.inner_size(), w.scale_factor() as f32, w.fullscreen().is_some()));
+        // The page's scripts run here, and they may need the window.
+        if let Some((s, k, full)) = now {
             b.resize((s.width as f32 / k, s.height as f32 / k), k);
             // The page hears about the full screen when its size is known already.
-            b.fill(w.fullscreen().is_some());
+            b.fill(full);
         }
     }
 
@@ -448,7 +451,7 @@ impl Screen {
             WindowEvent::Occluded(on) => b.cover(on),
             // The system's settings can only change while the user is somewhere else.
             WindowEvent::Focused(true) => b.recolor(system::dark()),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => me.borrow_mut().resized(b),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => Screen::resized(me, b),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
                 b.mods = Mods { ctrl: m.control_key(), shift: m.shift_key(), alt: m.alt_key() };
