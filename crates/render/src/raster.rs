@@ -894,8 +894,7 @@ impl Lower<'_> {
                             }
                         }
                         Picture::Film(f) if visible => {
-                            f.film.paint(tile.w(), tile.h());
-                            if let Some(still) = f.film.still() {
+                            if let Some(still) = f.film.paint(tile.w(), tile.h()) {
                                 let scale = (tile.w() / still.w as f32).max(tile.h() / still.h as f32);
                                 let texture = if scale < 0.5 { Texture::Ready(surface::shrunk(&still.pixels(), Rect::ALL, scale).0) } else { Texture::Film(still) };
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture });

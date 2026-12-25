@@ -27,6 +27,8 @@ pub struct Still {
     /// Gone once we have the pixels ourselves.
     lent: Mutex<Option<Arc<dyn Rows>>>,
     own: OnceLock<Arc<Pixels>>,
+    /// Whether it has ever been painted.
+    seen: AtomicBool,
     /// Left out of the painting, because whoever shows the frame takes the pixels from here, see [`crate::Frame::row`].
     pub(crate) aside: AtomicBool,
 }
@@ -79,12 +81,18 @@ pub struct Film {
     painted: AtomicU64,
     /// Whether a picture has come that nobody has painted yet.
     fresh: AtomicBool,
+    /// Pictures that gave way to the next one before they were painted: since the last painting, and all that should have been seen.
+    passed: AtomicU64,
+    missed: AtomicU64,
 }
 
 impl Film {
     pub fn show(&self, (w, h): (u32, u32), rows: Arc<dyn Rows>) {
-        let new = Arc::new(Still { w, h, lent: Mutex::new(Some(rows)), own: OnceLock::new(), aside: AtomicBool::new(false) });
+        let new = Arc::new(Still { w, h, lent: Mutex::new(Some(rows)), own: OnceLock::new(), seen: AtomicBool::new(false), aside: AtomicBool::new(false) });
         let old = self.picture.lock().unwrap().replace(new);
+        if old.as_ref().is_some_and(|o| !o.seen.load(Ordering::Relaxed)) {
+            self.passed.fetch_add(1, Ordering::Relaxed);
+        }
         self.fresh.store(true, Ordering::Relaxed);
         // Whoever has lent it does something when it comes back.
         drop(old);
@@ -114,8 +122,23 @@ impl Film {
         ((v >> 32) as u32, v as u32)
     }
 
-    pub(crate) fn paint(&self, w: f32, h: f32) {
+    /// The picture to paint in this size.
+    pub(crate) fn paint(&self, w: f32, h: f32) -> Option<Arc<Still>> {
         self.painted.store((w as u64) << 32 | h as u64, Ordering::Relaxed);
+        self.missed.fetch_add(self.passed.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+        let still = self.still()?;
+        still.seen.store(true, Ordering::Relaxed);
+        Some(still)
+    }
+
+    /// Nobody was looking, so the pictures since the last painting were not missed.
+    pub fn forgive(&self) {
+        self.passed.store(0, Ordering::Relaxed);
+    }
+
+    /// How many pictures came and went although the film was on the screen, because painting was too slow.
+    pub fn missed(&self) -> u64 {
+        self.missed.load(Ordering::Relaxed)
     }
 }
 

@@ -217,6 +217,10 @@ impl Agent {
         }
     }
 
+    pub fn is_hidden(&self) -> bool {
+        self.hidden.get()
+    }
+
     /// Whether a synchronous request got no answer only because nobody looked at the page.
     pub fn starved(&self) -> bool {
         self.starved.get()

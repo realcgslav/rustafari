@@ -641,6 +641,7 @@ impl Page {
     /// Compares what the player says with what it said before.
     pub(super) fn film_news(&mut self, n: NodeId) {
         let (looped, poster) = (self.doc.attr(n, "loop").is_some(), self.doc.attr(n, "poster").is_some());
+        let hidden = self.nest().is_some_and(|n| n.agent.get().is_some_and(|a| a.is_hidden()));
         let Some(r) = self.known_reel(n) else { return };
         if r.player.is_none() || r.error.is_some() {
             return;
@@ -733,6 +734,9 @@ impl Page {
         let poster = uncovered && poster;
         let fresh = r.show.film.is_fresh();
         let seen = r.seen;
+        if hidden {
+            r.show.film.forgive();
+        }
         if fresh {
             r.waiting.get_or_insert_with(Instant::now);
         }
@@ -844,6 +848,9 @@ impl Page {
         for r in self.media.iter_mut().flat_map(|m| m.reels.values_mut()) {
             let size = r.show.film.painted();
             r.seen = size != (0, 0);
+            if !r.seen {
+                r.show.film.forgive();
+            }
             r.waiting = r.waiting.filter(|_| !r.seen);
             if (r.seen || !r.paused)
                 && let Some(p) = &r.player
@@ -916,7 +923,7 @@ impl Page {
             seekable: Some(seekable).filter(|_| known || r.feed.as_ref().is_some_and(|f| f.live().is_some())).into_iter().filter(|r| r.1 > r.0).collect(),
             played: joined(r.played.clone()),
             error: r.error.clone(),
-            frames: (s.shown + s.dropped, s.dropped),
+            frames: (s.shown + s.dropped, s.dropped + r.show.film.missed().min(s.shown)),
             shown: seconds(s.drawn),
         }
     }
