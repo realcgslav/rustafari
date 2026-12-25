@@ -424,7 +424,8 @@ impl Vm {
     }
     /// Overwrites the value of an existing writable property.
     fn write_own(&mut self, o: ObjId, key: PropKey, loc: Loc, v: Value) -> JsResult<bool> {
-        let ob = &mut self.heap.objs[o.0];
+        let known = self.heap.stored(o, v);
+        let ob = self.heap.objs.open(known);
         match loc {
             Loc::Slot(s) => ob.slots[s as usize] = v,
             Loc::Elem(i) => match &mut ob.kind {
@@ -458,7 +459,8 @@ impl Vm {
             Kind::Array(_) | Kind::SlowArray(_) => self.array_index(key),
             _ => key.as_index(),
         };
-        let ob = &mut self.heap.objs[o.0];
+        let known = self.heap.stored(o, v);
+        let ob = self.heap.objs.open(known);
         if ob.flags & Obj::EXTENSIBLE == 0 {
             return Ok(false);
         }
@@ -545,7 +547,7 @@ impl Vm {
     }
     /// Changes the length of an array; `false` when an element that can't be deleted stood in the way.
     pub(crate) fn set_array_len(&mut self, o: ObjId, n: u32) -> bool {
-        let ob = &mut self.heap.objs[o.0];
+        let ob = self.heap.store(o, Value::UNDEFINED);
         if self_len(&ob.kind) == n {
             return true;
         }
@@ -801,7 +803,7 @@ impl Vm {
         }
         match p.loc {
             Loc::Slot(s) => self.heap.remove_prop(o, s),
-            Loc::Elem(i) => match &mut self.heap.objs[o.0].kind {
+            Loc::Elem(i) => match &mut self.heap.store(o, Value::EMPTY).kind {
                 Kind::Array(a) => a[i as usize] = Value::EMPTY,
                 Kind::Arguments(a) => {
                     a.elems[i as usize] = Value::EMPTY;

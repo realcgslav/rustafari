@@ -773,7 +773,7 @@ fn last_index_of(vm: &mut Vm, a: Args) -> JsResult {
 fn pop(vm: &mut Vm, a: Args) -> JsResult {
     let o = vm.to_object(a.this)?;
     if dense(vm, o)
-        && let Some(x) = items(vm, o)
+        && let Kind::Array(x) = &mut vm.heap.store(o, Value::EMPTY).kind
     {
         return Ok(x.pop().unwrap_or(Value::UNDEFINED).or_undefined());
     }
@@ -837,7 +837,7 @@ fn reverse(vm: &mut Vm, a: Args) -> JsResult {
 fn shift(vm: &mut Vm, a: Args) -> JsResult {
     let o = vm.to_object(a.this)?;
     if dense(vm, o)
-        && let Some(x) = items(vm, o)
+        && let Kind::Array(x) = &mut vm.heap.shuffle(o).kind
     {
         return Ok(if x.is_empty() { Value::UNDEFINED } else { x.remove(0).or_undefined() });
     }

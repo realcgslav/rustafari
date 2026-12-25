@@ -804,8 +804,9 @@ impl Vm {
         let start = Instant::now();
         let mut size = self.heap.step_size();
         if self.gc_stress {
+            self.heap.until = None;
             // Every size, from a single object to everything.
-            size = [1, 1, 200, 5_000, 100_000, usize::MAX][self.gc_gap as usize % 6];
+            size = [1, 1, 200, 5_000, 100_000, 100_000, 100_000, usize::MAX][self.gc_gap as usize % 8];
         }
         if !self.heap.sweep_step(size) {
             self.mark_step(size);
@@ -815,6 +816,7 @@ impl Vm {
     /// A whole collection on demand.
     pub fn collect_garbage(&mut self) {
         self.heap.forget_marking();
+        self.heap.until = None;
         self.mark_step(usize::MAX);
         while self.heap.sweep_step(usize::MAX) {}
     }
@@ -1987,7 +1989,7 @@ impl Vm {
         {
             self.heap.note_cached(before);
             self.heap.remember(ic, Ic { shape: before, slot, ..Ic::new(key) });
-            self.heap.objs[o.0].slots[slot as usize] = v;
+            self.heap.store(o, v).slots[slot as usize] = v;
             return Ok(());
         }
         let fields = self.heap.objs[o.0].slots.len();

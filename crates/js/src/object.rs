@@ -686,6 +686,13 @@ impl Table {
         };
         self.list[i..].iter().find(|e| !e.key.is_empty()).map(|e| (e.key, e.val, e.seq + 1))
     }
+    /// Shows up to `n` entries beginning with the number `at`. Returns the number at which the next part begins.
+    pub fn part(&self, at: u32, n: usize, mut f: impl FnMut(Value, Value)) -> Option<u32> {
+        let from = self.list.partition_point(|e| e.seq < at);
+        let part = &self.list[from..(from + n).min(self.list.len())];
+        part.iter().filter(|e| !e.key.is_empty()).for_each(|e| f(e.key, e.val));
+        (from + n < self.list.len()).then(|| self.list[from + n].seq)
+    }
     pub fn entries(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
         self.list.iter().filter(|e| !e.key.is_empty()).map(|e| (e.key, e.val))
     }
@@ -734,7 +741,6 @@ impl Kind {
             m.realm(r as usize);
         }
         match self {
-            Kind::Array(v) => m.values(v),
             Kind::Function(c) => {
                 c.tpl.trace(m);
                 m.env(c.env, h);
