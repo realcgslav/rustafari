@@ -21,7 +21,7 @@ mod widget;
 pub use damage::Patch;
 pub use data::{Numbers, path_data, points};
 pub use figure::{figure_path, outline};
-pub use hit::Hit;
+pub use hit::{Hit, Place};
 pub use list::{Effects, IDENTITY, Item, List, Matrix, Tiles, build, mul, nth};
 pub use offset::motion;
 pub use space::{about, css_transform, flat, origin};

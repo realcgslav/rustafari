@@ -208,6 +208,10 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/icons" => format!("<!doctype html><style>body {{ margin: 0; color: #0f0 }} svg {{ position: absolute; top: 0; width: 50px; height: 50px }}</style><svg><use href='/icons.svg#a' /></svg><svg style='left:50px;color:#00f'><use href='/icons.svg#a' /></svg>\
                             <svg style='left:100px'><use href='//localhost:{port}/icons.svg#a' /></svg><img src=/icons.svg style='position:absolute;left:150px;top:0;width:50px;height:50px'>").into(),
                         "/icons.svg" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><symbol id='a' viewBox='0 0 10 10'><path fill='currentColor' d='M0 0h10v10H0z'/></symbol><path fill='#f00' d='M0 0h10v10H0z'/></svg>".into(),
+                        "/carousel" => {
+                            let list: String = (0..6).map(|i| format!("<img loading=lazy src=/obraz/{i} style='flex:none;width:900px;height:300px'>")).collect();
+                            format!("<!doctype html><body style='margin:0;overflow:hidden'><div style='overflow:hidden'><div id=belt style='display:flex'>{list}</div></div><script></script>").into()
+                        }
                         "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
                         "/w-ramce" => INNER.into(),
@@ -1764,4 +1768,15 @@ fn a_script_waits_for_the_readers_answer() {
         b.answer_question("enough");
     });
     assert_eq!((out.as_str(), times.get()), ("false,false,false", 1));
+}
+
+#[test]
+fn a_carousel_moved_by_a_transform_gets_its_lazy_pictures() {
+    let (mut d, _, _) = open("/carousel");
+    run(&mut d, "wait");
+    let here = |d: &mut Driver| js(d, "[...document.images].map((i) => i.naturalWidth > 0 ? 1 : 0).join('')");
+    assert_eq!(here(&mut d), "111000");
+    js(&mut d, "belt.style.transform = 'translateX(-1800px)'; 0");
+    run(&mut d, "wait");
+    assert_eq!(here(&mut d), "111110");
 }

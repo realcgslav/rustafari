@@ -117,8 +117,8 @@ pub struct Page {
     images: HashMap<String, Option<Picture>>,
     /// Images with `loading=lazy` that are still far from the window.
     later: HashMap<String, Url>,
-    /// Boxes of those images and the areas they scroll with, until the next layout.
-    lazy: Option<Vec<(Id, u32)>>,
+    /// Boxes of those images and their places in the list, until the next layout.
+    lazy: Option<Vec<(Id, rf_render::Place)>>,
     /// Where the page was when lazy images were last looked for.
     passed: (f32, f32),
     /// Missing pictures that something other than an element's own content asked for, such as a background.
@@ -844,16 +844,18 @@ impl Page {
             let nodes: HashSet<NodeId> = self.later.keys().filter_map(|k| self.assumed.get(k)).flat_map(|a| a.keys().copied()).collect();
             let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_)) && b.node.is_some_and(|n| nodes.contains(&n)));
             let ids: HashSet<Id> = boxes.map(|(id, _)| id).collect();
-            let found = list.clips_of(&ids);
-            ids.into_iter().map(|id| (id, found.get(&id).copied().unwrap_or(0))).collect()
+            let mut found = list.places(&ids);
+            ids.into_iter().map(|id| (id, found.remove(&id).unwrap_or_default())).collect()
         });
-        let reached = |&&(id, clip): &&(Id, u32)| {
-            let (b, moved) = (&tree.boxes[id], list.clips[clip as usize].total);
+        let reached = |(id, place): &&(Id, rf_render::Place)| {
+            let b = &tree.boxes[*id];
+            // A carousel moves its pictures with a transform.
+            let r = list.in_window(place, Rect::new(b.x, b.y, b.w, b.h), self.scroll);
             let gap = |from: f32, len: f32, size: f32| (from - size).max(-from - len);
             // An image shown as its description has no place of its own.
-            matches!(b.kind, Kind::Inline | Kind::Break) || gap(b.x + moved.0 - self.scroll.0, b.w, self.size.0).max(gap(b.y + moved.1 - self.scroll.1, b.h, self.size.1)) < near
+            matches!(b.kind, Kind::Inline | Kind::Break) || gap(r.x0, r.w(), self.size.0).max(gap(r.y0, r.h(), self.size.1)) < near
         };
-        let close: HashSet<NodeId> = lazy.iter().filter(reached).filter_map(|&(id, _)| tree.boxes[id].node).collect();
+        let close: HashSet<NodeId> = lazy.iter().filter(reached).filter_map(|(id, _)| tree.boxes[*id].node).collect();
         if close.is_empty() {
             return;
         }
