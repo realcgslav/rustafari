@@ -334,6 +334,10 @@ impl Page {
 
     /// Skrypty mają się dowiedzieć o przewinięciu, a obserwatory sprawdzić, co widać.
     pub(crate) fn scrolled(&mut self, n: Option<NodeId>) {
+        // They learn about the window itself when the running one ends.
+        if self.told.is_some() && n.is_none() {
+            return;
+        }
         self.look();
         self.note(Note::Scroll(n));
     }
@@ -731,6 +735,7 @@ impl Page {
         };
         let Some((tree, list)) = &self.view else { return vec![] };
         let b = &tree.boxes[id];
+        let mut holder = id;
         let (rects, clip) = if matches!(b.kind, Kind::Inline | Kind::Break) {
             let mut clip = None;
             let mut out = Vec::new();
@@ -742,6 +747,7 @@ impl Page {
                         let (x, y, w, h) = tree.turn(i).rect((*x, *y, *w, *h));
                         out.push([x, y, w, h]);
                         clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(i)));
+                        holder = i;
                     }
                 }
             }
@@ -766,7 +772,9 @@ impl Page {
             })
             .collect();
         let t = list.clips[clip as usize].total;
-        let (dx, dy) = (t.0 - self.scroll.0, t.1 - self.scroll.1);
+        let (by, still) = list.carried(holder);
+        let page = if still { (0.0, 0.0) } else { self.scroll };
+        let (dx, dy) = (t.0 + by.0 - page.0, t.1 + by.1 - page.1);
         rects
             .into_iter()
             .map(|r| {
