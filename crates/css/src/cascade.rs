@@ -807,7 +807,15 @@ impl Cascade {
     pub fn forget(&mut self) {
         self.path.list.clear();
         if self.shared.len() > self.keep {
-            self.shared.retain(|_, s| Rc::strong_count(&s.0) > 1);
+            // A key holds the style of the parent, so a style that nobody uses lets go of its parent's only when it is gone.
+            // One pass would leave most of an old branch, and `keep` would grow with it every time.
+            loop {
+                let before = self.shared.len();
+                self.shared.retain(|_, s| Rc::strong_count(&s.0) > 1);
+                if self.shared.len() == before {
+                    break;
+                }
+            }
             self.shared.shrink_to_fit();
             self.layers.take();
             self.keep = 2 * self.shared.len() + 64;

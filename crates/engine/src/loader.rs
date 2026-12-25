@@ -724,8 +724,10 @@ impl Shared {
             Job::Image(..) | Job::Sprite(..) => {
                 let own = matches!(job, Job::Sprite(..));
                 let (Job::Image(url, (cors, credentials)) | Job::Sprite(url, (cors, credentials))) = job else { return None };
-                let r = send(Request { rank: Rank::Late, dest: "image", own, cors, credentials, ..part(url.clone()) });
-                let foreign = foreign(cors, r.as_ref());
+                let request = Request { rank: Rank::Late, dest: "image", own, cors, credentials, ..part(url.clone()) };
+                let strayed = request.foreign.clone();
+                let r = send(request);
+                let foreign = foreign(cors, r.as_ref()) || !cors && strayed.is_on();
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Ahead(ahead) => {

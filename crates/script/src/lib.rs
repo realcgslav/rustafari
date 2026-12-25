@@ -43,6 +43,7 @@ pub use flow::{Flow, Wire};
 pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Order, Play, Reply, Shared, Socket, Travel, find_frame, trustworthy};
 pub use rf_dom::NodeId;
+pub use rf_js::hurry;
 pub use scripts::preload;
 pub use timers::beat;
 pub use shelf::{forget_sites, forget_tab, keep_sites, place_of, site_changes, site_clearer, sites_changed, write_site};
