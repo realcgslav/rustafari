@@ -146,6 +146,54 @@ onclick = async () => {
   tell('state')((await navigator.permissions.query({ name: 'clipboard-write' })).state);
 };</script>";
 
+/// A page that signs in through other windows, and those windows.
+const WINDOWS: &str = "<!doctype html><title>Windows</title><button id=near>near</button> <button id=far>far</button> <button id=two>two</button> <button id=lone>lone</button> <button id=apart>apart</button>
+<form action=/pay method=post target=pay><input type=hidden name=sum value=5><button id=pay>pay</button></form>
+<script>const log = [], other = location.origin.replace('127.0.0.1', 'localhost'); let w; sessionStorage.kept = 'yes';
+const read = () => { try { return w.location.href.replace(location.origin, '') + ' ' + w.document.URL.length } catch (e) { return e.name } };
+addEventListener('message', (e) => log.push([e.origin === other ? 'other' : e.origin === origin ? 'own' : e.origin, e.source === w, e.data].join(' ')));
+addEventListener('storage', (e) => log.push(['storage', e.key, e.oldValue, e.newValue].join(' ')));
+new BroadcastChannel('all').onmessage = (e) => log.push('channel ' + e.data);
+near.onclick = () => { w = open('/window?near', 'near', 'popup'); };
+far.onclick = () => { w = open('', 'far'); log.push(read()); setTimeout(() => { w.location = other + '/window?far'; }); };
+two.onclick = () => { log.push([!!open('/window?1', 'a'), !!open('/window?2', 'b')].join()); };
+lone.onclick = () => { w = open(other + '/window-alone', 'alone'); };
+apart.onclick = () => { log.push('apart ' + open('/window?apart', '_blank', 'noopener')); };
+pay.onclick = () => { w = open('about:blank', 'pay'); };
+</script>";
+const WINDOW: &str = "<!doctype html><title>Window</title><input id=first><input id=field autofocus value=abc><script>
+const seen = () => { try { return opener.location.pathname } catch (e) { return e.name } }, state = [!!opener, name, sessionStorage.kept, opener && seen()].join();
+onmessage = (e) => { document.title = 'heard ' + e.data + ' ' + (e.source === opener); };
+const lead = () => { try { opener.location = '/zielona' } catch (e) { return e.name } };
+opener?.postMessage('for nobody', 'https://example.com'); opener?.postMessage('ready', '*');
+</script>";
+
+/// A page with a sign-in window of its own and a foreign frame, which gets the clicks at the top left.
+const HOSTESS: &str = "<!doctype html><title>Hostess</title><style>body { margin: 0 } iframe { position: absolute; left: 0; top: 0; width: 300px; height: 200px; border: 0 } #real { position: absolute; top: 300px }</style>
+<iframe id=f></iframe><button id=real>real</button><script>const log = []; let w;
+f.src = location.origin.replace('127.0.0.1', 'localhost') + location.search.slice(1);
+addEventListener('message', (e) => log.push(e.data + (e.source === f.contentWindow ? '' : ' from a window')));
+real.onclick = () => { w = open('/window?real', 'login'); };
+</script>";
+/// An advertisement that wants the sign-in window: the left half by a script, the right half by a form.
+const THIEF: &str = "<!doctype html><style>body { margin: 0 } button { position: absolute; top: 0; width: 100px; height: 100px }</style>
+<button id=a>a</button><form action=/false-form target=login><button style='left:150px'>b</button></form><script>a.onclick = () => { open('/false-script', 'login'); }</script>";
+/// A sign-in button that sites put in a frame, and the window it opens.
+const WIDGET: &str = "<!doctype html><style>body { margin: 0 } button { width: 200px; height: 100px }</style><button id=b>sign in</button><script>let w;
+const tell = (s) => parent.postMessage(s, '*');
+onmessage = (e) => { if (e.source === parent) tell('state ' + (w ? w.closed : 'none')); else tell('widget heard ' + e.data + ' ' + (e.source === w) + ' ' + (e.origin === origin)); };
+b.onclick = () => { w = open('/answers', 'answers'); };
+tell('at ' + location.search);
+</script>";
+const ANSWERS: &str = "<!doctype html><title>Answers</title><script>const seen = opener.location.pathname + opener.location.search; opener.postMessage('code', origin); opener.postMessage('not for you', origin.replace('localhost', '127.0.0.1'));</script>";
+/// The same foreign frame twice, and what a channel brings to it.
+const CHANNELS: &str = "<!doctype html><title>Channels</title><iframe id=one></iframe><iframe id=two></iframe><script>const log = [];
+for (const f of [one, two]) f.src = 'http://' + location.search.slice(1) + '/channel';
+addEventListener('message', (e) => log.push(e.data));
+const say = (s) => one.contentWindow.postMessage(s, '*');
+</script>";
+const CHANNEL: &str = "<!doctype html><script>const c = new BroadcastChannel('id'); c.onmessage = (e) => parent.postMessage('heard ' + e.data, '*'); onmessage = (e) => c.postMessage(e.data); parent.postMessage('ready', '*');</script>";
+
 /// A canvas with pictures from the same and from another site.
 const CANVAS: &str = "<!doctype html><title>Płótno</title><body style='margin:0'>
 <canvas id=c width=200 height=100 style='position:absolute;left:0;top:0;width:400px'></canvas><canvas id=e></canvas>
@@ -182,7 +230,11 @@ przycisk.onclick = () => tajny.click();</script>";
 
 /// The test server: its address and the list of requests it got, with their bodies.
 fn server() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    server_at("127.0.0.1:0")
+}
+
+fn server_at(address: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(address).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let port = listener.local_addr().unwrap().port();
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -251,6 +303,15 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/named" => "window.got = 'yes'".into(),
                         "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
+                        "/windows" => WINDOWS.into(),
+                        p if p.starts_with("/hostess") => HOSTESS.into(),
+                        "/thief" => THIEF.into(),
+                        p if p.starts_with("/widget") => WIDGET.into(),
+                        "/answers" => ANSWERS.into(),
+                        "/plain" => "<!doctype html><p>No scripts here".into(),
+                        p if p.starts_with("/channels") => CHANNELS.into(),
+                        "/channel" => CHANNEL.into(),
+                        p if p.starts_with("/window") => WINDOW.into(),
                         "/w-ramce" => INNER.into(),
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
@@ -291,6 +352,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     let extra = match path.as_str() {
                         "/raport" => "Content-Disposition: attachment; filename=\"../../raport roczny.csv\"\r\n",
                         "/guard-closed" => "Permissions-Policy: camera=(), clipboard-write=()\r\n",
+                        "/window-alone" => "Cross-Origin-Opener-Policy: same-origin\r\n",
                         "/ciastka" => "Set-Cookie: trwale=1; Max-Age=1000\r\nSet-Cookie: sesja=1\r\n",
                         _ => "",
                     };
@@ -1184,6 +1246,128 @@ fn movement_in_a_frame_and_on_a_canvas() {
     run(&mut d, "js x.fillStyle = '#00f'; x.fillRect(0, 0, 100, 100); f.contentDocument.body.style.background = '#ff0'; 1");
     run(&mut d, "watch 0.2");
     assert_eq!([d.pixel((50.0, top + 50.0)), d.pixel((25.0, top + 125.0))], [0x0000FF, 0xFFFF00]);
+}
+
+#[test]
+fn a_page_and_the_window_it_opened_talk() {
+    let ((base, seen), place) = (server(), Place::new("windows"));
+    let mut d = place.driver();
+    let log = |d: &mut Driver| d.browser.eval("log.splice(0).join('; ')").unwrap();
+    run(&mut d, &format!("open {base}/windows\nwait\njs near.onclick(); String(w)"));
+    assert_eq!((d.browser.tabs.len(), d.browser.eval("String(w)").unwrap().as_str()), (1, "null"), "only the reader's click opens a window");
+    // The same origin: its address can be read, and nothing else of it.
+    run(&mut d, "click #near\nwait");
+    assert_eq!(d.browser.tabs.len(), 2);
+    assert_eq!(d.browser.eval("state").unwrap(), "true,near,yes,/windows");
+    assert_eq!(d.browser.eval("document.activeElement.id + field.selectionStart").unwrap(), "field0");
+    run(&mut d, "js localStorage.x = 1; localStorage.x = 1; localStorage.x = 2; delete localStorage.x; sessionStorage.x = 1; new BroadcastChannel('all').postMessage('hi'); 1");
+    run(&mut d, "key Ctrl+1\nwait\nwatch 0.3");
+    assert_eq!(log(&mut d), "own true ready; storage x  1; storage x 1 2; storage x 2 ; channel hi");
+    assert!(d.browser.eval("read()").unwrap().starts_with("/window?near "));
+    run(&mut d, "js w.postMessage('you', origin); w.postMessage('nobody', other); 1\nkey Ctrl+2\nwatch 0.3");
+    assert_eq!(d.browser.eval("document.title").unwrap(), "heard you true");
+    run(&mut d, "js window.close(); 1\nwatch 0.3");
+    assert_eq!((d.browser.tabs.len(), d.browser.eval("w.closed").unwrap().as_str()), (1, "true"));
+    // Another origin tells only that it is there, and can't lead its opener anywhere.
+    run(&mut d, "click #far\nwatch 0.5\nwait");
+    assert_eq!(d.browser.eval("state + lead()").unwrap(), "true,far,,SecurityErrorSecurityError");
+    run(&mut d, "key Ctrl+1\nwatch 0.3");
+    assert_eq!(log(&mut d), "about:blank 11; other true ready");
+    assert_eq!(d.browser.eval("read() + w.closed").unwrap(), "SecurityErrorfalse");
+    run(&mut d, "js w.close(); 1\nwatch 0.3");
+    assert_eq!(d.browser.tabs.len(), 1);
+    // A click opens one window, and a form can go to it.
+    run(&mut d, "click #two\nwait\njs window.close(); 1\nwatch 0.3");
+    assert_eq!(log(&mut d), "true,false; own false ready");
+    run(&mut d, "click #pay\nwait\nwatch 0.3");
+    assert_eq!(d.browser.tabs.len(), 2);
+    assert!(seen.lock().unwrap().iter().any(|r| r == "POST /pay sum=5"));
+    run(&mut d, "key Ctrl+w\nwait");
+    // Nobody can be reached who doesn't want it.
+    run(&mut d, "click #apart\nwait");
+    assert_eq!(d.browser.eval("state").unwrap(), "false,,,");
+    run(&mut d, "js window.close(); 1\nwatch 0.2");
+    assert_eq!(d.browser.tabs.len(), 2, "a script closes only what a script has opened to talk to");
+    run(&mut d, "key Ctrl+w\nwait\nclick #lone\nwait");
+    assert_eq!(d.browser.eval("state").unwrap(), "false,alone,,");
+    run(&mut d, "key Ctrl+1\nwait");
+    assert_eq!((log(&mut d).as_str(), d.browser.eval("w.closed").unwrap().as_str()), ("apart null", "true"));
+}
+
+#[test]
+fn a_foreign_frame_does_not_get_the_window_of_its_page() {
+    let ((base, seen), place) = (server(), Place::new("thief"));
+    let mut d = place.driver();
+    run(&mut d, &format!("open {base}/hostess?/thief\nwait\nclick #real\nwait\nkey Ctrl+1\nwait"));
+    let top = d.browser.top();
+    for (x, false_page) in [(50.0, "/false-script"), (200.0, "/false-form?")] {
+        run(&mut d, &format!("click {x} {}\nwait\nwatch 0.3", top + 50.0));
+        assert!(seen.lock().unwrap().iter().any(|r| r == &format!("GET {false_page}")), "the click has reached the frame");
+        let real = d.browser.tabs.iter().filter(|t| t.url() == format!("{base}/window?real")).count();
+        assert_eq!((real, d.browser.tabs.len()), (1, 3), "{false_page} comes in a window of its own");
+        run(&mut d, "key Ctrl+w\nwait\nkey Ctrl+1\nwait");
+    }
+    // The page itself still leads its window.
+    run(&mut d, "js w.location = '/window?next'; 1\nwait\nwatch 0.3");
+    assert!(d.browser.tabs.iter().any(|t| t.url() == format!("{base}/window?next")));
+}
+
+#[test]
+fn a_window_opened_by_a_frame_answers_the_frame() {
+    let ((base, _), place) = (server(), Place::new("widget"));
+    let mut d = place.driver();
+    let log = |d: &mut Driver| d.browser.eval("log.splice(0).join('; ')").unwrap();
+    run(&mut d, &format!("open {base}/hostess?/widget?1\nwait"));
+    let top = d.browser.top();
+    run(&mut d, &format!("click 50 {}\nwait", top + 50.0));
+    assert_eq!(d.browser.eval("seen").unwrap(), "/widget?1", "the opener is the frame, not the page around it");
+    run(&mut d, "key Ctrl+1\nwait\nwatch 0.3");
+    assert_eq!(log(&mut d), "at ?1; widget heard code true true");
+    run(&mut d, "js f.contentWindow.postMessage('', '*'); 1\nwatch 0.3");
+    assert_eq!(log(&mut d), "state false");
+    // The window may lead the frame, which is of its origin, and the page around it stays.
+    run(&mut d, "key Ctrl+2\njs opener.location = '/widget?2'; 1\nkey Ctrl+1\nwatch 0.5\nwait");
+    assert_eq!((log(&mut d), url(&d)), ("at ?2".into(), format!("{base}/hostess?/widget?1")));
+    // It is still the same frame, until it goes away.
+    run(&mut d, "key Ctrl+2\nwait\njs opener.postMessage('again', origin); 1\nkey Ctrl+1\nwatch 0.3");
+    assert_eq!(log(&mut d), "widget heard again false true");
+    // So does one that leads a page without scripts of its own. The page around the frame never moves instead of it.
+    run(&mut d, "js f.src = new URL('/plain', f.src); 1\nwatch 0.3\nkey Ctrl+2\nwait");
+    assert_eq!(d.browser.eval("opener.location.pathname").unwrap(), "/plain");
+    run(&mut d, "js opener.location = '/widget?3'; 1\nkey Ctrl+1\nwatch 0.5\nwait");
+    assert_eq!((log(&mut d), url(&d)), ("at ?3".into(), format!("{base}/hostess?/widget?1")));
+    run(&mut d, "js f.remove(); 1\nkey Ctrl+2\nwait");
+    assert_eq!(d.browser.eval("String(opener)").unwrap(), "null");
+}
+
+/// Otherwise a frame that many sites embed could tell that the same reader visits them all.
+#[test]
+fn channels_of_a_foreign_frame_stay_on_one_site() {
+    let ((base, _), (far, _), place) = (server(), server_at("127.0.0.2:0"), Place::new("channels"));
+    let far = far.strip_prefix("http://").unwrap();
+    let mut d = place.driver();
+    let log = |d: &mut Driver| d.browser.eval("log.splice(0).join('; ')").unwrap();
+    run(&mut d, &format!("open {base}/channels?{far}\nwait\nkey Ctrl+t\nopen {}/channels?{far}\nwait\nwatch 0.3", base.replace("127.0.0.1", "localhost")));
+    assert_eq!(log(&mut d), "ready; ready");
+    run(&mut d, "js say('second'); 1\nwatch 0.3");
+    assert_eq!(log(&mut d), "heard second", "on its own site the other frame hears it");
+    run(&mut d, "key Ctrl+1\nwait\nwatch 0.3");
+    assert_eq!(log(&mut d), "ready; ready");
+    run(&mut d, "js say('first'); 1\nwatch 0.3");
+    assert_eq!(log(&mut d), "heard first");
+    run(&mut d, "key Ctrl+2\nwatch 0.3");
+    assert_eq!(log(&mut d), "");
+}
+
+#[test]
+fn a_field_keeps_its_caret() {
+    let place = Place::new("caret");
+    let mut d = place.driver();
+    run(&mut d, "open data:text/html,<!doctype html><input id=a value=abcdef><button id=b>b</button><script>b.onclick = () => { a.type = 'text'; a.focus(); }</script>");
+    run(&mut d, "click #a\nkey Home\nkey Right\nkey Right\nkey Shift+Right\nclick #b");
+    assert_eq!(d.browser.eval("[document.activeElement.id, a.selectionStart, a.selectionEnd].join()").unwrap(), "a,2,3");
+    run(&mut d, "type X\njs b.focus(); a.setSelectionRange(1, 1); a.focus(); 1\ntype Y");
+    assert_eq!(d.browser.eval("a.value").unwrap(), "aYbXdef");
 }
 
 #[test]

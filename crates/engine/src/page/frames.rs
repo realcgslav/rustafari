@@ -19,7 +19,7 @@ use rf_dom::{Document, NodeId};
 use rf_layout::Kind;
 use rf_net::{Request, Response, Url, site};
 use rf_render::{Inner, Rect, Seen, View, wide};
-use rf_script::{Agent, Frame, Note, Shared, find_frame, is_host};
+use rf_script::{Agent, Frame, Note, Order, Shared, enter_frame, find_frame, frame_gone, is_host, named_window};
 use rf_text::Fonts;
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -239,6 +239,12 @@ impl Drop for Nest {
     }
 }
 
+impl Drop for Nook {
+    fn drop(&mut self) {
+        frame_gone(self.id);
+    }
+}
+
 impl Nest {
     pub fn agent(&self) -> &Rc<Agent> {
         self.agent.get_or_init(|| Agent::new(console()))
@@ -438,6 +444,7 @@ impl Nook {
 
     fn close(&self) {
         self.closed.set(true);
+        frame_gone(self.id);
         self.wait.take();
         self.retire();
         if let Some(nest) = self.nest.upgrade() {
@@ -594,9 +601,9 @@ impl Nook {
         let fonts = up.as_ref().and_then(|n| n.peek(|p| p.fonts.as_ref().map(|f| Rc::new(f.for_page()))));
         let frames = Frames { me: self.me.clone(), cell: Weak::new(), root: None, origin, site: local.then(|| heir.site.clone()), base: local.then(|| heir.base.clone()), rules, within: self.within.clone(), grab: None, over: None };
         let scripted = read.trusted && rules.scripts && rf_script::preload(&read.html);
-        let copying = read.copying;
+        let (copying, alone) = (read.copying, read.alone);
         let mut page = Page::new(read.url, if scripted { Document::default() } else { rf_html::page(&read.html, read.xml) }, number());
-        (page.fonts, page.frames, page.copying) = (fonts, Some(Box::new(frames)), copying);
+        (page.fonts, page.frames, page.copying, page.alone) = (fonts, Some(Box::new(frames)), copying, alone);
         let referrer = referrer(&heir.from, &page.url);
         self.shows.set(page.id);
         self.own.set(rules);
@@ -616,6 +623,7 @@ impl Nook {
             }
             self.with(|p| p.settle_in(&nest.loader));
         }
+        self.peek(|p| enter_frame(self.id, &p.url, &p.origin(), p.runtime().as_ref()));
     }
 
     fn replace_page(&self, page: Page) {
@@ -647,8 +655,8 @@ impl Nook {
         if local && !self.lazy.get() {
             let wait = self.wait.take().unwrap();
             let read = match &wait.source {
-                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, xml: false, modified: None, copying: None },
-                _ => Read { url: about("blank"), html: String::new(), trusted: true, xml: false, modified: None, copying: None },
+                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, xml: false, modified: None, copying: None, alone: false },
+                _ => Read { url: about("blank"), html: String::new(), trusted: true, xml: false, modified: None, copying: None, alone: false },
             };
             self.install(read, wait);
         }
@@ -1522,6 +1530,9 @@ impl Page {
         let base = || self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.is_html(n, "base") && self.doc.attr(n, "target").is_some()).and_then(|n| self.doc.attr(n, "target"));
         let target = target.or_else(|| if self.has_kids() || self.nested() { base() } else { None }).unwrap_or_default();
         let tab = tab || target.eq_ignore_ascii_case("_blank");
+        if let Some(id) = self.nest().and_then(|n| named_window(n.tab.get().0, &self.origin(), target)) {
+            return Act::Window(id, Order::Go(Request { from: Some(self.sender()), ..request }));
+        }
         let Some(nook) = self.nook().filter(|_| self.has_kids() || self.nested()) else { return Act::Go { request, tab, replace } };
         let request = Request { from: Some(self.sender()), ..request };
         let to = if tab { None } else { find_frame(nook.clone(), target) };
@@ -1553,6 +1564,11 @@ impl Page {
         }
     }
 
+    /// Whether `sandbox` lets the page open windows.
+    pub(super) fn may_open(&self) -> bool {
+        self.rules().popups
+    }
+
     /// Prośby ramek do karty. Zapamiętuje też, które wpisy historii należą do samej strony.
     pub(super) fn nest_acts(&mut self, own: &[Act]) -> Vec<Act> {
         let Some(nest) = self.nest() else { return vec![] };
@@ -1562,6 +1578,7 @@ impl Page {
 
     /// Karta dopisała wpis dla fragmentu tej strony.
     pub fn jumped(&mut self) {
+        self.tell_address();
         if let Some(nest) = self.nest() {
             nest.trail(Past::Own);
         }

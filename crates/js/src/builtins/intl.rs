@@ -2149,7 +2149,7 @@ pub(crate) fn init(vm: &mut Vm) {
                 let list: Vec<&str> = match k.as_str() {
                     "calendar" => CALENDARS.to_vec(),
                     "collation" => vec!["phonebk"],
-                    "currency" => vec!["CHF", "CZK", "EUR", "GBP", "JPY", "PLN", "UAH", "USD"],
+                    "currency" => names::currencies(),
                     "numberingSystem" => locale::entries(Table::Digits).map(|d| d.0).collect(),
                     "timeZone" => {
                         zones = crate::tz::names(false);

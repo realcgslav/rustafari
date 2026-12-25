@@ -4,6 +4,7 @@ use crate::{
     host::Reply,
     locks::{self, News},
     messages::{self, Letter, Load},
+    windows::{self, Stored},
     events,
     world::{R, World, world, wrap},
 };
@@ -43,6 +44,8 @@ enum Task {
     Call(Value, Vec<Value>),
     /// A message to the window.
     Mail(Letter),
+    /// Another page changed a storage.
+    Stored(Stored),
     /// Something waits for the port with this number.
     Parcel(u32),
     /// A message to a channel, with the origin of the sender.
@@ -110,6 +113,9 @@ impl Timers {
     }
     pub fn mail(&mut self, l: Letter) {
         self.tasks.push_back(Task::Mail(l));
+    }
+    pub fn stored(&mut self, s: Stored) {
+        self.tasks.push_back(Task::Stored(s));
     }
     pub fn parcel(&mut self, port: u32) {
         self.tasks.push_back(Task::Parcel(port));
@@ -210,6 +216,7 @@ pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
     match next {
         Some(Task::Call(f, args)) => return crate::enter(vm, |vm| vm.call(f, Value::UNDEFINED, &args).map(drop)).map(|_| true),
         Some(Task::Mail(l)) => return messages::deliver(vm, l).map(|_| true),
+        Some(Task::Stored(s)) => return windows::heard(vm, s).map(|_| true),
         Some(Task::Parcel(port)) => return messages::receive(vm, port).map(|_| true),
         Some(Task::Cast(channel, load, origin)) => return messages::heard(vm, channel, load, &origin).map(|_| true),
         Some(Task::Lock(id, news, note)) => return locks::heard(vm, id, news, &note).map(|_| true),

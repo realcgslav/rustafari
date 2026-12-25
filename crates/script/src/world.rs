@@ -204,6 +204,15 @@ pub(crate) enum Stage {
     Painted,
 }
 
+impl Drop for World {
+    /// Other tabs must not go on writing to a page that left with its whole engine.
+    fn drop(&mut self) {
+        if let Some(i) = self.inbox.get() {
+            crate::messages::close_box(i);
+        }
+    }
+}
+
 impl World {
     pub(crate) fn new(vm: &mut Vm, host: Shared, agent: &Rc<Agent>, realm: RealmId) -> World {
         let keys = Keys {

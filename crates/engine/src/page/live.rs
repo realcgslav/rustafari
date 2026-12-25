@@ -16,7 +16,7 @@ use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Credentials, Request, Url};
 use rf_render::{Picture, Surface, css_transform};
-use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Reply, Runtime, Socket, Travel};
+use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Order, Reply, Runtime, Socket, Travel, enter_window, forget_tab, window_moved, window_name};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -159,8 +159,19 @@ impl Page {
         if let Some(n) = self.nest() {
             n.tab.set((tab, past as u32));
         }
+        if let Some(n) = self.nook() {
+            n.rename(&window_name(tab));
+        }
+        enter_window(tab, &self.url, &self.origin(), self.alone, self.runtime().as_ref());
         if let (Some(l), Some(f)) = (&mut self.live, from) {
             l.referrer = referrer(f, &self.url);
+        }
+    }
+
+    /// Other windows of the same origin may read where this one is.
+    pub(super) fn tell_address(&self) {
+        if let (Some(n), Some(k)) = (self.nest(), self.nook()) {
+            window_moved(n.tab.get().0, self.nested().then(|| k.id()), &self.url);
         }
     }
 
@@ -401,6 +412,23 @@ impl Page {
         self.free_sound();
         if let Some(l) = &mut self.live {
             (l.gesture, l.apart, l.acted) = (Some(Instant::now()), apart, true);
+        }
+    }
+
+    /// Gives the focus to the first element with `autofocus` that can take it, unless something has it already.
+    pub(crate) fn autofocus(&mut self) {
+        if self.settled_focus || self.nested() || self.doc.names.get("autofocus").is_none() {
+            return;
+        }
+        if self.state.focus.is_some() || self.url.fragment.is_some() {
+            self.settled_focus = true;
+            return;
+        }
+        let all: Vec<NodeId> = self.doc.descendants(NodeId::ROOT).filter(|&n| self.doc.attr(n, "autofocus").is_some() && self.focusable(n)).collect();
+        if let Some(n) = all.into_iter().find(|&n| self.box_id(n).is_some()) {
+            self.settled_focus = true;
+            self.set_focus(Some(n), true);
+            self.reveal = Some(n);
         }
     }
 
@@ -1426,6 +1454,7 @@ impl Host for Stage {
             return;
         }
         p.set_field(n, |d| d.set_value(n, v.to_owned()));
+        p.doc.choose(n, v.len(), v.len());
         if p.state.focus == Some(n) {
             p.reset_edit();
         }
@@ -1441,7 +1470,10 @@ impl Host for Stage {
     }
     fn selection(&self, n: NodeId) -> (usize, usize) {
         let e = self.0.edit.as_ref().filter(|_| self.0.state.focus == Some(n));
-        e.map_or((0, 0), |e| (e.range().start, e.range().end))
+        e.map_or_else(|| {
+            let (from, to) = self.0.doc.chosen(n);
+            (from.min(to), from.max(to))
+        }, |e| (e.range().start, e.range().end))
     }
     fn set_selection(&mut self, n: NodeId, from: usize, to: usize) {
         let p = &mut self.0;
@@ -1451,6 +1483,8 @@ impl Host for Stage {
             e.go(from, false);
             e.go(to, true);
             p.repaint = true;
+        } else {
+            p.doc.choose(n, from, to);
         }
     }
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
@@ -1591,6 +1625,7 @@ impl Host for Stage {
             Travel::Step(n) => Act::Step(n),
             Travel::State { url, replace, scroll } => {
                 self.0.url = url.clone();
+                self.0.tell_address();
                 if scroll {
                     self.0.fresh();
                     match self.0.url.fragment {
@@ -1618,6 +1653,19 @@ impl Host for Stage {
                 Act::Pick(n)
             }
             Travel::Copy(text) => Act::Copy(text),
+            Travel::Window(id, order) => {
+                let to = |p: &Page, url: Url| Request { from: Some(p.sender()), ..url.into() };
+                let order = match order {
+                    // Like any tab, it takes an action of the user.
+                    Order::Open(url) if self.0.may_open() && self.live_mut().gesture.take().is_some_and(|t| t.elapsed() <= GESTURE) => Order::Open(to(&self.0, url)),
+                    Order::Open(_) => return forget_tab(id),
+                    Order::Go(url) => Order::Go(to(&self.0, url)),
+                    Order::Reload => Order::Reload,
+                    Order::Focus => Order::Focus,
+                    Order::Close => Order::Close,
+                };
+                Act::Window(id, order)
+            }
             Travel::Open(url) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
                 if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {
