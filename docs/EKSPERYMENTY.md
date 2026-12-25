@@ -3225,3 +3225,9 @@ The bytes given to a `SourceBuffer` are taken apart in the browser's own process
 - A frame of length zero where playing should start panicked (`clamp` with its limits reversed).
 - Frames without data didn't count towards the limit of memory, so a table of a few bytes could describe half a million of them for free. Each now costs 160 bytes, and there is a limit inside one `appendBuffer` too.
 - Every new frame looked through all those of the last ten seconds. A file with nothing but very short frames ran for over a minute without reaching the limit. Now it looks only as far as frames have really been reordered, and reaches the limit in 0.36 s.
+
+**A page that couldn't stop its own worker.** Messages nobody has taken count as the sender's memory. A page that flooded a worker
+was interrupted at its limit of 512 MB, and because the messages still lay there, so was its next script, even one that only wanted to
+call `terminate()`. Whether that happened depended on how fast the worker took them: `greedy_workers` failed 2 times out of 6 on one
+tree and 0 out of 4 on another. Now `postMessage` throws a `DataCloneError` once 256 MB are waiting, and `terminate()` throws the
+messages away itself. The test takes 3 s instead of 49 and passed 20 times out of 20.
