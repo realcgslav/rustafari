@@ -284,6 +284,27 @@ fn reading_a_weak_reference_again_takes_no_memory() {
     assert!(vm.stats().bytes < 16 << 20, "{} bytes", vm.stats().bytes);
 }
 
+/// A page that allocates little by little doesn't have to double its heap before it gets a collection.
+#[test]
+fn slow_garbage_does_not_pile_up() {
+    let mut vm = Vm::new();
+    let job = |vm: &mut Vm, code: &str| {
+        vm.scope(|vm| vm.eval(code, "t.js").map(|_| ()).ok().unwrap());
+        vm.collect_if_due();
+    };
+    job(&mut vm, "const held = Array.from({ length: 3e5 }, (_, i) => ({ i }))");
+    vm.collect_garbage();
+    let (live, before) = (vm.stats().bytes, vm.collections());
+    let (start, mut most) = (std::time::Instant::now(), 0);
+    // Collections may come at the usual pace, too, if the computer is so busy that they seem expensive.
+    while start.elapsed().as_secs() < 20 && vm.collections() < before + 3 {
+        job(&mut vm, "for (let i = 0; i < 2000; i++) ({ i })");
+        most = most.max(vm.stats().bytes);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(most < live * 7 / 4, "{} KB of {} KB alive", most >> 10, live >> 10);
+}
+
 /// The limit of memory counts what is alive, and not the garbage waiting for the collector.
 #[test]
 fn garbage_does_not_reach_the_limit_of_memory() {

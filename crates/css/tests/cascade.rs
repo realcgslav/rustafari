@@ -775,6 +775,23 @@ fn style_zostaja_miedzy_przeliczeniami() {
     assert!(c.shared_styles() < 200, "{}", c.shared_styles());
 }
 
+/// Above an element that sets its own colour, the colour changes all the time. The element keeps its style, because it comes
+/// out the same, and must not keep all the styles that its parent ever had.
+#[test]
+fn old_styles_of_a_parent_do_not_pile_up() {
+    let (first, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["p{color:red}"]);
+    c.known = Some(Default::default());
+    let mut kept = first;
+    for i in 0..2000 {
+        let above = Rc::new(Style { color: Color::rgb((i % 256) as u8, (i / 256) as u8, 9), ..Style::default() });
+        let new = c.style(&doc, t, Some(&above), &State::default());
+        assert!(i == 0 || Rc::ptr_eq(&new, &kept));
+        kept = new;
+        c.forget();
+    }
+    assert!(c.shared_styles() < 200, "{}", c.shared_styles());
+}
+
 /// An animated element has another style in every frame, and so has everything inside it. The old styles of a whole branch
 /// hold one another, from the innermost to the outermost.
 #[test]
