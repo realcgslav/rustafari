@@ -3026,6 +3026,18 @@ wp.pl gains, onet.pl doesn't: its worst waits are, if anything, longer, within t
 - *Nobody saw programs die*, because their messages went to `/dev/null`. `tools/window.py` now says so and ends with an error.
 - *`ride` counts a movement as shown only by a picture after the whole wheel was handled*, also when an earlier one may already have had it. Part of the longest waits in the old version may be that, so the rides in the window below count more.
 
+## 127. Hangs, a crash and wrong places that random changes found
+
+A search over random documents, each changed step by step, compares the layout and the picture after every change with those made from the start. It was written for another work, but these faults were on main as well. Each has a test of its own that fails without the fix.
+
+- **A page of four lines hung the browser**: columns in columns, with forced breaks around them. The outer columns were made higher and higher for content that no height could help. A row now knows when it is bound by a forced break. The heights are the same as Chromium's.
+- **A crash**: `transform` on an inline element in columns, with something positioned in it.
+- Columns in a button made the columns around the button lose their list of columns.
+- A box with a `column-span: all` inside kept a width measured with other columns.
+- A list marker hidden by `line-clamp` came back, and `top: 10%` spoiled the last baseline of what the box is in.
+- Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
+- A `<body>` that got its first background from a change of colours alone left the page white.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
