@@ -1,6 +1,7 @@
 //! What the tests of films share: a decoder in a process of its own, and a screen that remembers.
 #![allow(dead_code)]
 
+use rf_media::picture::Picture;
 use rf_media::{
     decoder,
     demux::Codec,
@@ -42,11 +43,9 @@ pub fn file(name: &str) -> Vec<u8> {
 pub struct Seen(pub Mutex<(usize, (u32, u32), Vec<u32>)>);
 
 impl Screen for Seen {
-    fn show(&self, size: (u32, u32), pixels: Vec<u32>) -> Vec<u32> {
+    fn show(&self, p: Picture) {
         let mut s = self.0.lock().unwrap();
-        s.0 += 1;
-        s.1 = size;
-        std::mem::replace(&mut s.2, pixels)
+        (s.0, s.1, s.2) = (s.0 + 1, p.size, p.pixels());
     }
 }
 

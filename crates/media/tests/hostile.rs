@@ -1,5 +1,6 @@
 //! A decoder that a hostile file has taken over. Whatever it says, only its film may suffer.
 
+use rf_media::picture::Picture;
 use rf_media::{
     decoder::{self, Answer, Ask},
     player::{Failure, Player, Screen},
@@ -15,9 +16,7 @@ use std::{
 struct Dark;
 
 impl Screen for Dark {
-    fn show(&self, _: (u32, u32), pixels: Vec<u32>) -> Vec<u32> {
-        pixels
-    }
+    fn show(&self, _: Picture) {}
 }
 
 /// The height of the picture says what the decoder should do.

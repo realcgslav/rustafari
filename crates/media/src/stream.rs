@@ -169,6 +169,11 @@ impl Progress {
         self.0.moved.notify_all();
     }
 
+    /// The reader has heard of the jump. What it waits for from now on matters.
+    pub fn calm(&self) {
+        self.0.window.lock().unwrap().hurry = false;
+    }
+
     /// Hangs up, but keeps what has come. The next read goes on from there.
     pub fn rest(&self) {
         let mut w = self.0.window.lock().unwrap();
