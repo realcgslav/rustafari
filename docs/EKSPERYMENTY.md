@@ -3065,6 +3065,8 @@ A page's script may now work for 30 s. That is long, but the window scrolls mean
 
 Now the check gets to its end and shows the box for a person to click. We didn't click it, so we don't know what it says then. Nothing about the browser was disguised: it still says it is Rustafari, and Cloudflare calls new engines "limited support".
 
+**YouTube's minute is another matter.** Its check loads the same files here as in Chromium, starts, leaves the same objects on the page and reports no error. Still the server sends 60 s of a film and no more, before and after the changes above. So what is left is what the check finds and how the server judges it. We don't take the check apart to please it. Members and interfaces that Chromium has and we don't are being added for all pages, and the film gets tried again after that. Headless Chromium was no use for comparison: its film stopped at the fourth second.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
