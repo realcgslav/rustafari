@@ -26,8 +26,9 @@ static CHUNKS: &[Chunk] = &[
     chunk!(
         "geometry.js",
         "DOMRectReadOnly DOMRect DOMRectList DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix IntersectionObserver IntersectionObserverEntry ResizeObserver ResizeObserverEntry ResizeObserverSize",
-        "rectList svgMatrix layoutTick"
+        "rectList layoutTick"
     ),
+    chunk!("svg.js", "SVGAnimatedString SVGLength SVGAnimatedLength SVGAnimatedRect SVGTransform SVGTransformList SVGAnimatedTransformList", "svgValue svgCall"),
     chunk!("location.js", "URL URLSearchParams Location history History", "location hyperlink navigate historyStep importMap importResolve"),
     chunk!("console.js", "", "inspect"),
     chunk!(

@@ -121,9 +121,6 @@ ariaRowSpan ariaSelected ariaSetSize ariaSort ariaValueMax ariaValueMin ariaValu
 plaintext rb rp rt rtc ruby s samp search section small strike strong sub summary sup tt u var wbr",
         ..BASE
     },
-    Iface { name: "SVGElement", parent: "Element", attrs: &[html::FOREIGN], methods: &[html::FOCUS], setup: Some(events::handlers), ..BASE },
-    Iface { name: "SVGGraphicsElement", parent: "SVGElement", methods: &[element::SVG_BOX], ..BASE },
-    Iface { name: "SVGSVGElement", parent: "SVGGraphicsElement", ..BASE },
     Iface { name: "MathMLElement", parent: "Element", attrs: &[html::FOREIGN], methods: &[html::FOCUS], setup: Some(events::handlers), ..BASE },
     Iface { name: "NodeList", attrs: &[crate::lists::LENGTH], methods: &[&[("item", 1, crate::lists::item)]], setup: Some(list_like), ..BASE },
     Iface { name: "RadioNodeList", parent: "NodeList", attrs: &[html::RADIO_LIST], ..BASE },
@@ -145,6 +142,7 @@ fn table() -> &'static (Vec<Iface>, HashMap<&'static str, usize>, HashMap<&'stat
     ALL.get_or_init(|| {
         let mut all: Vec<Iface> = CORE.iter().map(|i| Iface { ..*i }).collect();
         all.extend(html::ELEMENTS.iter().map(|i| Iface { ..*i }));
+        all.extend(crate::svg::INTERFACES.iter().map(|i| Iface { ..*i }));
         all.extend(crate::canvas::INTERFACES.iter().map(|i| Iface { ..*i }));
         all.extend(events::KINDS.iter().map(|i| Iface { ..*i }));
         let names = all.iter().enumerate().map(|(i, f)| (f.name, i)).collect();
@@ -169,11 +167,7 @@ pub(crate) fn index(name: &str) -> usize {
 pub(crate) fn for_tag(ns: Ns, tag: &str) -> usize {
     match ns {
         Ns::Html => table().2.get(tag).copied().unwrap_or_else(|| index(if tag.contains('-') { "HTMLElement" } else { "HTMLUnknownElement" })),
-        Ns::Svg => index(match tag {
-            "svg" => "SVGSVGElement",
-            "g" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "tspan" | "use" | "image" | "a" | "foreignObject" => "SVGGraphicsElement",
-            _ => "SVGElement",
-        }),
+        Ns::Svg => index(crate::svg::tag(tag)),
         Ns::MathMl => index("MathMLElement"),
         Ns::Other => index("Element"),
     }

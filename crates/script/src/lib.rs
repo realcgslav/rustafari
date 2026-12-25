@@ -24,6 +24,7 @@ mod serialize;
 mod shelf;
 mod storage;
 mod style;
+mod svg;
 mod timers;
 mod url;
 mod window;
