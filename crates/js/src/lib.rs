@@ -227,6 +227,7 @@ impl Vm {
             entered: 0,
             deadline: None,
             interrupt: Arc::new(AtomicBool::new(false)),
+            pause: None,
             handles: slab(),
             weak: slab(),
             rejections: Vec::new(),
@@ -393,6 +394,11 @@ impl Vm {
     pub fn interrupter(&self) -> Arc<AtomicBool> {
         self.interrupt.clone()
     }
+    /// A function called every few thousand instructions of a script with a deadline. In it the host can do something that must
+    /// not wait for the end of the script. It says whether it did anything.
+    pub fn set_pause(&mut self, f: Option<fn() -> bool>) {
+        self.pause = f;
+    }
     /// The limit of memory of the heap in bytes (1 GB by default). A script that crosses it is interrupted.
     pub fn set_memory_limit(&mut self, bytes: usize) {
         self.heap.limit = bytes;
@@ -498,6 +504,7 @@ impl Vm {
         } else if let Some(s) = e.0.as_obj().and_then(|o| self.own(o, atoms::stack)).and_then(|p| p.v.as_str()) {
             // `DOMException` is not a built-in error, but it also knows where it came from.
             info.stack = self.text(s);
+            info.message = info.stack.lines().next().unwrap_or_default().to_owned();
         }
         info
     }

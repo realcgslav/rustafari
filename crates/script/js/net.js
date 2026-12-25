@@ -177,7 +177,7 @@
   };
   class FormData {
     #list = [];
-    constructor(form, submitter) {
+    constructor(...[form, submitter]) {
       if (form === undefined) return;
       if (form?.localName !== 'form') throw new TypeError("Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.");
       this.#list = collect(form, submitter);
@@ -415,8 +415,15 @@
   const reasons = { 200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
     404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 410: 'Gone', 422: 'Unprocessable Content', 429: 'Too Many Requests', 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout' };
   const pairs = (list) => { const h = new Headers(); for (let i = 0; i < list.length; i += 2) h.append(list[i], list[i + 1]); return h; };
-  /** Zawartość adresu `blob:`, którą mamy u siebie. */
-  const local = (url) => { const b = url.startsWith('blob:') && $.blobs?.get(url.split('#')[0]); return b instanceof Blob ? b : null; };
+  /** What is under a `blob:` address: ours or, when there are workers, of any of them and of the page. */
+  const local = (url) => {
+    if (!url.startsWith('blob:')) return null;
+    url = url.split('#')[0];
+    const b = $.blobs?.get(url);
+    if (b instanceof Blob) return b;
+    const far = $.shareBlobs && $.sharedBlob(url);
+    return far ? bytesBlob(...far) : null;
+  };
 
   /** Bajty strony spod adresu `blob:` albo `null`. */
   const blobPage = (url) => { const b = local(url); return b && /^text\/|html|xml/.test(b.type) ? blobBytes(b) : null; };
@@ -444,7 +451,7 @@
   $.handlers(XMLHttpRequestEventTarget.prototype, 'loadstart progress abort error load timeout loadend');
   class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}
   class XMLHttpRequest extends XMLHttpRequestEventTarget {
-    #state = 0; #method; #url; #headers = null; #id = null; #timer = 0; #sent = false; #type = ''; #mime = null; #timeout = 0;
+    #state = 0; #method; #url; #headers = null; #id = null; #timer = 0; #sent = false; #type = ''; #mime = null; #timeout = 0; #sync = false;
     #status = 0; #reply = null; #data = null; #to = ''; #cache; #upload = new XMLHttpRequestUpload(); #credentials = false;
     get readyState() { return this.#state; }
     get status() { return this.#status; }
@@ -465,7 +472,9 @@
       m = method(m);
       const p = $.url(`${url}`, $.baseURL());
       if (!p) throw err("Failed to execute 'open' on 'XMLHttpRequest': Invalid URL", 'SyntaxError');
-      if (!async) throw err("Failed to execute 'open' on 'XMLHttpRequest': Synchronous requests are not supported.", 'InvalidAccessError');
+      // Only a worker can stop and wait.
+      if (!async && window.document) throw err("Failed to execute 'open' on 'XMLHttpRequest': Synchronous requests are not supported.", 'InvalidAccessError');
+      this.#sync = !async;
       this.#stop();
       this.#method = m; this.#url = p[0].split('#')[0]; this.#headers = new Headers(); this.#sent = false;
       this.#clear();
@@ -505,9 +514,12 @@
         for (const k of ['load', 'loadend']) if (this.#state === 4) $.fire(this, 'ProgressEvent', k, info);
       };
       const blob = local(this.#url);
-      if (blob) { $.task(done, null, 200, this.#url, ['content-type', blob.type], blobBytes(blob).slice().buffer); return; }
+      if (blob) { (this.#sync ? (f, ...a) => f(...a) : $.task)(done, null, 200, this.#url, ['content-type', blob.type], blobBytes(blob).slice().buffer); return; }
       this.#id = $.fetch(done, this.#url, this.#method, [...this.#headers].flat(), data, 'cors');
-      if (this.#timeout) this.#timer = setTimeout(() => { this.#stop(); this.#fail('timeout'); }, this.#timeout);
+      if (this.#sync) {
+        $.wait(this.#id);
+        if (!this.#reply) throw err(`Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${this.#url}'.`, 'NetworkError');
+      } else if (this.#timeout) this.#timer = setTimeout(() => { this.#stop(); this.#fail('timeout'); }, this.#timeout);
     }
     #fail(kind) {
       this.#sent = false;
@@ -532,7 +544,7 @@
     }
     #document() {
       const kind = this.#kind().split(';')[0].trim();
-      if (!this.#data || !/html|xml$/.test(kind) || kind === 'text/html' && this.#type !== 'document') return null;
+      if (!this.#data || !window.DOMParser || !/html|xml$/.test(kind) || kind === 'text/html' && this.#type !== 'document') return null;
       return new (window.DOMParser)().parseFromString(this.#text(), kind === 'text/html' ? kind : kind.endsWith('xml') ? 'application/xml' : kind);
     }
     get responseText() {

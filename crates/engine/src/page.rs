@@ -2,9 +2,13 @@
 
 pub(crate) mod controls;
 mod frames;
+mod lent;
 mod live;
 mod media;
 mod motion;
+
+pub(crate) use frames::number;
+pub use lent::Lent;
 
 use crate::{
     edit::Edit,
@@ -165,6 +169,10 @@ pub struct Page {
     /// Rozmiar okna strony w pikselach CSS.
     pub(crate) size: (f32, f32),
     pub(crate) scroll: (f32, f32),
+    /// How much further the reader has scrolled than the running script knows.
+    lead: (f32, f32),
+    /// Where the running script thinks the window is, while the reader has the page.
+    told: Option<(f32, f32)>,
     /// Przewinięcia pudełek na stronie. Przeżywają przeliczenie układu.
     pub(crate) offsets: HashMap<NodeId, (f32, f32)>,
     pub(crate) glide: Option<Glide>,
@@ -273,7 +281,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), media: None, live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), media: None, live: None, frames: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -526,7 +534,7 @@ impl Page {
             let quiet = !self.fetching() && !self.films_opening() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.behind() && !self.kids_behind() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
-                return quiet && wait.is_none() && self.moves_in().is_none();
+                return quiet && wait.is_none() && self.moves_in().is_none() && !self.has_workers();
             }
             if wait == Some(Duration::ZERO) {
                 continue;
@@ -576,6 +584,10 @@ impl Page {
             self.deliver(id, reply);
             return self.outdated();
         }
+        // The next call of `work` finds the mail.
+        if let Done::Mail = e.done {
+            return false;
+        }
         if let Done::FontsLate = e.done {
             let late = self.fonts.as_ref().is_some_and(|f| f.waiting());
             self.reflow |= late;
@@ -621,7 +633,7 @@ impl Page {
                     self.note(rf_script::Note::Fonts);
                 }
             }
-            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Icon(_) | Done::Fetch { .. } | Done::Media(_) => return false,
+            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Mail | Done::Icon(_) | Done::Fetch { .. } | Done::Media(_) => return false,
         }
         true
     }
@@ -785,8 +797,12 @@ impl Page {
         let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
             let start = Instant::now();
+            let why = [(self.dirty, "all styles"), (self.reflow, "whole layout"), (self.repaint, "list"), (!self.restyle.is_empty(), "styles"), (!self.stale.is_empty() || !self.soft.1.is_empty(), "parts")];
             self.recompute(viewport, fonts, loader);
-            trace(Some(start), || format!("layout, height {}", self.height()));
+            trace(Some(start), || {
+                let why: Vec<&str> = why.into_iter().filter_map(|(on, name)| on.then_some(name)).collect();
+                format!("layout{}, height {}: {}", if self.nested() { " of a frame" } else { "" }, self.height(), why.join(", "))
+            });
         }
         if marks {
             let fonts = &*self.own(fonts);
@@ -1043,7 +1059,9 @@ impl Page {
                 let frame = || self.frame_key(n).map(Picture::Frame);
                 drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, || of_node(n))).or_else(|| of_node(n))
             };
+            let start = Instant::now();
             let mut list = rf_render::build(&tree, &own, &ground, &replaced, &mut svg);
+            trace(Some(start), || format!("list of {} boxes", tree.boxes.len()));
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -1217,7 +1235,9 @@ impl Page {
             (Some((to, _)), Some((k, _))) => (to, scale * k, [None; 2]),
             _ => (self.scroll, scale, self.bars()),
         };
+        let start = Instant::now();
         let seen = self.draw(View { scroll, scale, marks: &self.marks, caret, whole, bars, moving, inner: None }, fonts, glyphs, frame);
+        trace(Some(start), || format!("paint {}x{}", frame.w, frame.h));
         self.note_drawn();
         self.films_painted();
         if self.any_kid(|p| p.media.is_some()) {

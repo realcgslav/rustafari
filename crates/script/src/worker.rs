@@ -1,0 +1,539 @@
+//! Web Workers. A worker is a thread with an engine, a loop and a queue of its own; nothing in it is shared with the page
+//! but pipes for messages. It asks the network by itself, so a page that is busy doesn't hold up its workers.
+
+use crate::{
+    Agent, Runtime, call_export, chunks,
+    events::{self, Failure},
+    frames,
+    host::{Change, Fetch, Fit, Host, Metrics, Note, Reply, Shared, Travel},
+    iface::{Attr, Method},
+    messages::{self, End, Hub, Inbox, Mail, Parcel},
+    net, window,
+    world::{R, World, arg_text, dom_err, world},
+};
+use rf_dom::{Document, NodeId};
+use rf_js::{Args, Value, Vm};
+use rf_net::{Response, Url};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
+
+/// The network as a worker sees it. When the last copy is gone, its requests are cancelled.
+pub trait Net: Send + Sync {
+    /// The answer comes from another thread.
+    fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>);
+    fn abort(&self, id: u64);
+    /// The network for a worker started by this one at the address `worker`.
+    fn fork(&self, worker: &Url) -> Arc<dyn Net>;
+}
+
+/// A page with more workers than that made a mistake. Every one of them is a thread.
+const MOST: usize = 256;
+static ALIVE: AtomicUsize = AtomicUsize::new(0);
+/// The stack of a worker. Only the part that is used takes memory.
+const STACK: usize = 4 << 20;
+
+/// How a page stops its worker.
+struct Control {
+    stop: AtomicBool,
+    interrupt: OnceLock<Arc<AtomicBool>>,
+    inbox: Arc<Inbox>,
+}
+
+impl Control {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+    fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.interrupt.get().iter().for_each(|i| i.store(true, Ordering::SeqCst));
+        self.inbox.ring();
+    }
+}
+
+/// A worker seen by the page that started it. It stops together with the page.
+pub(crate) struct Outside(Arc<Control>);
+
+impl Outside {
+    /// The thread holds the other copy.
+    pub fn runs(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+}
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// A worker seen from inside.
+pub(crate) struct Inside {
+    /// The port that `postMessage` of the global object sends from.
+    pub port: u32,
+    control: Arc<Control>,
+    module: bool,
+    /// The script called `close`.
+    pub closing: Cell<bool>,
+}
+
+/// All that a new worker gets from its page.
+struct Start {
+    url: Url,
+    /// The script, when the page has it under a `blob:` address.
+    source: Option<Response>,
+    name: String,
+    module: bool,
+    origin: String,
+    net: Arc<dyn Net>,
+    hub: Arc<Hub>,
+    end: End,
+    control: Arc<Control>,
+    console: bool,
+}
+
+/// `$.worker(object, address, name, module)`.
+pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
+    let object = a.at(vm, 0).as_obj().unwrap();
+    let (address, name, module) = (arg_text(vm, &a, 1, "Worker")?, arg_text(vm, &a, 2, "Worker")?, a.at(vm, 3));
+    let module = vm.truthy(module);
+    let w = world(vm);
+    let agent = w.agent.upgrade().expect("the engine runs");
+    let Some(url) = Url::parse(&address) else { return Ok(Value::UNDEFINED) };
+    let mine = w.host.borrow().origin();
+    // The page may forget a `blob:` address right away, so the script goes with the worker.
+    let source = if url.scheme == "blob" { net::blob(vm, &url) } else { None };
+    let near = match &*url.scheme {
+        "blob" => source.is_some(),
+        "data" => true,
+        _ => *url.origin() == *mine,
+    };
+    let net = w.host.borrow().net(&url);
+    let (outer, inner) = End::pair();
+    let port = messages::settle(vm, outer, object, false);
+    messages::start(vm, port);
+    let started = net.filter(|_| near).is_some_and(|net| {
+        let inbox = Inbox::new(Arc::new(|| {}));
+        let control = Arc::new(Control { stop: AtomicBool::new(false), interrupt: OnceLock::new(), inbox });
+        // A worker from `data:` belongs to no server.
+        let origin = if url.scheme == "data" { url.origin() } else { mine.to_string() };
+        let s = Start { url, source, name, module, origin, net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
+        let room = ALIVE.fetch_add(1, Ordering::Relaxed) < MOST;
+        let made = room && std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
+            run(s);
+            ALIVE.fetch_sub(1, Ordering::Relaxed);
+        }).is_ok();
+        if made {
+            w.workers.borrow_mut().insert(port, Outside(control));
+        } else {
+            ALIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+        made
+    });
+    if !started {
+        let f = vm.native_fn("", 1, |vm, a| {
+            let target = a.at(vm, 0);
+            events::fire_simple(vm, target, "error", false)?;
+            Ok(Value::UNDEFINED)
+        });
+        w.timers.borrow_mut().queue(f.into(), vec![object.into()]);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.workerStop(object)`: `terminate()`. What the worker has already sent is lost too.
+pub(crate) fn terminate(vm: &mut Vm, a: Args) -> R {
+    let w = world(vm);
+    let agent = w.agent.upgrade().expect("the engine runs");
+    if let Some(port) = a.at(vm, 0).as_obj().and_then(|o| messages::number(vm, o)) {
+        w.workers.borrow_mut().remove(&port);
+        let gone = agent.ports.borrow_mut().remove(&port);
+        drop(gone);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+// --- Inside ---
+
+fn run(s: Start) {
+    let agent = Agent::beside(s.hub, s.console);
+    let interrupt = agent.vm.borrow().interrupter();
+    s.control.interrupt.get_or_init(|| interrupt);
+    if s.control.stopped() {
+        return;
+    }
+    let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
+    let host: Shared = Rc::new(RefCell::new(place));
+    let (end, control, module, name) = (s.end, s.control.clone(), s.module, s.name);
+    let w = agent.vm.borrow_mut().scope(|vm| {
+        let w = frames::attach_as(vm, &agent, host, |vm| window::dress(vm, "DedicatedWorkerGlobalScope", "WorkerGlobalScope"));
+        vm.in_realm(w.realm, |vm| {
+            w.receive_in(control.inbox.clone());
+            let global = vm.global();
+            let port = messages::settle(vm, end, global, false);
+            _ = w.worker.set(Inside { port, control, module, closing: Cell::new(false) });
+            let name = vm.string(name);
+            vm.define_value(global, "name", name, true);
+        });
+        w
+    });
+    let me = Runtime::of(&agent, &w);
+    let inside = w.worker.get().unwrap();
+    // A module comes the way other modules do.
+    let mut address = s.url;
+    let source = if s.module {
+        None
+    } else {
+        let Some(r) = s.source.or_else(|| fetch(&w, address.clone())).filter(good) else {
+            messages::send(&agent, inside.port, Parcel::Failed);
+            return;
+        };
+        // From now on the worker is where the script really came from.
+        address = Url { fragment: address.fragment, ..r.url.clone() };
+        w.host.borrow_mut().travel(Travel::State { url: address.clone(), replace: true, scroll: false });
+        Some(net::decode(&r.body, None))
+    };
+    let address = address.to_string();
+    let begun = me.task(|vm| {
+        let Some(source) = source else {
+            let args = [vm.string(&*address)];
+            return call_export(vm, "loadModule", &args).map(drop);
+        };
+        let script = match vm.compile(&source, &address) {
+            Ok(s) => s,
+            // A script that can't be read is the same as one that isn't there.
+            Err(t) => {
+                world(vm).print("error", &events::describe(vm, t).shown);
+                messages::send(&agent, inside.port, Parcel::Failed);
+                return Ok(());
+            }
+        };
+        crate::enter(vm, |vm| vm.run(&script).map(drop))?;
+        messages::start(vm, inside.port);
+        Ok(())
+    });
+    let over = || inside.control.stopped() || inside.closing.get();
+    let mut alive = begun.is_some();
+    while alive && !over() {
+        for (id, reply) in messages::sort(&w, inside.control.inbox.take()) {
+            alive &= me.task(|vm| net::deliver(vm, id, reply)).is_some() && !over();
+        }
+        match me.task(crate::timers::run_one) {
+            None => alive = false,
+            Some(true) => {}
+            Some(false) => {
+                let time = w.timers.borrow().wait(w.now());
+                inside.control.inbox.wait(time, || inside.control.stopped());
+            }
+        }
+    }
+    if !alive && !over() {
+        // It ran out of memory, and nothing more can be asked of it.
+        let f = Failure::plain("The worker was stopped: out of memory");
+        messages::send(&agent, inside.port, Parcel::Error(f));
+    }
+    // Its workers stop with it, and the page sees that nothing more will come.
+    w.workers.take();
+    messages::leave(&agent, &w);
+}
+
+/// Waits for an answer from the network, while other mail is put aside.
+fn block(w: &World, id: u64) -> Reply {
+    let control = &w.worker.get().expect("only a worker can wait").control;
+    let mut aside = Vec::new();
+    loop {
+        let mut found = None;
+        control.inbox.wait(None, || control.stopped());
+        for m in control.inbox.take() {
+            match m {
+                Mail::Reply(n, r) if n == id => found = Some(r),
+                m => aside.push(m),
+            }
+        }
+        if found.is_some() || control.stopped() {
+            control.inbox.put_back(aside);
+            return found.unwrap_or_else(|| Err("The worker was stopped".into()));
+        }
+    }
+}
+
+/// Asks for a script and waits.
+fn fetch(w: &World, url: Url) -> Option<Response> {
+    let id = w.new_id();
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, urgent: true });
+    block(w, id).ok()
+}
+
+/// Whether the answer is a script. Data of a server must not run as one.
+fn good(r: &Response) -> bool {
+    !r.url.is_http() || (200..300).contains(&r.status) && scripty(r)
+}
+fn scripty(r: &Response) -> bool {
+    let kind = r.header("content-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    kind.split_once('/').is_some_and(|(a, b)| matches!(a, "text" | "application") && (b.starts_with("javascript") || matches!(b, "x-javascript" | "ecmascript" | "x-ecmascript" | "jscript" | "livescript")))
+}
+
+/// `$.wait(id)`: stops until the request with this number is answered.
+pub(crate) fn wait(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let id = vm.to_number(v)? as u64;
+    let w = world(vm);
+    // The server may first be asked whether it allows the request, and both go under one number.
+    while w.waiting.borrow().contains_key(&id) {
+        let reply = block(&w, id);
+        net::deliver(vm, id, reply)?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.workerReady()`: the script is done, so messages can come.
+pub(crate) fn ready(vm: &mut Vm, _: Args) -> R {
+    let port = world(vm).worker.get().unwrap().port;
+    messages::start(vm, port);
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.shareBlob(address, bytes, type)` for other threads, or just the address to forget it.
+pub(crate) fn share_blob(vm: &mut Vm, a: Args) -> R {
+    let url = arg_text(vm, &a, 0, "createObjectURL")?;
+    let hub = world(vm).agent.upgrade().expect("the engine runs").hub.clone();
+    match a.at(vm, 1).as_obj().and_then(|o| vm.bytes(o)).map(Arc::<[u8]>::from) {
+        Some(b) => {
+            let kind = arg_text(vm, &a, 2, "createObjectURL")?;
+            hub.blobs.lock().unwrap().insert(url, (b, kind));
+        }
+        None => drop(hub.blobs.lock().unwrap().remove(&url)),
+    }
+    Ok(Value::UNDEFINED)
+}
+/// `$.sharedBlob(address)`: `[bytes, type]` or `null`.
+pub(crate) fn shared_blob(vm: &mut Vm, a: Args) -> R {
+    let url = arg_text(vm, &a, 0, "fetch")?;
+    let hub = world(vm).agent.upgrade().expect("the engine runs").hub.clone();
+    let found = hub.blobs.lock().unwrap().get(&url).cloned();
+    let Some((b, kind)) = found else { return Ok(Value::NULL) };
+    let list = vec![vm.uint8_array(b.to_vec()).into(), vm.string(kind)];
+    Ok(vm.array(list).into())
+}
+
+// --- The global object ---
+
+fn post_message(vm: &mut Vm, a: Args) -> R {
+    vm.need_args(&a, 1, "postMessage' on 'DedicatedWorkerGlobalScope")?;
+    let port = world(vm).worker.get().map(|i| i.port);
+    let (data, list) = (a.at(vm, 0), a.at(vm, 1));
+    messages::post(vm, port, data, list)
+}
+fn close(vm: &mut Vm, _: Args) -> R {
+    world(vm).worker.get().unwrap().closing.set(true);
+    Ok(Value::UNDEFINED)
+}
+fn import_scripts(vm: &mut Vm, a: Args) -> R {
+    let w = world(vm);
+    if w.worker.get().unwrap().module {
+        return Err(vm.type_error("Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts()."));
+    }
+    let base = w.host.borrow().base().clone();
+    let mut list = Vec::new();
+    for v in a.rest(vm, 0) {
+        let s = vm.to_text(v)?;
+        match base.join(&s).or_else(|| Url::parse(&s)).filter(|u| !u.host.contains([' ', '%'])) {
+            // The first script may forget the address of the second.
+            Some(u) if u.scheme == "blob" => list.push((net::blob(vm, &u), u)),
+            Some(u) => list.push((None, u)),
+            None => return Err(dom_err(vm, "SyntaxError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '{s}' is invalid."))),
+        }
+    }
+    for (known, u) in list {
+        let address = u.to_string();
+        let source = known.or_else(|| fetch(&w, u)).filter(|r| good(r) && scripty(r)).map(|r| net::decode(&r.body, None));
+        let Some(source) = source else {
+            return Err(dom_err(vm, "NetworkError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{address}' failed to load.")));
+        };
+        vm.eval(&source, &address)?;
+    }
+    Ok(Value::UNDEFINED)
+}
+fn location(vm: &mut Vm, _: Args) -> R {
+    chunks::export(vm, "workerLocation")
+}
+fn navigator(vm: &mut Vm, _: Args) -> R {
+    chunks::export(vm, "workerNavigator")
+}
+
+const ATTRS: &[Attr] = &[("location", location, None), ("navigator", navigator, None)];
+const METHODS: &[Method] = &[("postMessage", 1, post_message), ("close", 0, close), ("importScripts", 0, import_scripts)];
+
+/// Interfaces that pages don't have. Scripts ask for them to learn where they run.
+const INSIDE: &str = "WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator FileReaderSync";
+/// What a worker has in common with a page.
+const COMMON: &str = "self origin isSecureContext crossOriginIsolated setTimeout setInterval clearTimeout clearInterval queueMicrotask structuredClone atob btoa console \
+onmessage onmessageerror onerror onunhandledrejection onrejectionhandled onlanguagechange ononline onoffline \
+EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent ProgressEvent CloseEvent DOMException AbortController AbortSignal URL URLSearchParams webkitURL \
+DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \
+crypto Crypto SubtleCrypto MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
+TextEncoder TextDecoder ImageData Worker";
+
+/// Names of the global object that differ from those of a window, or `None` when it has no such name.
+pub(crate) fn names(worker: bool, name: &str) -> Option<(&'static [Attr], &'static [Method])> {
+    let has = |list: &str| list.split_ascii_whitespace().any(|n| n == name);
+    if !worker {
+        return (!has(INSIDE)).then_some((&[], &[]));
+    }
+    let own = ATTRS.iter().any(|a| a.0 == name) || METHODS.iter().any(|m| m.0 == name);
+    (own || has(COMMON) || has(INSIDE)).then_some((ATTRS, METHODS))
+}
+
+/// The host of a worker: an address and the network. It has no document, so all questions about one get an empty answer.
+struct Place {
+    doc: Document,
+    url: Url,
+    origin: Rc<str>,
+    net: Arc<dyn Net>,
+    inbox: Arc<Inbox>,
+    /// Requests on their way, so that one given up doesn't come back.
+    sent: HashSet<u64>,
+}
+
+impl Host for Place {
+    fn origin(&self) -> Rc<str> {
+        self.origin.clone()
+    }
+    /// The address of the server, which `blob:` hides.
+    fn site(&self) -> Url {
+        Url::parse(&self.origin).unwrap_or_else(|| self.url.clone())
+    }
+    fn net(&self, worker: &Url) -> Option<Arc<dyn Net>> {
+        Some(self.net.fork(worker))
+    }
+    fn fetch(&mut self, f: Fetch) {
+        let (id, inbox) = (f.id, self.inbox.clone());
+        self.sent.insert(id);
+        self.net.fetch(f, Box::new(move |r| inbox.put(Mail::Reply(id, r))));
+    }
+    fn abort(&mut self, id: u64) {
+        if self.sent.remove(&id) {
+            self.net.abort(id);
+        }
+    }
+    fn doc(&self) -> &Document {
+        &self.doc
+    }
+    fn doc_mut(&mut self) -> &mut Document {
+        &mut self.doc
+    }
+    fn url(&self) -> &Url {
+        &self.url
+    }
+    fn base(&self) -> &Url {
+        &self.url
+    }
+
+    fn changed(&mut self, _: Change) {}
+    fn referrer(&self) -> String {
+        String::new()
+    }
+    fn viewport(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+    fn ratio(&self) -> f32 {
+        1.0
+    }
+    fn media(&self, _: &str) -> bool {
+        false
+    }
+    fn scroll(&self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+    fn scroll_to(&mut self, _: Option<NodeId>, _: (f32, f32)) {}
+    fn reveal(&mut self, _: NodeId, _: [Fit; 2]) {}
+    fn extent(&mut self) -> (f32, f32) {
+        (0.0, 0.0)
+    }
+    fn metrics(&mut self, _: NodeId) -> Option<Metrics> {
+        None
+    }
+    fn rects(&mut self, _: NodeId) -> Vec<[f32; 4]> {
+        vec![]
+    }
+    fn cuts(&mut self, _: NodeId) -> bool {
+        false
+    }
+    fn node_at(&mut self, _: (f32, f32)) -> Option<NodeId> {
+        None
+    }
+    fn css(&mut self, _: NodeId, _: &str, _: &str) -> Option<String> {
+        None
+    }
+    fn has_box(&mut self, _: NodeId) -> bool {
+        false
+    }
+    fn motion(&self) -> rf_css::motion::Handle {
+        Default::default()
+    }
+    fn flush(&mut self) {}
+    fn image(&self, _: NodeId) -> Option<(f32, f32)> {
+        None
+    }
+    fn set_sheet(&mut self, _: NodeId, _: String) {}
+    fn sheet(&self, _: NodeId) -> Option<String> {
+        None
+    }
+    fn adopt(&mut self, _: NodeId, _: String) {}
+    fn state(&self) -> rf_css::State {
+        Default::default()
+    }
+    fn focus(&self) -> Option<NodeId> {
+        None
+    }
+    fn set_focus(&mut self, _: Option<NodeId>) {}
+    fn set_value(&mut self, _: NodeId, _: &str) {}
+    fn set_checked(&mut self, _: NodeId, _: bool) {}
+    fn selection(&self, _: NodeId) -> (usize, usize) {
+        (0, 0)
+    }
+    fn set_selection(&mut self, _: NodeId, _: usize, _: usize) {}
+    fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>> {
+        None
+    }
+    fn select(&mut self, _: Option<([(NodeId, usize); 2], bool)>) {}
+    fn highlight(&mut self, _: Vec<(u64, [(NodeId, usize); 2])>) {}
+    fn notes(&mut self) -> Vec<Note> {
+        vec![]
+    }
+    fn want_image(&mut self, _: NodeId) {}
+    fn follow(&mut self, _: NodeId) -> Option<Url> {
+        None
+    }
+    fn reset(&mut self, _: NodeId) {}
+    fn travel(&mut self, t: Travel) {
+        if let Travel::State { url, .. } = t {
+            self.url = url;
+        }
+    }
+    fn cookies(&self) -> String {
+        String::new()
+    }
+    fn set_cookie(&mut self, _: &str) {}
+    fn tab(&self) -> u64 {
+        0
+    }
+    fn modified(&self) -> Option<String> {
+        None
+    }
+    fn history_len(&self) -> u32 {
+        0
+    }
+    fn styled(&mut self) -> bool {
+        true
+    }
+    fn settled(&mut self) -> bool {
+        true
+    }
+}

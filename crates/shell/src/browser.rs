@@ -1,6 +1,7 @@
 //! The browser without a window: tabs, navigation, input and the picture. The window and the tests drive it the same way.
 
 use crate::{
+    meanwhile::Meanwhile,
     popup::{Popup, Section},
     settings::Settings,
     store::{Open, Store},
@@ -282,6 +283,9 @@ pub struct Browser {
     flooded: bool,
     /// The window can't be seen: it is minimized or completely covered.
     pub covered: bool,
+    pub meanwhile: Meanwhile,
+    /// The last press waits for the end of a script, and the keys after it with it.
+    aimed: bool,
 }
 
 /// A message at the bottom of the window, or next to the page's field it is about.
@@ -359,11 +363,28 @@ fn empty(id: Option<&str>) -> bool {
 impl Browser {
     pub fn new(loader: Loader, dirs: Dirs) -> Browser {
         let mut store = Store::new(dirs.data.clone(), loader.client());
-        let mut b = Browser {
-            settings: store.settings(),
+        let mut b = Browser::bare(store.settings(), store, loader, Fonts::system(), dirs);
+        if let Some(d) = &b.settings.downloads {
+            b.dirs.downloads = Some(d.clone());
+        }
+        if let Some(d) = &b.dirs.downloads {
+            b.loader.save_in(d.clone());
+        }
+        b.new_tab(None, true);
+        b
+    }
+
+    /// An empty browser that never does anything.
+    pub fn stand_in(&self) -> Browser {
+        Browser::bare(Settings::default(), Store::default(), self.loader.clone(), self.fonts.for_page(), Dirs::default())
+    }
+
+    fn bare(settings: Settings, store: Store, loader: Loader, fonts: Fonts, dirs: Dirs) -> Browser {
+        Browser {
+            settings,
             store,
             loader,
-            fonts: Fonts::system(),
+            fonts,
             glyphs: Glyphs::default(),
             tabs: vec![],
             at: 0,
@@ -422,15 +443,9 @@ impl Browser {
             quit: false,
             flooded: false,
             covered: false,
-        };
-        if let Some(d) = &b.settings.downloads {
-            b.dirs.downloads = Some(d.clone());
+            meanwhile: Meanwhile::default(),
+            aimed: false,
         }
-        if let Some(d) = &b.dirs.downloads {
-            b.loader.save_in(d.clone());
-        }
-        b.new_tab(None, true);
-        b
     }
 
     /// Address of the chosen search engine, up to the query.
@@ -533,6 +548,13 @@ impl Browser {
         self.tabs[at].page.as_mut()
     }
 
+    /// Does something with the current page that shows, and may run its scripts.
+    fn busy_seen<T>(&mut self, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        let out = self.busy(self.at, |p, _| f(p));
+        self.stale[0] = true;
+        out
+    }
+
     /// Height of the interface above the page.
     pub fn top(&self) -> f32 {
         if self.full && !self.peek && !matches!(self.focus, Focus::Field | Focus::Bar) {
@@ -572,13 +594,15 @@ impl Browser {
 
     /// The page learns that the screen is all its own, or not any more.
     fn tell_full(&mut self, full: bool) {
+        if self.held(self.at) {
+            return self.put_off(move |b| b.tell_full(full));
+        }
         let view = self.view(self.at);
-        let fonts = &self.fonts;
-        if let Some(p) = &mut self.tabs[self.at].page {
+        self.busy(self.at, |p, fonts| {
             // Scripts measure the page as soon as they hear about it.
             p.work(view, fonts);
             p.filled(full);
-        }
+        });
         self.tabs[self.at].due = Some(Instant::now());
     }
 
@@ -630,6 +654,10 @@ impl Browser {
     }
 
     fn close(&mut self, i: usize) {
+        if self.held(i) {
+            let id = self.tabs[i].id;
+            return self.put_off(move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
+        }
         if self.tabs.len() == 1 && !self.may_quit() {
             return;
         }
@@ -751,6 +779,9 @@ impl Browser {
     }
 
     pub fn go(&mut self, step: isize) {
+        if self.held(self.at) {
+            return self.put_off(move |b| b.go(step));
+        }
         self.go_in(self.at, step);
         self.set_focus(Focus::Page);
     }
@@ -985,11 +1016,13 @@ impl Browser {
                     system::trim_memory();
                 }
                 self.keep_tabs();
-            } else if let Some(p) = &mut t.page {
+            } else if t.page.is_some() {
                 // A picture decoded ahead of time needs no new frame.
                 // A film speaks many times a second, and the bar has nothing to say about it.
                 let film = matches!(e.done, Done::Media(_));
-                let changed = p.accept(e, &self.loader);
+                let loader = self.loader.clone();
+                let changed = self.busy(i, |p, _| p.accept(e, &loader)).unwrap_or(false);
+                let Some(t) = self.tabs.get_mut(i) else { continue };
                 (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, self.stale[1] || !film);
                 t.due = Some(Instant::now());
                 continue;
@@ -1031,7 +1064,13 @@ impl Browser {
                 continue;
             }
             let loading = p.loading();
-            let wait = p.work(view, &self.fonts);
+            let id = t.id;
+            let wait = self.busy(i, |p, fonts| p.work(view, fonts)).flatten();
+            // The reader may have switched, opened or moved tabs in the meantime.
+            let Some(i) = self.tabs.iter().position(|t| t.id == id) else { continue };
+            let front = i == self.at;
+            let t = &mut self.tabs[i];
+            let Some(p) = &mut t.page else { continue };
             let wait = wait.map(|w| if front || p.scripts_loading() { w } else { w.max(REST) });
             t.due = wait.map(|w| now + w);
             if p.loading() {
@@ -1062,6 +1101,13 @@ impl Browser {
             }
         }
         self.aside = false;
+    }
+
+    /// Does what a page asked for when its scripts ran. The reader may have moved or closed tabs before they ended.
+    fn act_in(&mut self, tab: u64, act: Option<Act>, background: bool) {
+        if let Some(i) = self.tabs.iter().position(|t| t.id == tab) {
+            self.act(i, act, background);
+        }
     }
 
     /// Does what the page in tab `i` asked for.
@@ -1576,6 +1622,38 @@ impl Browser {
         o.as_mut().map(|o| (&mut o.page, (x - o.rect.x0, y - o.rect.y0)))
     }
 
+    /// Like `target`, for what may run the page's scripts.
+    fn reach<T>(&mut self, l: Layer, f: impl FnOnce(&mut Page, (f32, f32)) -> T) -> Option<T> {
+        let (_, at) = self.target(l)?;
+        if l == Layer::Page && !self.tab().blank() {
+            return self.busy(self.at, |p, _| f(p, at));
+        }
+        self.target(l).map(|(p, at)| f(p, at))
+    }
+
+    /// Whether what the mouse does in the layer `l` has to wait for the end of a script.
+    fn waits(&self, l: Layer) -> bool {
+        self.held(self.at) && (l == Layer::Page || l == Layer::List && self.popup.as_ref().is_some_and(Popup::is_of_page))
+    }
+
+    /// Whether the keyboard belongs to a page whose script is running.
+    fn keys_wait(&self) -> bool {
+        self.held(self.at) && self.focus == Focus::Page && self.popup.as_ref().is_none_or(Popup::is_of_page)
+    }
+
+    /// Repeats an action after the script, with the mouse where it was.
+    fn redo(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
+        let was = (self.mouse, self.mods);
+        self.put_off(move |b| {
+            let now = (b.mouse, b.mods);
+            (b.mouse, b.mods) = was;
+            b.aimed = false;
+            f(b);
+            (b.mouse, b.mods) = now;
+            b.rest = Some(Instant::now());
+        });
+    }
+
     fn mark(&mut self, l: Layer) {
         self.stale[usize::from(l == Layer::Bar)] = true;
     }
@@ -1602,10 +1680,14 @@ impl Browser {
             (self.held, self.stale[1]) = (None, true);
         }
         let now = self.grabbed.unwrap_or_else(|| self.layer());
+        let held = self.held(self.at);
         for l in [Layer::Bar, Layer::Find, Layer::List, Layer::Page] {
-            if let Some((p, at)) = self.target(l)
-                && p.moved((l == now).then_some(at))
-            {
+            // What lies under the mouse is looked up after the script, unless the page's scrollbar is being pulled.
+            if l == Layer::Page && held && !self.page().is_some_and(Page::pulled) {
+                self.rest = Some(Instant::now());
+                continue;
+            }
+            if self.reach(l, |p, at| p.moved((l == now).then_some(at))) == Some(true) {
                 self.mark(l);
             }
         }
@@ -1676,6 +1758,22 @@ impl Browser {
 
     /// A press of the left or the middle button.
     pub fn press(&mut self, middle: bool) {
+        self.press_now(middle, false);
+    }
+
+    /// `late` is a press that had to wait for a script. The keyboard has followed it already, and may be elsewhere by now.
+    fn press_now(&mut self, middle: bool, late: bool) {
+        let l = self.layer();
+        if self.waits(l) && !(l == Layer::Page && self.target(l).is_some_and(|(p, at)| p.on_bar(at))) {
+            // The keyboard follows the click at once. The keys after it wait as well, and shortcuts don't have to.
+            if l == Layer::Page {
+                self.set_focus(Focus::Page);
+            }
+            self.redo(move |b| b.press_now(middle, true));
+            self.aimed = true;
+            return;
+        }
+        self.aimed = false;
         self.unpinch();
         self.rested();
         let now = Instant::now();
@@ -1700,16 +1798,16 @@ impl Browser {
         self.touch();
         let was_typing = self.focus == Focus::Field;
         match l {
-            Layer::Page => self.set_focus(Focus::Page),
+            Layer::Page if !late => self.set_focus(Focus::Page),
             Layer::Find => self.set_focus(Focus::Find),
             _ => {}
         }
         let mods = self.mods;
-        let Some((p, at)) = self.target(l) else { return };
         if middle {
-            p.press_middle(at);
+            self.reach(l, Page::press_middle);
             return self.mark(l);
         }
+        let Some((p, at)) = self.target(l) else { return };
         if l == Layer::Bar {
             let id = p.node_at(at).and_then(|n| p.id_of(n));
             let (on_field, empty) = (id == Some("field"), empty(id));
@@ -1742,11 +1840,12 @@ impl Browser {
         let Some((p, at)) = self.target(l) else { return };
         // Around the field of an empty tab there is nothing to press, so typing goes on.
         let around = start && p.node_at(at).and_then(|n| p.id_of(n)) != Some("field");
-        let act = if around { None } else { p.press(at, clicks, mods) };
+        let tab = self.tab().id;
+        let act = if around { None } else { self.reach(l, |p, at| p.press(at, clicks, mods)).flatten() };
         self.touchpad.stop();
         self.mark(l);
         if l == Layer::Page {
-            self.act(self.at, act, false);
+            self.act_in(tab, act, false);
         } else if l == Layer::List && self.popup.as_ref().is_some_and(Popup::is_colors) {
             self.colors_changed();
         }
@@ -1755,6 +1854,9 @@ impl Browser {
 
     /// The right button opens a menu for what is under it. An empty part of the bar has the window's own menu.
     pub fn press_right(&mut self) {
+        if self.waits(self.layer()) {
+            return self.redo(Browser::press_right);
+        }
         self.close_list();
         self.note = None;
         self.tip = (None, false);
@@ -1798,6 +1900,9 @@ impl Browser {
     }
 
     pub fn release(&mut self, middle: bool) {
+        if self.aimed || self.grabbed.is_some_and(|l| self.waits(l)) && !self.page().is_some_and(Page::pulled) {
+            return self.redo(move |b| b.release(middle));
+        }
         let dragged = self.dragged.take().is_some_and(|d| d.moving);
         if dragged {
             (self.frame, self.stale[1]) = (Instant::now(), true);
@@ -1807,17 +1912,20 @@ impl Browser {
         }
         self.carried = None;
         let Some(l) = self.grabbed.take() else { return };
-        let (mods, pressed) = (self.mods, self.pressed.take().filter(|_| !dragged));
+        let (mods, pressed, tab) = (self.mods, self.pressed.take().filter(|_| !dragged), self.tab().id);
         let same = self.id_under(l).filter(|id| Some(id) == pressed.as_ref());
-        let Some((p, at)) = self.target(l) else { return };
-        let (node, act) = p.release(at, mods, middle);
+        let done = self.reach(l, |p, at| {
+            let (node, act) = p.release(at, mods, middle);
+            (act, node.and_then(|n| p.id_of(n)).map(str::to_owned))
+        });
+        let Some((act, id)) = done else { return };
         // A popup's own click may begin on one part of a row and end on another.
-        let id = if l == Layer::List { node.and_then(|n| p.id_of(n)).map(str::to_owned).or(same) } else { same };
+        let id = if l == Layer::List { id.or(same) } else { same };
         self.mark(l);
         match (l, id) {
             (Layer::Page, _) => {
                 self.aside = middle || mods.ctrl;
-                self.act(self.at, act, middle || mods.ctrl);
+                self.act_in(tab, act, middle || mods.ctrl);
             }
             (Layer::List, id) => {
                 if let Some(id) = id {
@@ -1949,6 +2057,9 @@ impl Browser {
     // --- Keyboard ---
 
     pub fn key(&mut self, key: Key) {
+        if self.keys_wait() && !self.is_shortcut(&key) {
+            return self.redo(move |b| b.key(key));
+        }
         self.unpinch();
         self.typed = Instant::now();
         self.note = None;
@@ -1972,12 +2083,19 @@ impl Browser {
 
     /// The release of a key. Only the page's scripts care.
     pub fn key_up(&mut self, key: &Key) {
-        let mods = self.mods;
-        if self.focus == Focus::Page
-            && let Some(p) = &mut self.tabs[self.at].page
-        {
-            p.key_up(key, mods);
+        if self.keys_wait() {
+            let key = key.clone();
+            return self.redo(move |b| b.key_up(&key));
         }
+        let mods = self.mods;
+        if self.focus == Focus::Page {
+            self.busy(self.at, |p, _| p.key_up(key, mods));
+        }
+    }
+
+    /// Whether the key may be a shortcut of the browser, which doesn't wait for a page.
+    fn is_shortcut(&self, key: &Key) -> bool {
+        self.mods.ctrl || self.mods.alt || matches!(key, Key::Text(t) if t.len() > 1 && t.starts_with('F'))
     }
 
     /// The browser's shortcuts. They come first, so that a page can't take them over.
@@ -2084,9 +2202,15 @@ impl Browser {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if self.keys_wait() {
+            let text = text.to_owned();
+            return self.redo(move |b| b.paste(&text));
+        }
         self.typed = Instant::now();
         self.need_field();
-        if let Some(p) = self.focused_page() {
+        if self.focus == Focus::Page && !self.popup.as_ref().is_some_and(Popup::types) {
+            self.busy_seen(|p| p.paste(text));
+        } else if let Some(p) = self.focused_page() {
             p.paste(text);
         }
         self.completed = None;
@@ -2166,7 +2290,8 @@ impl Browser {
     fn page_key(&mut self, key: &Key) {
         let mods = self.mods;
         let idle = !self.gliding();
-        let act = self.page_mut().and_then(|p| p.key(key, mods));
+        let tab = self.tab().id;
+        let act = self.busy_seen(|p| p.key(key, mods)).flatten();
         if idle {
             self.frame = Instant::now();
         }
@@ -2178,7 +2303,7 @@ impl Browser {
             (None, Key::Escape) if self.tab().loading() => self.stop(),
             _ => {
                 self.aside = mods.ctrl;
-                self.act(self.at, act, mods.ctrl);
+                self.act_in(tab, act, mods.ctrl);
             }
         }
     }
@@ -2199,7 +2324,7 @@ impl Browser {
 
     /// Whether a new frame has to be shown.
     pub fn needs_draw(&self) -> bool {
-        self.stale != [false; 2] || self.sliding() || self.gliding() || self.pull() != 0.0 || !self.covered && self.page().is_some_and(|p| p.wants_frame() && p.ready())
+        self.stale != [false; 2] || self.sliding() || self.gliding() || self.pull() != 0.0 || !self.covered && !self.in_script() && self.page().is_some_and(|p| p.wants_frame() && p.ready())
     }
 
     /// When to wake the browser if nothing else happens.
@@ -2341,6 +2466,18 @@ impl Browser {
         ((self.size.0 * self.scale).round() as usize, (self.size.1 * self.scale).round() as usize)
     }
 
+    /// Gives the page's scripts their turn before a frame. Drawing itself runs none, because whoever draws holds the window.
+    pub fn animate(&mut self) {
+        if self.in_script() {
+            return;
+        }
+        // What a click has just asked for, such as a followed link, doesn't wait for the next tick either.
+        self.run_scripts(Instant::now());
+        if self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
+            self.stale[0] |= self.busy(self.at, |p, _| p.frame()).unwrap_or(false);
+        }
+    }
+
     /// Draws the window into a buffer of `pixels()` size. Computes only what has changed.
     pub fn draw(&mut self, out: &mut [u32], age: u8) -> Option<Vec<Patch>> {
         let now = Instant::now();
@@ -2350,16 +2487,13 @@ impl Browser {
         let (w, h) = self.pixels();
         let k = self.scale;
         let top = ((self.top() * k).round() as usize).min(h);
-        self.run_scripts(now);
-        if let Some(p) = self.tabs[self.at].page.as_mut().filter(|p| p.wants_frame() && p.ready()) {
-            self.stale[0] |= p.frame();
-        }
         if self.stale[1] {
             self.order_icons();
             self.refresh_bar();
         }
         let zoom = self.tab().zoom;
         let view = self.view(self.at);
+        let held = self.held(self.at);
         let [body, bar] = &mut self.frames;
         if (body.w, body.h) != (w, h - top) {
             self.stale[0] = true;
@@ -2373,8 +2507,9 @@ impl Browser {
                 let start = Instant::now();
                 let own = !self.popup.as_ref().is_some_and(Popup::types);
                 (p.focused, p.ratio) = (self.focus == Focus::Page && own, k * zoom);
-                let moved = p.outdated();
-                p.update(view, &self.fonts, Some(&self.loader));
+                let moved = p.outdated() && !held;
+                // In the middle of a script only the finished layout can be shown.
+                if held { p.look_ahead(&self.loader) } else { p.update(view, &self.fonts, Some(&self.loader)) }
                 // After a change of the layout, another element may lie under the still mouse.
                 if moved && self.rest.is_none() && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));
@@ -2498,7 +2633,7 @@ impl Browser {
 
     /// Runs code on the current page.
     pub fn eval(&mut self, code: &str) -> Result<String, String> {
-        self.page_mut().ok_or("no page")?.eval(code)
+        self.busy_seen(|p| p.eval(code)).ok_or("no page")?
     }
 
     /// Puts all background tabs to sleep at once.

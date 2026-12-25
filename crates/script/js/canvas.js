@@ -77,7 +77,8 @@
   }
   const { open, context: inside, size: sizeOf } = ImageBitmap;
   for (const k of ['open', 'context', 'size']) delete ImageBitmap[k];
-  const draw = Object.getOwnPropertyDescriptor(window.CanvasRenderingContext2D.prototype, 'drawImage').value;
+  // Workers have `ImageData`, but no drawing.
+  const draw = window.CanvasRenderingContext2D && Object.getOwnPropertyDescriptor(window.CanvasRenderingContext2D.prototype, 'drawImage').value;
 
   const pick = (o, name, list) => {
     const v = o?.[name] === undefined ? list[0] : `${o[name]}`;

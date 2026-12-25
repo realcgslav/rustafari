@@ -1,15 +1,18 @@
 //! Tests of the whole browser without a window: input events, state and picture. The server runs on 127.0.0.1.
 
 use crate::{
-    browser::{Focus, Want},
+    browser::{Browser, Focus, Want},
     drive::Driver,
     system::Dirs,
     ui,
 };
+use rf_engine::Key;
 use std::{
+    cell::Cell,
+    rc::Rc,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -174,6 +177,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/dluga" => "<!doctype html><body style='margin:0;height:900px;background:linear-gradient(#f00 0 300px,#00f 300px)'><a href=/zielona style='position:absolute;top:310px;left:0;width:80px;height:40px'>dalej</a>".into(),
                         "/tall" => "<!doctype html><body style='margin:0;height:30000px'>".into(),
                         "/locked" => LOCKED.into(),
+                        "/busy" => BUSY.into(),
+                        "/layers" => LAYERS.into(),
                         "/places" => PLACES.into(),
                         "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
                         "/pick" => PICK.into(),
@@ -487,6 +492,105 @@ fn pictures_have_pixels_only_near_the_window() {
     let before = near(&d);
     run(&mut d, "key Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++\nkey Ctrl++");
     assert!(near(&d) >= 4 * ONE && near(&d) > before / 2, "{}", near(&d));
+}
+
+/// Elements that stand still in the window, one that only looks like it, and a layer in a box with its own scrolling.
+const LAYERS: &str = "<!doctype html><body style='height:5000px;margin:0'><style>i { display: block; width: 9px; height: 9px }</style>
+<div style='position:fixed;top:5px'><i id=a></i></div><i id=b style='position:fixed;top:6px;visibility:hidden'></i>
+<div style='transform:translate(0,10px)'><i id=c style='position:fixed;top:7px'></i></div>
+<div id=port style='position:absolute;top:800px;overflow:auto;width:99px;height:99px'><div style='height:900px'><i id=e style='opacity:.5'></i></div></div><script></script>";
+
+/// A page whose script takes long and watches what happens around it.
+const BUSY: &str = "<!doctype html><title>busy</title><body style='margin:0;height:9000px'><button id=b style='width:200px;height:100px'>b</button><script>
+let clicks = 0, wheels = 0, places = new Set, during; b.onclick = () => clicks++;
+const long = (ms) => { const end = performance.now() + ms; places.clear(); while (performance.now() < end) places.add(scrollY + b.getBoundingClientRect().y); during = clicks; return [...places].join() }</script>";
+
+/// Runs `code`, and `reader` once while it is running.
+fn during(d: &mut Driver, code: &str, reader: impl Fn(&mut Browser) + 'static) -> String {
+    let (done, waiting) = (Rc::new(Cell::new(false)), d.browser.meanwhile.waiting.clone());
+    let (seen, more) = (done.clone(), waiting.clone());
+    waiting.store(true, Ordering::Relaxed);
+    d.browser.meanwhile.desk = Some(Rc::new(move |b| {
+        more.store(false, Ordering::Relaxed);
+        assert!(b.in_script());
+        reader(b);
+        seen.set(true);
+    }));
+    let out = d.browser.eval(code).unwrap_or_else(|e| e);
+    d.browser.meanwhile.desk = None;
+    assert!(done.get(), "nobody asked");
+    out
+}
+
+#[test]
+fn the_reader_scrolls_while_a_script_runs() {
+    let (mut d, _, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    let before = d.pixel((100.0, d.browser.top() + 50.0));
+    let shown = Rc::new(Cell::new((0.0, 0)));
+    let out = shown.clone();
+    let places = during(&mut d, "long(60)", move |b| {
+        b.wheel(0.0, 500.0, true);
+        let (w, h) = b.pixels();
+        let mut px = vec![0; w * h];
+        b.draw(&mut px, 0);
+        out.set((b.page().unwrap().scroll_y(), px[(b.top() as usize + 50) * w + 100] & 0x00FF_FFFF));
+    });
+    assert_eq!(places, "0", "the script sees a page that stands still");
+    assert_eq!(shown.get().0, 500.0);
+    assert_ne!(shown.get().1, before, "and the reader one that moves");
+    assert_eq!(js(&mut d, "[scrollY, b.getBoundingClientRect().y].join()"), "500,-500", "afterwards both see the same");
+    // What the reader has scrolled is added to the place the script chose.
+    during(&mut d, "long(30); scrollTo(0, 70)", |b| b.wheel(0.0, 300.0, true));
+    assert_eq!(js(&mut d, "scrollY"), "370");
+}
+
+#[test]
+fn clicks_wait_for_the_script_and_the_bar_does_not() {
+    let (mut d, _, _) = open("/busy");
+    let button = d.browser.locate("b").unwrap();
+    during(&mut d, "long(60)", move |b| {
+        b.moved(button);
+        b.press(false);
+        b.release(false);
+        b.mods.ctrl = true;
+        b.key(Key::Text("l".into()));
+        b.mods.ctrl = false;
+        assert_eq!(b.focus, Focus::Field);
+        b.key(Key::Text("q".into()));
+    });
+    assert_eq!(d.browser.focus, Focus::Field, "the late click doesn't take the keyboard back");
+    run(&mut d, "type w\nkey Ctrl+a\nkey Ctrl+c");
+    assert_eq!(d.clipboard, "qw");
+    assert_eq!(js(&mut d, "[during, clicks].join()"), "0,1");
+    // Another tab opens and its page is alive at once.
+    during(&mut d, "long(60)", |b| {
+        b.new_tab(None, true);
+        assert_eq!((b.tabs.len(), b.at), (2, 1));
+    });
+    assert_eq!((d.browser.tabs.len(), d.browser.at), (2, 1));
+    run(&mut d, "key Ctrl+1\nwait");
+    assert_eq!(js(&mut d, "clicks"), "1");
+}
+
+#[test]
+fn a_busy_tab_can_be_closed_and_crash() {
+    let (mut d, base, _) = open("/dalej");
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/busy"));
+    during(&mut d, "long(60)", |b| {
+        b.mods.ctrl = true;
+        b.key(Key::Text("w".into()));
+        b.mods.ctrl = false;
+    });
+    assert_eq!((d.browser.tabs.len(), url(&d)), (1, format!("{base}/dalej")));
+    // A fault while the browser is parked leaves it whole.
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/busy"));
+    let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| during(&mut d, "long(60)", |_| panic!("on purpose"))));
+    assert!(fault.is_err());
+    d.browser.meanwhile.desk = None;
+    assert_eq!((d.browser.tabs.len(), d.browser.at, d.browser.in_script()), (2, 1, false));
+    run(&mut d, "key Ctrl+1\nwait");
+    assert_eq!(url(&d), format!("{base}/dalej"));
 }
 
 /// The result of code run on the page. The `log` list is empty after it is read.
@@ -1041,6 +1145,14 @@ fn an_address_can_point_to_words() {
 }
 
 /// Links and scripts bring an element to its place in every area around it, below what covers their edges.
+#[test]
+fn rectangles_of_fixed_and_layered_elements() {
+    let (mut d, _, _) = open("/layers");
+    let at = "[a, b, c, e].map((e) => e.getBoundingClientRect().y).join()";
+    assert_eq!(js(&mut d, at), "5,6,17,800");
+    assert_eq!(js(&mut d, &format!("scrollTo(0, 300); port.scrollTop = 40; {at}")), "5,6,-283,460");
+}
+
 #[test]
 fn elements_are_brought_to_their_place() {
     let (mut d, _, _) = open("/places");

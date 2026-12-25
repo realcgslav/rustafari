@@ -15,6 +15,7 @@ mod html;
 mod iface;
 mod lists;
 mod media;
+mod messages;
 mod motion;
 mod mutate;
 mod net;
@@ -27,6 +28,7 @@ mod style;
 mod timers;
 mod url;
 mod window;
+mod worker;
 mod world;
 
 pub use canvas::size as canvas_size;
@@ -35,12 +37,14 @@ pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply
 pub use rf_dom::NodeId;
 pub use scripts::preload;
 pub use storage::{forget_sites, forget_tab};
+pub use worker::Net;
 
 use rf_js::{Args, Handle, Throw, Value, Vm};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::{Rc, Weak},
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use world::{R, World, world, wrap};
@@ -50,6 +54,13 @@ const LIMIT: Duration = Duration::from_secs(5);
 /// Po tylu przerwaniach strona działa dalej bez skryptów.
 const STRIKES: u32 = 3;
 const MEMORY: usize = 512 << 20;
+
+static PAUSE: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// `f` is called again and again while scripts run, also between two of them. No page is being changed then.
+pub fn on_pause(f: fn() -> bool) {
+    let _ = PAUSE.set(f);
+}
 
 /// Pola zdarzenia z wejścia. Wartości idą wprost do zdarzenia.
 #[derive(Clone, Debug)]
@@ -70,7 +81,8 @@ pub struct Agent {
     /// Czy realm, z którym powstaje silnik, jest jeszcze wolny.
     first: Cell<bool>,
     outer: Rc<Cell<bool>>,
-    serial: Cell<u32>,
+    ports: RefCell<messages::PortMap>,
+    hub: Arc<messages::Hub>,
     /// Realmy stron, które odeszły w trakcie zadania. Zwalnia je jego koniec.
     left: RefCell<Vec<rf_js::RealmId>>,
     console: bool,
@@ -81,11 +93,18 @@ pub struct Agent {
 impl Agent {
     /// `console` włącza wypisywanie komunikatów na standardowe wyjście błędów.
     pub fn new(console: bool) -> Rc<Agent> {
+        let a = Agent::beside(Arc::default(), console);
+        a.vm.borrow_mut().set_pause(PAUSE.get().copied());
+        a
+    }
+
+    /// An engine that shares channels and `blob:` addresses with others.
+    fn beside(hub: Arc<messages::Hub>, console: bool) -> Rc<Agent> {
         let mut vm = Vm::new();
         vm.set_memory_limit(MEMORY);
-        vm.set_clone_error(frames::clone_error);
+        vm.set_clone_error(messages::clone_error);
         scripts::setup(&mut vm);
-        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), serial: Cell::new(0), left: RefCell::default(), console, pause: Cell::default() })
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default() })
     }
 
     /// Zakłada środowisko strony. Strona dostaje je przez [`Host::set_runtime`].
@@ -174,7 +193,8 @@ impl Runtime {
         }
         let vm = &mut *agent.vm.try_borrow_mut().ok()?;
         let start = Instant::now();
-        vm.set_deadline(Some(start + LIMIT));
+        // A worker can count as long as it likes: nobody waits for it.
+        vm.set_deadline(w.worker.get().is_none().then_some(start + LIMIT));
         w.outer.set(true);
         let out = vm.in_realm(w.realm, |vm| {
             vm.scope(|vm| {
@@ -232,12 +252,16 @@ impl Runtime {
         let end = Instant::now() + budget;
         let w = self.world()?;
         loop {
+            if let Some(i) = w.mail() {
+                messages::sort(&w, i.take());
+            }
             let more = self.task(|vm| Ok(scripts::step(vm)? || timers::run_one(vm)?));
             if w.dead.get() {
                 // Po wyłączeniu skryptów reszta strony ma się jeszcze doczytać.
                 scripts::finish_quietly(&w);
                 return None;
             }
+            PAUSE.get().map(|f| f());
             // Strona mogła w tym czasie usunąć samą siebie razem z ramką.
             if more == Some(false) || w.detached() {
                 return self.wait();
@@ -251,7 +275,15 @@ impl Runtime {
     /// Za ile strona będzie miała coś do zrobienia. `None`, gdy czeka tylko na zdarzenia z zewnątrz.
     pub fn wait(&self) -> Option<Duration> {
         let w = self.world().filter(|w| !w.dead.get())?;
+        if w.mail().is_some_and(|i| !i.is_empty()) {
+            return Some(Duration::ZERO);
+        }
         w.timers.borrow().wait(w.now())
+    }
+
+    /// Whether the page has workers that are still running.
+    pub fn has_workers(&self) -> bool {
+        self.world().is_some_and(|w| w.workers.borrow().values().any(worker::Outside::runs))
     }
 
     /// Czy strona jeszcze się parsuje.
@@ -404,6 +436,8 @@ impl Runtime {
         if let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) {
             w.dead.set(true);
             w.timers.take();
+            w.workers.take();
+            messages::leave(&agent, &w);
             match agent.vm.try_borrow_mut() {
                 Ok(mut vm) => vm.release_realm(w.realm),
                 Err(_) => agent.left.borrow_mut().push(w.realm),

@@ -37,7 +37,7 @@ const MOST: usize = 1000;
 const AHEAD: f32 = 1250.0;
 
 /// Numery stron i ramek. Karty numerują swoje nawigacje od zera, więc się nie spotkają.
-fn number() -> u64 {
+pub(crate) fn number() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1 << 32);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -778,7 +778,7 @@ impl Page {
     }
 
     /// Czy strona leży w innej.
-    fn nested(&self) -> bool {
+    pub(super) fn nested(&self) -> bool {
         self.frames().is_some_and(|f| f.root.is_none())
     }
 

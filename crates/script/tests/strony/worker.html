@@ -1,0 +1,84 @@
+<!doctype html>
+<script>
+const make = (code, o) => new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), o);
+const next = (w) => new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => { e.preventDefault(); ok(`error ${e.message ?? ''}`); }; });
+(async () => {
+  // What a worker sees around it.
+  const w = new Worker('/dir/a.js?x=1', { name: 'one' });
+  check('scope', await next(w), ['one', 'https://example.com/dir/a.js?x=1', '?x=1', 'undefined', 'undefined', 'undefined', '[object DedicatedWorkerGlobalScope]', true, false, 'helped']);
+  check('no such names in a page', [typeof WorkerGlobalScope, typeof importScripts, typeof DedicatedWorkerGlobalScope], ['undefined', 'undefined', 'undefined']);
+
+  // Values, in both directions.
+  const loop = { n: 1n, s: 'żółw', l: 'x'.repeat(100), d: new Date(5), m: new Map([[1, new Set(['a'])]]), r: /a/gi, e: new RangeError('bad'), h: [1, , 3], f: new Float32Array([1.5, 2]), u: undefined, b: new Blob(['blob'], { type: 'a/b' }) };
+  loop.self = loop;
+  w.postMessage(loop);
+  const x = await next(w);
+  check('values', [x.n, x.s, x.l.length, +x.d, [...x.m.get(1)], String(x.r), x.e instanceof RangeError, x.e.message, x.h.length, 1 in x.h, [...x.f], 'u' in x, await x.b.text(), x.b.type, x.self === x], [1n, 'żółw', 100, 5, ['a'], '/a/gi', true, 'bad', 3, false, [1.5, 2], true, 'blob', 'a/b', true]);
+  throws('functions stay', () => w.postMessage(() => 1), 'DataCloneError');
+  throws('a worker stays', () => w.postMessage(1, [w]), 'DataCloneError');
+  const buffer = new Uint8Array([1, 2, 3]).buffer;
+  w.postMessage(buffer, [buffer]);
+  check('moved buffer', [buffer.byteLength, (await next(w)).byteLength], [0, 3]);
+
+  // A port with a message already in it goes to the worker, and through it to another one.
+  const c = new MessageChannel(), other = make('onmessage = (e) => { const p = e.data; p.onmessage = (e) => p.postMessage(e.data + " there"); }');
+  c.port1.postMessage('early');
+  const back = new Promise((ok) => { const all = []; c.port1.onmessage = (e) => { all.push(e.data); if (all.length === 2) ok(all); }; });
+  w.postMessage({ pass: c.port2 }, [c.port2]);
+  const passed = await next(w);
+  other.postMessage(passed.pass, { transfer: [passed.pass] });
+  c.port1.postMessage('late');
+  check('ports', await back, ['early there', 'late there']);
+  other.terminate();
+
+  // Failures.
+  check('no script', [await next(new Worker('/none.js')), await next(new Worker('https://open.example/dir/a.js')), await next(new Worker('/dir/data.txt'))], ['error ', 'error ', 'error ']);
+  check('error', await next(make('null.x')), "error Uncaught TypeError: Cannot read properties of null (reading 'x')");
+  check('unreadable', await next(make('celowy błąd')), 'error ');
+  check('handled error', await next(make('onerror = (m) => { postMessage(m); return true; }; throw "own"')), 'Uncaught own');
+  throws('address', () => new Worker('http://a b'), 'SyntaxError');
+
+  // The network, also without waiting, and modules.
+  check('sync', await next(make(`
+    const x = new XMLHttpRequest(); x.open('GET', 'https://example.com/dir/data.txt', false); x.send();
+    importScripts('https://example.com/dir/helper.js');
+    fetch('https://example.com/dir/data.txt').then((r) => r.text()).then((t) => { postMessage([x.status, x.responseText, helper(), t]); close(); });`)), [200, 'data', 'helped', 'data']);
+  const pixels = make("onmessage = (e) => postMessage(e.data)");
+  pixels.postMessage(new ImageData(new Uint8ClampedArray([1, 2, 3, 4]), 1));
+  const image = await next(pixels);
+  check("pixels", [image instanceof ImageData, image.width, [...image.data]], [true, 1, [1, 2, 3, 4]]);
+  pixels.terminate();
+  const module = new Worker('/dir/m.js', { type: 'module' });
+  module.postMessage('waits');
+  check('module', await next(module), ['deep', 'waits']);
+  module.terminate();
+
+  // Channels by a name, workers of workers, and addresses made elsewhere.
+  const q = new BroadcastChannel('q');
+  const far = make(`new BroadcastChannel('q').onmessage = (e) => new Worker(URL.createObjectURL(new Blob(['postMessage(self.name)'])), { name: e.data }).onmessage = (e) => { const b = new BroadcastChannel('q'); b.postMessage(URL.createObjectURL(new Blob([e.data]))); }; postMessage(1)`);
+  await next(far);
+  q.postMessage('inner');
+  check('channel', await (await fetch(await next(q))).text(), 'inner');
+  far.terminate();
+  q.close();
+
+  // One that never stops can be stopped.
+  const busy = make('postMessage(1); for (;;);');
+  await next(busy);
+  busy.terminate();
+  w.terminate();
+})();
+</script>
+=== /dir/a.js
+importScripts('helper.js');
+postMessage([name, location.href, location.search, typeof window, typeof document, typeof HTMLElement, String(self), self instanceof WorkerGlobalScope && self === globalThis, 'close' in navigator, helper()]);
+onmessage = (e) => { const list = [...e.ports]; if (e.data instanceof ArrayBuffer) list.push(e.data); postMessage(e.data, list); };
+=== /dir/helper.js
+const helper = () => 'helped';
+=== /dir/data.txt
+data
+=== /dir/m.js
+import { deep } from './deep.js';
+onmessage = (e) => postMessage([deep, e.data]);
+=== /dir/deep.js
+export const deep = await Promise.resolve('deep');

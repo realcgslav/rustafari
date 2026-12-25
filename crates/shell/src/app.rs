@@ -3,37 +3,63 @@
 use crate::{
     browser::{Browser, Want},
     clipboard::Clipboard,
+    meanwhile,
     system::{self, Dirs},
     ui,
 };
 use rf_engine::{Cursor, Key, Loader, Mods};
 use std::{
+    cell::RefCell,
     num::NonZeroU32,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender, channel},
+    },
     time::{Duration, Instant},
 };
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
     event::{ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle},
+    event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder, OwnedDisplayHandle},
     keyboard::{Key as WinitKey, NamedKey},
     window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId},
 };
 
-type Surface = softbuffer::Surface<OwnedDisplayHandle, Rc<Window>>;
+type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
 
-struct App {
-    browser: Browser,
+/// What the thread of the window tells the browser.
+enum Msg {
+    Window(Arc<Window>, OwnedDisplayHandle),
+    Event(WindowEvent),
+    /// Something came from the network.
+    Wake,
+}
+
+/// The window as the browser has it. Input reaches it also in the middle of a page's script, see `meanwhile`.
+struct Screen {
+    events: Receiver<Msg>,
     // The order of fields matters: the clipboard uses the window's connection, so it goes first.
     clipboard: Option<Clipboard>,
-    window: Option<(Surface, Rc<Window>)>,
+    window: Option<(Surface, Arc<Window>)>,
     title: String,
     /// `None` when the page hides it.
     cursor: Option<CursorIcon>,
     /// The window edge under the mouse.
     edge: Option<ResizeDirection>,
+    /// Whether a frame has been asked for and hasn't come yet. The other thread learns that a frame is on its way to the screen
+    /// only when it is drawn, so a second request before that would bring a second frame at once.
+    asked: bool,
+}
+
+/// The thread that talks to the system. It does nothing else, so it always has time for input.
+struct Front {
+    browser: Sender<Msg>,
+    waiting: Arc<AtomicBool>,
+    window: bool,
 }
 
 /// How far from its edge the window can be resized, and the same along the edge near a corner.
@@ -45,10 +71,20 @@ const LINES: [u32; 2] = [0x00c9_c9c5, 0x0042_4240];
 pub fn run(start: Option<&str>) {
     // Only a window with a person in front of it may make sounds. Screenshots and tests stay silent.
     rf_media::sound::allow();
-    let events = EventLoop::new().expect("no window system");
-    let proxy = events.create_proxy();
+    let (tx, events) = channel();
+    let waiting = Arc::new(AtomicBool::new(false));
+    let mut front = Front { browser: tx.clone(), waiting: waiting.clone(), window: false };
+    let (ready, proxy) = channel();
+    let system = std::thread::spawn(move || {
+        let events = anywhere(EventLoop::builder()).build().expect("no window system");
+        let _ = ready.send(events.create_proxy());
+        if let Err(e) = events.run_app(&mut front) {
+            eprintln!("the window failed: {e}");
+        }
+    });
+    rf_engine::on_pause(meanwhile::pause);
     let mut browser = Browser::new(Loader::new(move || {
-        let _ = proxy.send_event(());
+        let _ = tx.send(Msg::Wake);
     }), Dirs::own());
     browser.recolor(system::dark());
     browser.buttons = system::window_buttons();
@@ -57,24 +93,106 @@ pub fn run(start: Option<&str>) {
     } else {
         browser.restore();
     }
-    let mut app = App { browser, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None };
-    if let Err(e) = events.run_app(&mut app) {
-        eprintln!("the window failed: {e}");
+    let screen = Rc::new(RefCell::new(Screen { events, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false }));
+    let desk = screen.clone();
+    browser.meanwhile.waiting = waiting;
+    browser.meanwhile.desk = Some(Rc::new(move |b| Screen::serve(&desk, b)));
+    let mut next = None;
+    while !browser.quit && !system.is_finished() {
+        let first = Screen::wait(&screen, next);
+        let turn = catch_unwind(AssertUnwindSafe(|| {
+            first.into_iter().for_each(|m| Screen::take(&screen, &mut browser, m));
+            Screen::serve(&screen, &mut browser);
+            browser.tick(Instant::now());
+            Screen::follow(&screen, &mut browser);
+        }));
+        // A bug in the engine costs one page and not the whole browser.
+        if turn.is_err() && !browser.crashed() {
+            break;
+        }
+        // While scrolling, the screen sets the pace. The alarm is a spare, in case the system skips a frame.
+        let frame = browser.needs_draw().then(|| Instant::now() + Duration::from_millis(16));
+        next = frame.into_iter().chain(browser.wake_at()).min();
     }
-    app.browser.finish();
+    // The window goes away at once, and only then the data is saved.
+    browser.meanwhile.desk = None;
+    drop(screen);
+    if let Ok(p) = proxy.recv() {
+        let _ = p.send_event(());
+    }
+    browser.finish();
+    let _ = system.join();
 }
 
-impl App {
-    fn draw(&mut self) {
+/// The browser keeps the main thread, with its large stack and its memory, so the window gets another one.
+fn anywhere(mut b: EventLoopBuilder<()>) -> EventLoopBuilder<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use winit::platform::{wayland::EventLoopBuilderExtWayland as Wayland, x11::EventLoopBuilderExtX11 as X11};
+        Wayland::with_any_thread(&mut b, true);
+        X11::with_any_thread(&mut b, true);
+    }
+    #[cfg(windows)]
+    winit::platform::windows::EventLoopBuilderExtWindows::with_any_thread(&mut b, true);
+    b
+}
+
+impl Screen {
+    /// Sleeps until something happens, or until `next`.
+    fn wait(me: &Rc<RefCell<Screen>>, next: Option<Instant>) -> Option<Msg> {
+        let events = &me.borrow().events;
+        match next {
+            Some(t) => events.recv_timeout(t.saturating_duration_since(Instant::now())).ok(),
+            None => events.recv().ok(),
+        }
+    }
+
+    /// Handles everything that has come from the window. Never holds the window while the browser works, because that may
+    /// lead back here.
+    fn serve(me: &Rc<RefCell<Screen>>, b: &mut Browser) {
+        b.meanwhile.waiting.store(false, Ordering::Relaxed);
+        loop {
+            let next = me.borrow().events.try_recv();
+            let Ok(m) = next else { break };
+            Screen::take(me, b, m);
+        }
+        if b.in_script() {
+            Screen::follow(me, b);
+        }
+    }
+
+    fn take(me: &Rc<RefCell<Screen>>, b: &mut Browser, m: Msg) {
+        match m {
+            Msg::Window(window, display) => me.borrow_mut().open(b, window, display),
+            Msg::Event(WindowEvent::RedrawRequested) => {
+                b.animate();
+                // Only now, because the window is served also while the scripts of this frame run.
+                me.borrow_mut().asked = false;
+                me.borrow_mut().draw(b);
+            }
+            Msg::Event(e) => Screen::handle(me, b, e),
+            Msg::Wake => {}
+        }
+    }
+
+    fn open(&mut self, b: &mut Browser, window: Arc<Window>, display: OwnedDisplayHandle) {
+        let context = softbuffer::Context::new(display).expect("no access to the screen");
+        let surface = Surface::new(&context, window.clone()).expect("no window buffer");
+        self.window = Some((surface, window));
+        self.ask();
+        self.resized(b);
+    }
+
+    fn draw(&mut self, b: &mut Browser) {
         let Some((surface, window)) = &mut self.window else { return };
-        let (w, h) = self.browser.pixels();
+        let (w, h) = b.pixels();
         let (Some(nw), Some(nh)) = (NonZeroU32::new(w as u32), NonZeroU32::new(h as u32)) else { return };
         if surface.resize(nw, nh).is_err() {
             return;
         }
         let Ok(mut buffer) = surface.buffer_mut() else { return };
         let age = buffer.age();
-        let fresh = self.browser.draw(&mut buffer, age).unwrap_or_else(|| vec![[0, 0, w, h]]);
+        let fresh = b.draw(&mut buffer, age).unwrap_or_else(|| vec![[0, 0, w, h]]);
         if floats(window) {
             let line = LINES[usize::from(rf_css::sheet::dark())];
             buffer[..w].fill(line);
@@ -94,36 +212,26 @@ impl App {
         self.clipboard.get_or_insert_with(|| Clipboard::new(window));
     }
 
-    /// Does part of the work so that a bug in the engine costs one page and not the whole browser.
-    fn guard(&mut self, events: &ActiveEventLoop, f: impl FnOnce(&mut App)) {
-        if catch_unwind(AssertUnwindSafe(|| f(self))).is_err() && !self.browser.crashed() {
-            events.exit();
-        }
-    }
-
-    fn resized(&mut self) {
+    fn resized(&mut self, b: &mut Browser) {
         if let Some((_, w)) = &self.window {
             let (s, k) = (w.inner_size(), w.scale_factor() as f32);
+            b.resize((s.width as f32 / k, s.height as f32 / k), k);
             // The page hears about the full screen when its size is known already.
-            let full = w.fullscreen().is_some();
-            self.browser.resize((s.width as f32 / k, s.height as f32 / k), k);
-            self.browser.fill(full);
+            b.fill(w.fullscreen().is_some());
         }
     }
 
     /// After every event: the clipboard, the title, the cursor and perhaps a new frame.
-    fn follow(&mut self, events: &ActiveEventLoop) {
-        for want in std::mem::take(&mut self.browser.wants) {
-            let Some((_, window)) = &self.window else { continue };
+    fn follow(me: &Rc<RefCell<Screen>>, b: &mut Browser) {
+        let mut pasted: Vec<(fn(&mut Browser, &str), String)> = Vec::new();
+        for want in std::mem::take(&mut b.wants) {
+            let me = &mut *me.borrow_mut();
+            let Some((_, window)) = &me.window else { continue };
             match want {
-                Want::Copy(s) => self.clipboard.iter_mut().for_each(|c| c.set(s.clone())),
-                Want::Paste => {
-                    let text = self.clipboard.as_mut().map(Clipboard::get).unwrap_or_default();
-                    self.browser.paste(&text);
-                }
-                Want::PasteAndGo => {
-                    let text = self.clipboard.as_mut().map(Clipboard::get).unwrap_or_default();
-                    self.browser.go_to(&text);
+                Want::Copy(s) => me.clipboard.iter_mut().for_each(|c| c.set(s.clone())),
+                Want::Paste | Want::PasteAndGo => {
+                    let put = if want == Want::Paste { Browser::paste } else { Browser::go_to };
+                    pasted.push((put, me.clipboard.as_mut().map(Clipboard::get).unwrap_or_default()));
                 }
                 Want::Launch(path) => system::launch(path),
                 Want::Reveal(path) => system::reveal(path),
@@ -135,32 +243,39 @@ impl App {
                 Want::NewWindow => {
                     let made = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn());
                     if let Err(e) = made {
-                        self.browser.say(format!("Couldn't open a window: {e}"));
+                        b.say(format!("Couldn't open a window: {e}"));
                     }
                 }
-                Want::WindowMenu => window.show_window_menu(LogicalPosition::new(self.browser.mouse.0, self.browser.mouse.1)),
+                Want::WindowMenu => window.show_window_menu(LogicalPosition::new(b.mouse.0, b.mouse.1)),
             }
         }
-        if self.browser.quit {
-            return events.exit();
-        }
-        let Some((_, window)) = &self.window else { return };
-        let title = self.browser.tab().title();
-        if title != self.title {
+        // Scripts may run now, so nobody holds the window.
+        pasted.iter().for_each(|(put, text)| put(b, text));
+        let me = &mut *me.borrow_mut();
+        let Some((_, window)) = &me.window else { return };
+        let title = b.tab().title();
+        if title != me.title {
             window.set_title(&title);
-            self.title = title;
+            me.title = title;
         }
-        let cursor = match self.edge {
+        let cursor = match me.edge {
             Some(e) => Some(e.into()),
-            None => Some(self.browser.cursor()).filter(|c| *c != Cursor::None).map(icon),
+            None => Some(b.cursor()).filter(|c| *c != Cursor::None).map(icon),
         };
-        if cursor != self.cursor {
-            self.cursor = cursor;
+        if cursor != me.cursor {
+            me.cursor = cursor;
             window.set_cursor_visible(cursor.is_some());
             window.set_cursor(cursor.unwrap_or_default());
         }
-        if self.browser.needs_draw() {
-            window.request_redraw();
+        if b.needs_draw() {
+            me.ask();
+        }
+    }
+
+    /// Asks the system for a frame.
+    fn ask(&mut self) {
+        if let Some((_, w)) = self.window.as_ref().filter(|_| !std::mem::replace(&mut self.asked, true)) {
+            w.request_redraw();
         }
     }
 }
@@ -240,9 +355,9 @@ fn key(e: KeyEvent, mods: Mods) -> Option<Key> {
     })
 }
 
-impl ApplicationHandler for App {
+impl ApplicationHandler for Front {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if std::mem::replace(&mut self.window, true) {
             return;
         }
         let attrs = Window::default_attributes()
@@ -257,49 +372,41 @@ impl ApplicationHandler for App {
             use winit::platform::{wayland::WindowAttributesExtWayland as Wayland, x11::WindowAttributesExtX11 as X11};
             X11::with_name(Wayland::with_name(attrs, "rustafari", ""), "rustafari", "rustafari")
         };
-        let window = Rc::new(events.create_window(attrs).expect("couldn't create a window"));
+        let window = Arc::new(events.create_window(attrs).expect("couldn't create a window"));
         window.set_ime_allowed(true);
-        let context = softbuffer::Context::new(events.owned_display_handle()).expect("no access to the screen");
-        let surface = Surface::new(&context, window.clone()).expect("no window buffer");
-        window.request_redraw();
-        self.window = Some((surface, window));
-        self.resized();
+        self.tell(Msg::Window(window, events.owned_display_handle()));
     }
 
-    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
-        let now = Instant::now();
-        self.guard(events, |a| {
-            a.browser.tick(now);
-            a.follow(events);
-        });
-        // While scrolling, the screen sets the pace. The alarm is a spare, in case the system skips a frame.
-        let frame = self.browser.needs_draw().then(|| now + Duration::from_millis(16));
-        let next = frame.into_iter().chain(self.browser.wake_at()).min();
-        events.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    /// The browser has ended.
+    fn user_event(&mut self, events: &ActiveEventLoop, _: ()) {
+        events.exit();
     }
 
-    /// Something came from the network. Waking up is enough: `about_to_wait` takes care of it.
-    fn user_event(&mut self, _: &ActiveEventLoop, _: ()) {}
-
-    fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        self.guard(events, |a| a.handle(events, event));
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        self.tell(Msg::Event(event));
     }
 }
 
-impl App {
-    fn handle(&mut self, events: &ActiveEventLoop, event: WindowEvent) {
-        let b = &mut self.browser;
+impl Front {
+    fn tell(&self, m: Msg) {
+        let _ = self.browser.send(m);
+        self.waiting.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Screen {
+    fn handle(me: &Rc<RefCell<Screen>>, b: &mut Browser, event: WindowEvent) {
+        let scale = || me.borrow().window.as_ref().map_or(1.0, |w| w.1.scale_factor());
         match event {
             WindowEvent::CloseRequested => {
                 if b.may_quit() {
-                    events.exit();
+                    b.quit = true;
                 }
             }
-            WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::Occluded(on) => b.covered = on,
             // The system's settings can only change while the user is somewhere else.
             WindowEvent::Focused(true) => b.recolor(system::dark()),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resized(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => me.borrow_mut().resized(b),
             WindowEvent::ModifiersChanged(m) => {
                 let m = m.state();
                 b.mods = Mods { ctrl: m.control_key(), shift: m.shift_key(), alt: m.alt_key() };
@@ -316,17 +423,20 @@ impl App {
             }
             WindowEvent::Ime(Ime::Commit(text)) => b.paste(&text),
             WindowEvent::CursorMoved { position, .. } => {
-                let k = self.window.as_ref().map_or(1.0, |w| w.1.scale_factor() as f32);
+                let k = scale() as f32;
                 let at = (position.x as f32 / k, position.y as f32 / k);
-                self.edge = self.window.as_ref().filter(|w| floats(&w.1)).and_then(|w| edge(at, w.1.inner_size().to_logical::<f32>(k as f64).into()));
+                let mut s = me.borrow_mut();
+                s.edge = s.window.as_ref().filter(|w| floats(&w.1)).and_then(|w| edge(at, w.1.inner_size().to_logical::<f32>(k as f64).into()));
+                drop(s);
                 b.moved(at);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.edge = None;
+                me.borrow_mut().edge = None;
                 b.left_window();
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if self.edge.is_some() => {
-                if let (Some(e), Some((_, w))) = (self.edge, &self.window) {
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } if me.borrow().edge.is_some() => {
+                let s = me.borrow();
+                if let (Some(e), Some((_, w))) = (s.edge, &s.window) {
                     _ = w.drag_resize_window(e);
                 }
             }
@@ -343,7 +453,7 @@ impl App {
             WindowEvent::MouseWheel { delta, phase, .. } => match delta {
                 MouseScrollDelta::LineDelta(x, y) => b.wheel(-x * 100.0, -y * 100.0, false),
                 MouseScrollDelta::PixelDelta(p) => {
-                    let k = self.window.as_ref().map_or(1.0, |w| w.1.scale_factor());
+                    let k = scale();
                     let now = Instant::now();
                     if (p.x, p.y) != (0.0, 0.0) {
                         b.slide(((-p.x / k) as f32, (-p.y / k) as f32), now);
