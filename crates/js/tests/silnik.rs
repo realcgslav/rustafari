@@ -695,3 +695,17 @@ fn arguments_without_an_object() {
         ("function f() { return f(arguments[0], 1, 2, 3); } try { f(1) } catch (e) { e.name }", "RangeError"),
     ]);
 }
+
+/// An ordinary object is copied as a whole. Whatever makes a difference to that has to be noticed.
+#[test]
+fn copies_of_ordinary_objects() {
+    check(&[
+        ("var a = { x: 1, y: 2 }, b = Object.assign({}, a); b.x = 5; b.z = 3; JSON.stringify([a, b])", r#"[{"x":1,"y":2},{"x":5,"y":2,"z":3}]"#),
+        ("var seen = 0; Object.defineProperty(Object.prototype, 'q', { set() { seen++ }, configurable: true }); var o = Object.assign({}, { q: 1 }); delete Object.prototype.q; seen + ',' + ('q' in o)", "1,false"),
+        ("var t = Object.freeze({}); try { Object.assign(t, { a: 1 }) } catch (e) { e.name + ('a' in t) }", "TypeErrorfalse"),
+        ("var n = 0; var s = { get a() { n++; return 7 }, b: 1 }; var o = Object.assign({}, s); o.a + ',' + n + ',' + typeof Object.getOwnPropertyDescriptor(o, 'a').value", "7,1,number"),
+        ("var d = Object.getOwnPropertyDescriptors({ a: 1, get b() { return 2 } }); JSON.stringify(d.a) + typeof d.b.get + String(d.b.set) + Object.keys(d)", r#"{"value":1,"writable":true,"enumerable":true,"configurable":true}functionundefineda,b"#),
+        ("var d = Object.getOwnPropertyDescriptors({ a: 1, b: [] }); d.a.value = 3; JSON.stringify(Object.defineProperties({}, d))", r#"{"a":3,"b":[]}"#),
+        ("var log = []; var p = new Proxy({ a: { value: 1 } }, { getOwnPropertyDescriptor(t, k) { log.push('d'); return Reflect.getOwnPropertyDescriptor(t, k) }, get(t, k) { log.push('g'); return t[k] } }); Object.defineProperties({}, p).a + log.join('')", "1dg"),
+    ]);
+}
