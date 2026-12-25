@@ -22,7 +22,7 @@ mod widget;
 pub use damage::Patch;
 pub use data::{Numbers, path_data, points};
 pub use figure::{figure_path, outline};
-pub use film::{Film, Player};
+pub use film::{Film, Player, Rows};
 pub use hit::Hit;
 pub use list::{Effects, IDENTITY, Item, List, Matrix, Tiles, arrange, mul, nth};
 pub use offset::motion;

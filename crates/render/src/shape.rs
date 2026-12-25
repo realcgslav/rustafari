@@ -105,6 +105,12 @@ impl Shape {
         self.radii.iter().any(|r| r.0 > 0.0 && r.1 > 0.0)
     }
 
+    /// The rows between the corners, which are covered from side to side.
+    pub fn straight(&self) -> Rect {
+        let [a, b, c, d] = self.radii.map(|r| if r.0 > 0.0 { r.1 } else { 0.0 });
+        Rect { y0: self.rect.y0 + a.max(b), y1: self.rect.y1 - c.max(d), ..self.rect }
+    }
+
     /// Kształt odsunięty na zewnątrz (albo do środka przy ujemnych wartościach). Ostre rogi zostają ostre.
     pub fn grow(&self, by: [f32; 4]) -> Shape {
         let [t, r, b, l] = by;

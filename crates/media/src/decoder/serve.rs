@@ -252,7 +252,7 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
                 let place = &mut slots[slot as usize];
                 if place.as_ref().is_none_or(|p| p.len() < len) {
                     *place = None;
-                    *place = if len as u64 <= SLOT { Mapped::new(file, slot as u64 * SLOT, len).ok() } else { None };
+                    *place = if len as u64 <= SLOT { Mapped::new(file, slot as u64 * SLOT, len, true).ok() } else { None };
                 }
                 if place.as_mut().is_none_or(|p| f.scale(size, p.bytes()).is_err()) {
                     size = (0, 0);

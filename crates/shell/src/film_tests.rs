@@ -101,6 +101,21 @@ fn until(d: &mut Driver, code: &str) {
     }
 }
 
+/// Waits until the film in tab `at` has sent its decoder away. That takes a few seconds, more on a busy computer, and until then
+/// pictures still come. After that not a single one may, and the number of all of them is given back.
+fn rested(d: &mut Driver, at: usize) -> u64 {
+    let look = |d: &Driver| d.browser.tabs[at].page.as_ref().unwrap().film_rests().unwrap();
+    let start = Instant::now();
+    while !look(d).0 {
+        assert!(start.elapsed() < Duration::from_secs(20), "the film never rests");
+        run(d, "watch 0.1");
+    }
+    let shown = look(d).1;
+    run(d, "watch 1.5");
+    assert_eq!(look(d), (true, shown));
+    shown
+}
+
 const LOG: &str = "<!doctype html><style>body{margin:0}video{display:block}</style><script>
 const log = [], say = (e) => log.push(e.type ?? e);
 const names = 'loadstart durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause seeking seeked waiting ended error emptied volumechange'.split(' ');
@@ -405,7 +420,9 @@ fn nobody_looks_at_a_covered_window() {
     let mut d = open(page!("<video id=v src=a.mp4 muted loop autoplay width=160></video><div id=box>text</div>"));
     until(&mut d, "v.currentTime > 0.2");
     run(&mut d, "cover on");
-    assert!(run(&mut d, "watch 2.6").starts_with("0 frames/s"));
+    assert!(run(&mut d, "watch 0.5").starts_with("0 frames/s"));
+    let at = d.browser.at;
+    rested(&mut d, at);
     let count = "js frames = v.getVideoPlaybackQuality().totalVideoFrames, time = v.currentTime, frames";
     let before = run(&mut d, count);
     run(&mut d, "js box.textContent = 'other', 0\nwatch 0.5");
@@ -443,17 +460,17 @@ fn a_film_played_in_the_background_rests() {
     }
     let mut d = open(page!("<video id=v src=a.mp4 muted loop width=160></video><div style='height: 3000px'></div>"));
     until(&mut d, "v.readyState == 4");
-    run(&mut d, "watch 0.2\njs scrollTo(0, 2000)\nwatch 0.2\nkey Ctrl+t\nwatch 0.1");
-    let page = d.browser.tab().id;
-    let count = |d: &mut Driver| run(d, "key Ctrl+Tab\njs v.getVideoPlaybackQuality().totalVideoFrames");
-    count(&mut d);
-    run(&mut d, "js setTimeout(() => v.play(), 100), 0\nkey Ctrl+Tab\nwatch 3.5");
-    assert_eq!(d.browser.tab().id, page);
-    let first: u32 = count(&mut d).parse().unwrap();
-    assert!(first > 5);
-    run(&mut d, "key Ctrl+Tab\nwatch 1.5");
-    let second: u32 = count(&mut d).parse().unwrap();
-    assert!(second <= first + 2, "{first} {second}");
+    run(&mut d, "watch 0.2\njs scrollTo(0, 2000)\nwatch 0.2");
+    let film = d.browser.at;
+    run(&mut d, "js setTimeout(() => v.play(), 100), 0\nkey Ctrl+t");
+    // While it is paused its decoder may be away too, so first it has to play.
+    let start = Instant::now();
+    while d.browser.tabs[film].page.as_ref().unwrap().film_rests().unwrap().1 < 5 {
+        assert!(start.elapsed() < Duration::from_secs(15), "the film never plays");
+        run(&mut d, "watch 0.05");
+    }
+    assert_ne!(d.browser.at, film);
+    rested(&mut d, film);
 }
 
 /// A script that waits for each picture of a film gets none in a covered window, and doesn't keep the decoder at work there.
@@ -467,11 +484,68 @@ fn callbacks_for_pictures_stop_in_a_covered_window() {
         (function next() { calls++; v.requestVideoFrameCallback(next); })();
     </script>"));
     until(&mut d, "calls > 5");
-    run(&mut d, "cover on\nwatch 3");
-    let both = "js calls + ' ' + v.getVideoPlaybackQuality().totalVideoFrames";
-    let first = run(&mut d, both);
-    run(&mut d, "watch 1.5");
-    assert_eq!(run(&mut d, both), first);
-    run(&mut d, "cover off\njs calls = 0");
+    run(&mut d, "cover on\nwatch 0.1\njs calls = 0");
+    let at = d.browser.at;
+    rested(&mut d, at);
+    assert_eq!(run(&mut d, "js calls"), "0");
+    run(&mut d, "cover off");
     until(&mut d, "calls > 5");
+}
+
+/// A film goes to the window without being painted in the page first. Whatever happens around it, the picture is the same as
+/// one painted from the start.
+#[test]
+fn a_film_that_skips_the_page_looks_the_same() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<style>body { margin: 0; background: #446 } p { margin: 0 } #o { position: absolute; left: 60px; top: 40px; width: 50px; height: 200px; background: rgb(200 0 0 / .5) }</style>
+        <p>above</p><video id=v src=a.mp4 muted width=320 height=240 style='display: block'></video><div id=o hidden></div><p id=t>below</p><div style='height: 2000px'></div>"));
+    until(&mut d, "v.readyState == 4");
+    run(&mut d, "js v.currentTime = 0.5");
+    until(&mut d, "!v.seeking");
+    // The toolbar shows that a page is still loading.
+    run(&mut d, "wait\nwatch 1");
+    let steps = [
+        "0", "o.hidden = false, 0", "t.textContent = 'other', 0", "o.hidden = true, 0", "scrollTo(0, 30), 0", "scrollTo(0, 45), 0", "o.hidden = false, 0", "scrollTo(0, 0), 0", "o.hidden = true, 0",
+        "v.style.borderRadius = '20px', 0", "v.style.borderRadius = '', 0", "v.style.marginLeft = '13px', 0", "scrollTo(0, 5), 0", "v.style.opacity = .5, 0", "v.style.opacity = '', 0", "v.style.visibility = 'hidden', 0",
+        "v.style.visibility = '', 0", "scrollTo(0, 900), 0", "scrollTo(0, 5), 0", "v.currentTime = 0.8, 0",
+    ];
+    let same = |a: &[u32], b: &[u32], step: &str| {
+        let off = a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| (i % 800, i / 800));
+        assert_eq!(off.clone().next(), None, "{} pixels after {step}, the last one is {:?}", off.clone().count(), off.last());
+    };
+    let mut looks = std::collections::HashSet::new();
+    for step in steps {
+        run(&mut d, &format!("js {step}\nwatch 0.4"));
+        let quick = d.px.clone();
+        // A window that has lost its last frame gets all of it, also what hasn't changed.
+        d.browser.draw(&mut d.px, 0);
+        same(&quick, &d.px, step);
+        // Another size of the window makes everything start anew.
+        run(&mut d, "size 800 601\nsize 800 600");
+        same(&quick, &d.px, step);
+        looks.insert(quick);
+    }
+    assert!(looks.len() > 9, "{}", looks.len());
+}
+
+/// What lies behind a film isn't painted where the film hides it. Around it and in its round corners it has to be there.
+#[test]
+fn what_lies_behind_a_film_shows_only_around_it() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<style>body { margin: 0 } #b { position: absolute; left: 50px; top: 50px; width: 400px; height: 300px; background: linear-gradient(lime, lime) } video { position: absolute; left: 90px; top: 90px; border-radius: 40px }</style>
+        <div id=b></div><video id=v src=a.mp4 muted loop autoplay width=320 height=180></video>"));
+    until(&mut d, "v.currentTime > 0.2");
+    run(&mut d, "wait\nwatch 0.2");
+    let top = d.browser.pixels().1 as f32 - run(&mut d, "js innerHeight").parse::<f32>().unwrap();
+    let green = |d: &Driver, x: f32, y: f32| d.pixel((x, top + y)) == 0x00FF00;
+    for (x, y) in [(92.0, 92.0), (407.0, 92.0), (92.0, 267.0), (407.0, 267.0), (89.0, 180.0), (410.0, 180.0), (250.0, 89.0), (250.0, 270.0)] {
+        assert!(green(&d, x, y), "{x} {y}");
+    }
+    let inside = (0..32).flat_map(|i| (0..18).map(move |j| (95.0 + i as f32 * 10.0, 95.0 + j as f32 * 10.0)));
+    assert!(inside.filter(|p| green(&d, p.0, p.1)).count() < 150);
+    assert_eq!(d.pixel((30.0, top + 180.0)), 0xFFFFFF);
 }
