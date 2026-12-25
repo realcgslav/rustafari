@@ -663,6 +663,23 @@ impl Browser {
             self.load(to);
         }
         self.set_focus(if self.tab().blank() { Focus::Field } else { Focus::Page });
+        self.feed();
+    }
+
+    /// The reader comes to a page. One that nobody has seen yet, and that got no answers to its synchronous requests for that very
+    /// reason, may be broken for good. It loads again, now with the patience for a page in front.
+    fn feed(&mut self) {
+        let t = self.tab();
+        let (id, turn) = (t.id, t.turn);
+        if self.covered || t.pending.is_some() || !t.page.as_ref().is_some_and(|p| !p.shown && p.starved()) {
+            return;
+        }
+        let again = move |b: &mut Browser| {
+            if let Some(i) = b.tabs.iter().position(|t| t.id == id && t.turn == turn) {
+                b.load(i);
+            }
+        };
+        if self.held(self.at) { self.put_off(again) } else { again(self) }
     }
 
     /// Closes everything that belonged to the view of the page being left.
@@ -1033,10 +1050,10 @@ impl Browser {
             if let Some(url) = t.pending.take() {
                 // A page that couldn't be opened is replaced by an explanation with a way out.
                 let e = match e {
-                    Event { page, done: Done::Document(Err(why)) } => {
+                    Event { page, at, done: Done::Document(Err(why)) } => {
                         let body = ui::failed(&url, &why, ui::ENGINES[self.settings.engine].1).into_bytes().into();
                         let headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
-                        Event { page, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
+                        Event { page, at, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
                     }
                     e => e,
                 };
@@ -2500,6 +2517,7 @@ impl Browser {
         self.stale[0] |= !on;
         // The scripts of the page hear about it at once.
         self.tabs[self.at].due = Some(Instant::now());
+        self.feed();
     }
 
     /// Whether a new frame has to be shown. Nobody sees a covered window, so what has changed waits until it is uncovered.

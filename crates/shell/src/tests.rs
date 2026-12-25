@@ -280,6 +280,7 @@ fn server_at(address: &str) -> (String, Arc<Mutex<Vec<String>>>) {
                     }
                     let html: Vec<u8> = match path.as_str() {
                         p if p.starts_with("/nap/") => "slept".into(),
+                        "/modules" => "<!doctype html><title>modules</title><p>text<script>const x = new XMLHttpRequest, got = []; for (let i = 0; i < 3; i++) { x.open('GET', '/nap/600', false); try { x.send(); got.push(x.responseText) } catch (e) { got.push(e.name) } }</script>".into(),
                         p if p.starts_with("/obraz/") => picture(&p[7..]),
                         p if p.starts_with("/slow/") => picture(&p[6..]),
                         "/late" => late_picture("/slow/1", "/obraz/2").into(),
@@ -805,6 +806,39 @@ fn a_hidden_page_waits_for_a_second() {
     run(&mut d, "watch 13");
     d.browser.switch(0);
     assert_eq!(js(&mut d, "asked[0][0]"), "slept");
+}
+
+/// A page opened in the background needs more synchronous requests than it gets there. The reader finds it whole all the same,
+/// and one that the reader has seen is never loaded again behind their back.
+#[test]
+fn a_page_starved_in_the_background_loads_again() {
+    let (mut d, base, log) = open("/busy");
+    d.browser.meanwhile.desk = Some(Rc::new(|_, _| {}));
+    d.browser.new_tab(Some(rf_engine::Request::from(rf_net::Url::parse(&format!("{base}/modules")).unwrap())), false);
+    run(&mut d, "watch 3");
+    let loads = || log.lock().unwrap().iter().filter(|l| *l == "GET /modules").count();
+    assert_eq!(loads(), 1);
+    d.browser.switch(1);
+    run(&mut d, "wait");
+    assert_eq!((js(&mut d, "got.join()"), loads()), ("slept,slept,slept".into(), 2));
+    js(&mut d, "setTimeout(() => { for (let i = 0; i < 3; i++) { x.open('GET', '/nap/600', false); try { x.send() } catch (e) { got.push(e.name) } } }, 300); 0");
+    d.browser.switch(0);
+    run(&mut d, "watch 3");
+    d.browser.switch(1);
+    run(&mut d, "watch 0.3");
+    assert_eq!(js(&mut d, "got.includes('NetworkError')"), "true");
+    assert_eq!(loads(), 2);
+}
+
+/// Answers that came during a long task are heard before a timer set at its end, even if hearing each of them takes long.
+#[test]
+fn what_came_first_is_heard_first() {
+    let (mut d, _, _) = open("/busy");
+    js(&mut d, "out = []; hold = (ms) => { const t = performance.now(); while (performance.now() - t < ms); }; \
+        ask = (i) => { const x = new XMLHttpRequest; x.open('GET', '/nap/' + i); x.onload = () => { hold(60); out.push(i) }; x.send() }; \
+        setTimeout(() => { for (let i = 1; i < 7; i++) ask(i); hold(700); setTimeout(() => out.push('timer'), 100) }, 0); 0");
+    until(&mut d, "out.length == 7");
+    assert_eq!(js(&mut d, "out.at(-1)"), "timer");
 }
 
 /// The reader goes elsewhere while a page waits: to another tab, to a new one, or behind another window. A frame of another
