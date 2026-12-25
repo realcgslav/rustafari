@@ -168,6 +168,8 @@ pub enum Op {
     TemplateObj { dst: R, k: u32 },
     RequireObj { src: R },
     MapArgs { args: R },
+    /// `arguments[key]` without the object: `args` holds the number of arguments (see `Code::loose_args`).
+    GetArg { dst: R, args: R, key: R },
     ImportMeta { dst: R },
     ImportCall { dst: R, spec: R, opts: R },
 
@@ -389,6 +391,9 @@ pub struct Code {
     pub is_eval: bool,
     /// Registers of the `arguments` object and of the array of rest parameters.
     pub args_reg: Option<R>,
+    /// The function only reads `arguments.length` and `arguments[i]`, so no object is made. The arguments stay on the
+    /// stack before the frame, and the register holds their number.
+    pub loose_args: bool,
     pub rest_reg: Option<R>,
     pub param_slots: Vec<u16>,
     /// Top level variables of the module.

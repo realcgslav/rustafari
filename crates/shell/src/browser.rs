@@ -1,6 +1,7 @@
 //! The browser without a window: tabs, navigation, input and the picture. The window and the tests drive it the same way.
 
 use crate::{
+    login::Login,
     meanwhile::Meanwhile,
     popup::{Popup, Section},
     settings::Settings,
@@ -84,6 +85,10 @@ pub struct Tab {
     opener: Option<u64>,
     /// Title of a tab from the last time that nobody has looked at yet. Its page is fetched when it is shown.
     later: Option<String>,
+    /// The server of the page wants a name and a password.
+    pub login: Option<Login>,
+    /// The page is being asked for with ones that the reader has just given.
+    pub signing: bool,
 }
 
 impl Tab {
@@ -629,7 +634,7 @@ impl Browser {
     fn add_tab(&mut self, id: u64, request: Option<Request>, show: bool) {
         self.held = None;
         let opener = self.tabs.get(self.at).filter(|_| request.is_some()).map(|t| t.id);
-        let tab = Tab { id, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None };
+        let tab = Tab { id, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None, login: None, signing: false };
         // A tab from a link goes after the one it came from, and after those that came from there before.
         let at = match opener {
             Some(id) => self.at + 1 + self.tabs[self.at + 1..].iter().take_while(|t| t.opener == Some(id)).count(),
@@ -663,6 +668,7 @@ impl Browser {
     /// Closes everything that belonged to the view of the page being left.
     fn leave(&mut self) {
         self.unpinch();
+        self.tabs.get_mut(self.at).and_then(|t| t.login.as_mut()).into_iter().for_each(Login::put_off);
         self.close_list();
         self.close_find();
         self.note = None;
@@ -677,7 +683,7 @@ impl Browser {
             let id = self.tabs[i].id;
             // A script that waits for an answer would never end.
             self.close_list();
-            return self.put_off(move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
+            return self.put_off_leaving(i, move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
         }
         let i = if self.tabs.len() == 1 {
             if !self.may_quit() {
@@ -788,7 +794,7 @@ impl Browser {
         // The old page stays visible until the new one comes.
         t.page.iter_mut().for_each(Page::detach);
         (t.turn, t.refresh, t.by_page, t.fresh) = (self.turn, None, false, true);
-        t.later = None;
+        (t.later, t.login, t.signing) = (None, None, false);
         let e = &mut t.history[t.at];
         e.doc = self.turn;
         t.pending = Some(e.request.url.clone());
@@ -812,7 +818,7 @@ impl Browser {
     pub fn go(&mut self, step: isize) {
         if self.held(self.at) {
             self.close_list();
-            return self.put_off(move |b| b.go(step));
+            return self.put_off_leaving(self.at, move |b| b.go(step));
         }
         self.go_in(self.at, step);
         self.set_focus(Focus::Page);
@@ -1034,6 +1040,7 @@ impl Browser {
                     }
                     e => e,
                 };
+                t.login = if let Done::Document(Ok(r)) = &e.done { Login::wanted(r, t.signing) } else { None };
                 let good = matches!(&e.done, Done::Document(Ok(r)) if r.status < 400);
                 let mut page = Page::from_event(e, &url, &self.loader);
                 match page.as_mut().and_then(|p| p.refresh.take()) {
@@ -2509,7 +2516,7 @@ impl Browser {
         // A background tab doesn't move the picture, so only the visible one wakes us. What moves already is drawn when the screen
         // asks for a frame, and an alarm for "now" would only spin until then.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).filter(|d| !d.is_zero()).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched, self.spare_until()].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, (self.flooded || self.is_behind()).then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched, self.spare_until()].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -2528,7 +2535,9 @@ impl Browser {
 
     /// Results from the network and work that depends on the clock.
     pub fn tick(&mut self, now: Instant) {
+        self.catch_up_anew();
         self.receive();
+        self.offer_login();
         self.sleep(now);
         if self.spare_until().is_some_and(|t| now >= t) {
             self.frames[0].rest();
@@ -2834,7 +2843,7 @@ impl Browser {
         let t = self.tab();
         let busy = t.page.as_ref().is_some_and(|p| p.fetching() || p.fills_in()) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
         // A page's timers and requests may never end, so we wait for them only a moment.
-        self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
+        !self.is_behind() && self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
     }
 
     /// Runs code on the current page.

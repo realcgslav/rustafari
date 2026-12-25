@@ -11,6 +11,7 @@ pub mod date;
 mod h2;
 mod hpack;
 mod http;
+mod login;
 pub mod record;
 mod site;
 mod trace;
