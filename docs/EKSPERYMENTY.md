@@ -2149,16 +2149,16 @@ Measured once each, with a load of about 11 from other work. Not compared with o
 | processor | 90 to 93% of a core | 47% |
 | frames a second | 32 to 45 | 58 to 59 |
 
-**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts:
+**What it costs.** Release builds, `main` at 04:28 (which already had the films of section 105) and this work without them, saved pages with scripts and no network:
 
 | | instructions, million | memory, MB |
 |---|---|---|
 | a page of one paragraph | 29.0, now 29.1 | 25.0, now 25.5 |
 | Hacker News | 117.2, now 117.4 | 27.0, now 27.8 |
 | Wikipedia | 1892, now 1897 | 83.8, now 84.6 |
-| onet.pl | 6581, now 6768 | 114.7, now 117.5 |
+| onet.pl | 380 to 391, now 373 to 384 | 34.1 to 34.7, now 34.4 to 34.9 |
 
-The program grew by at least 0.3 MB, to 31.1 MB. Why onet.pl pays 3% was not looked into.
+The program grew by at least 0.3 MB, to 31.1 MB. At first onet.pl seemed to cost 2.8% more. The saved page fetches advertisements from the live network, and each run gets others: the same two programs then differed by 2% the other way. `unshare -rn` cuts the network off, and three rounds in turns gave the numbers above.
 
 **What did not work, and what was wrong at first.**
 
