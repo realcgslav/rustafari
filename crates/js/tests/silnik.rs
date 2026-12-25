@@ -122,6 +122,18 @@ fn wbudowane() {
     ]);
 }
 
+/// `await` in the body of a function that is a default value belongs to that function, not to the parameters.
+#[test]
+fn await_in_parameters() {
+    let mut vm = Vm::new();
+    vm.eval("var out; (async (a, b = async () => { await 1; return a + 1; }, c = async function () { await 2; return 3; }) => { out = [await b(), await c()].join(); })(1)", "t.js").unwrap();
+    vm.run_microtasks().unwrap();
+    assert_eq!(text(&mut vm, "out"), "2,3");
+    for bad in ["async (a = await 1) => a", "async (a = () => { await 1; }) => a", "async (a = async () => { await 1; }, b = await 2) => a"] {
+        assert!(vm.eval(bad, "t.js").is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn obietnice() {
     let mut vm = Vm::new();
