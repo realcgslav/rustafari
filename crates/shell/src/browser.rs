@@ -2099,26 +2099,23 @@ impl Browser {
         }
         let (dx, dy) = if self.mods.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
         let idle = !self.gliding();
-        // The page may listen for the wheel and take its time, and the next movements don't wait for that.
         let latched = l == Layer::Page && self.is_latched();
-        let held = self.held(self.at);
-        let Some((moved, own)) = self.reach(l, |p, at| {
-            let was = p.heading();
-            let moved = match () {
-                _ if latched => p.scroll_on(dx, dy, smooth),
-                _ if smooth => p.scroll_now(at, dx, dy),
-                _ => p.wheel(at, dx, dy),
-            };
-            let own = p.heading() != was;
-            if latched && !held {
-                p.hear_wheel(at, dx, dy);
-            }
-            (moved, own)
-        }) else { return };
-        if latched || l == Layer::Page && own {
+        let moved = if latched {
+            // Nothing that the page still has to do or to say can change this any more, so nothing comes before it.
+            self.target(l).map(|(p, _)| (p.scroll_on(dx, dy, smooth), true))
+        } else {
+            // The page may listen for the wheel and take its time, and the next movements don't wait for that.
+            self.reach(l, |p, at| {
+                let was = p.heading();
+                let moved = if smooth { p.scroll_now(at, dx, dy) } else { p.wheel(at, dx, dy) };
+                (moved, p.heading() != was)
+            })
+        };
+        let Some((moved, own)) = moved else { return };
+        if l == Layer::Page && own {
             self.latched = Some(Instant::now());
         }
-        if l == Layer::Page && self.held(self.at) {
+        if l == Layer::Page && (latched || self.held(self.at)) {
             let old = self.meanwhile.wheeled.replace((dx, dy));
             if let Some(d) = old {
                 self.meanwhile.wheeled = Some((d.0 + dx, d.1 + dy));

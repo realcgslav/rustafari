@@ -921,6 +921,12 @@ impl Page {
         }
         let touched = self.motion.borrow_mut().take_touched();
         touched.into_iter().filter(|&n| n != NodeId::ROOT).for_each(|n| self.redo(n));
+        // These may take the finished commands with them, so they go first.
+        for (url, source) in std::mem::take(&mut self.sources) {
+            let fragment = url.split_once('#').map(|(_, f)| f);
+            let picture = rf_svg::image(&source, fragment, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
+            self.arrived(url, picture);
+        }
         // A long layout lets the reader see only what is ready to be painted, and two layouts of one script leave nothing ready
         // between them. With changed sheets the styles that the commands need are gone after `prepare`.
         let shown = self.live.is_some() && !self.nested();
@@ -1024,11 +1030,6 @@ impl Page {
     }
 
     fn recompute(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
-        for (url, source) in std::mem::take(&mut self.sources) {
-            let fragment = url.split_once('#').map(|(_, f)| f);
-            let picture = rf_svg::image(&source, fragment, fonts, &|u| nested(u, fonts)).map(|s| Picture::Scene(Rc::new(s)));
-            self.arrived(url, picture);
-        }
         self.stale.append(&mut self.soft.1);
         let own = self.own(fonts);
         if std::mem::take(&mut self.new_faces) || self.dirty {

@@ -726,8 +726,10 @@ fn the_reader_scrolls_while_a_script_runs() {
         }
     }));
     d.browser.wheel(0.0, 100.0, true);
+    assert_eq!((d.browser.page().unwrap().scroll_y(), shown.get()), (470.0, 0.0), "the page moves before anybody asks it");
+    d.browser.tick(Instant::now());
     d.browser.meanwhile.desk = None;
-    assert_eq!(shown.get(), 670.0, "both movements are on the screen while the page thinks about the first");
+    assert_eq!(shown.get(), 670.0, "the second movement is on the screen while the page thinks about the first");
     assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,2", "and it hears about the second one too");
 }
 
