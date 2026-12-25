@@ -2763,7 +2763,7 @@ fn curious() -> (String, Arc<Mutex<Vec<String>>>) {
                 let (name, rest) = path.split_once('?').unwrap_or((path, ""));
                 let (head, body) = match name {
                     "/parts" => ("", format!("<!doctype html><title>parts</title><link rel=stylesheet href=/css><style>@font-face {{ font-family: f; src: url(/font) }} p {{ font-family: f }}</style><p>x<img src=/img><img src='{rest}/far'>\
-                        <svg><use href='/svg#a' /></svg><iframe src=/frame></iframe><iframe sandbox srcdoc='<img src=/alone>'></iframe><script src=/js></script><script type=module src=/mod></script>\
+                        <svg><use href='/svg#a' /></svg><iframe src=/frame></iframe><iframe sandbox srcdoc='<img src=/alone>'></iframe><iframe sandbox src=/box></iframe><script src=/js></script><script type=module src=/mod></script>\
                         <script>fetch('/fetch'); new Worker('/worker'); setTimeout(() => location.href = '/moved', 300)</script>")),
                     "/worker" => ("Content-Type: text/javascript\r\n", "importScripts('/imported'); fetch('/from-worker'); import('/late-mod')".into()),
                     "/js" | "/mod" | "/imported" | "/late-mod" => ("Content-Type: text/javascript\r\n", String::new()),
@@ -2772,6 +2772,9 @@ fn curious() -> (String, Arc<Mutex<Vec<String>>>) {
                         return;
                     }
                     "/links" => ("", format!("<!doctype html><title>links</title><a id=own href=/own>own</a> <a id=round href='{rest}'>round</a> <a id=file href=/file download>file</a> <button id=again onclick='location.reload()'>again</button>")),
+                    // The picture is found ahead, while the rest of the page is still coming.
+                    "/box" => ("", format!("<!doctype html><img src=/boxed>{}", " ".repeat(100_000))),
+                    "/still" => ("", "<!doctype html><title>still</title><a id=on href=/on>on</a>".into()),
                     "/clear" => ("Clear-Site-Data: \"storage\"\r\n", "<!doctype html><title>clear</title><script>1</script>".into()),
                     _ => ("", "<!doctype html><title>page</title><script>1</script>".into()),
                 };
@@ -2819,6 +2822,8 @@ fn servers_learn_who_asks_and_what_for() {
     ] {
         near(&seen, path, want);
     }
+    let boxed: Vec<String> = seen.lock().unwrap().iter().filter(|l| l.starts_with("/boxed ")).cloned().collect();
+    assert!(!boxed.is_empty() && boxed.iter().all(|l| l == "/boxed cross-site no-cors image -"), "{boxed:?}");
     near(&other, "/far", "cross-site no-cors image -");
     // A link the reader follows, and one that leads back through a foreign server.
     let links = format!("{a}/links?{b}/hop?{a}/back");
@@ -2826,6 +2831,9 @@ fn servers_learn_who_asks_and_what_for() {
     near(&seen, "/own", "same-origin navigate document ?1");
     run(&mut d, &format!("open {links}\nwait\nclick #round\nwait"));
     near(&seen, "/back", "cross-site navigate document ?1");
+    run(&mut d, &format!("open {a}/still\nwait\nclick #on\nwait"));
+    near(&seen, "/on", "same-origin navigate document ?1");
+    run(&mut d, &format!("open {links}\nwait\nclick #round\nwait"));
     // Loading again keeps the page the step came from, but doesn't go round once more.
     seen.lock().unwrap().clear();
     run(&mut d, "key F5\nwait");

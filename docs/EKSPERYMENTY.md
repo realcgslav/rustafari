@@ -2674,6 +2674,37 @@ Suggestions, calendars, menus and filters answered to the mouse and the keyboard
 
 A login refused after a sent form asks again with GET, so the form has to be sent once more. A server with two different realms asks again when the reader moves between them. `Digest` is not supported. Tested with two local servers and made-up values. Taking out any of five parts of it (who may ask, which origin, only Basic, waiting for the reader in another tab, the words after a refusal) makes the test fail.
 
+## 121. Who asks and what for, and a server that empties its data
+
+**`Sec-Fetch-*`.** Servers use these four headers to refuse requests forged by another site. We sent none. The reference was Chrome 159 with a local server on three origins (own, same site, foreign): 143 kinds of requests, with redirects between the origins, links, forms, scripts with and without a click, loading again and going back, frames, sandboxes and workers.
+
+| Compared kinds | Count |
+|---|---|
+| different before | 126 of 128 |
+| different now | 12 of 143 |
+
+The twelve that are left:
+
+| Kind | Ours | Chrome |
+|---|---|---|
+| WebSocket (2) | `websocket`, `empty`, as the specification says | nothing |
+| `<object>` and `<embed>` with a page (2) | first tried as a picture, then asked for as a page, so the server gets two requests | one request |
+| synchronous XHR, `SharedWorker`, `<track>`, the manifest (4) | not asked for at all | asked for |
+| the site icon after loading again (4) | kept | asked for again |
+
+- A redirect is remembered: own → foreign → own is `cross-site`. The page that typed the address is `none`, also after a redirect.
+- `Sec-Fetch-User` needs the reader's click within the last five seconds, or the reader's own act in our interface. It isn't sent when a page moves by itself.
+- They go only over connections nobody can listen to (HTTPS and the own computer), as the specification says. A page on a router gets none.
+- Our cache takes `Vary: Sec-Fetch-Dest` seriously, so things fetched ahead carry the same words as the later real request.
+- Three faults came out of the comparison. The parts of a sandboxed page were fetched ahead in the name of its server, with its cookies, and then once more without them. `location.reload()` repeated the request of whoever had led to the page. An outside drawing in `<use>` followed redirects to foreign servers.
+
+**`Clear-Site-Data`** emptied only cookies and logins. Now `"storage"` empties `localStorage`, `IndexedDB` and `sessionStorage` of all tabs, `"cache"` the cached answers, and `"*"` everything. It happens before anybody gets the answer, so the next script sees the empty storage. A server shown inside a page of another site can empty only what it keeps there. Requests without credentials change nothing. Thirteen steps on two origins gave the same results as Chrome. `"executionContexts"` and `"clientHints"` are ignored.
+
+**The two unknown causes from the last section** are both outside the browser:
+
+- *The row of the clinic.* The page chooses its layout by `screen.availWidth`, and Chrome without a window says 800 px, so it was Chrome that got the layout for phones. Read from the page's code and the numbers both browsers gave. A second run with a real screen got an empty page, so there is no direct proof. Comparisons now give Chrome a screen of 1920x1080.
+- *The shop's `undefined (reading 'prototype')`.* The page reads `window.HIncludeElement.prototype`, which nothing on it defines in the scripts we could read, catches the error itself and prints it. Any browser would.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
