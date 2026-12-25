@@ -1427,6 +1427,11 @@ impl Host for Stage {
         let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, within: p.within(), ..Request::part(f.url, &p.sender()) };
         p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent });
     }
+    fn socket(&mut self, id: u64, url: Url, protocols: Vec<String>) -> Option<rf_net::Socket> {
+        let p = &self.0;
+        let request = Request { within: p.within(), ..Request::part(url, &p.sender()) };
+        Some(p.live.as_ref()?.loader.socket(p.id, id, request, protocols))
+    }
     fn abort(&mut self, id: u64) {
         let page = self.0.id;
         let l = self.live_mut();

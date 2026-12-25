@@ -327,6 +327,11 @@ impl Runtime {
         self.task(|vm| net::deliver(vm, id, reply));
     }
 
+    /// Hands over what came on a line from [`Host::socket`].
+    pub fn hear(&self, id: u64, heard: rf_net::Heard) {
+        self.task(|vm| net::hear(vm, id, heard));
+    }
+
     /// Czy ktokolwiek może czekać na zdarzenie tego typu.
     pub fn wants(&self, kind: &str) -> bool {
         let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) else { return false };

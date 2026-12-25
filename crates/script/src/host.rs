@@ -322,6 +322,10 @@ pub trait Host {
 
     fn fetch(&mut self, f: Fetch);
     fn abort(&mut self, id: u64);
+    /// Opens a line for messages. What comes on it goes to `Runtime::hear`.
+    fn socket(&mut self, _id: u64, _url: Url, _protocols: Vec<String>) -> Option<rf_net::Socket> {
+        None
+    }
     fn travel(&mut self, t: Travel);
     /// Whether the user has just done something here, so the page may open a tab or write to the clipboard. With `ever`: whether at any time.
     fn active(&self, _ever: bool) -> bool {

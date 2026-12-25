@@ -580,6 +580,10 @@ impl Page {
             self.deliver(id, reply);
             return self.outdated();
         }
+        if let Done::Heard { id, heard } = e.done {
+            self.script(|r| r.hear(id, heard));
+            return self.outdated();
+        }
         if let Done::FontsLate = e.done {
             let late = self.fonts.as_ref().is_some_and(|f| f.waiting());
             self.reflow |= late;
@@ -629,7 +633,7 @@ impl Page {
                     self.note(rf_script::Note::Fonts);
                 }
             }
-            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Icon(_) | Done::Fetch { .. } => return false,
+            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Icon(_) | Done::Fetch { .. } | Done::Heard { .. } => return false,
         }
         true
     }

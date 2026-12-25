@@ -157,7 +157,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if r.read_line(&mut line).unwrap_or(0) == 0 {
                         return;
                     }
-                    let (mut length, mut cookie) = (0, String::new());
+                    let (mut length, mut cookie, mut key) = (0, String::new(), String::new());
                     loop {
                         let mut h = String::new();
                         if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
@@ -169,11 +169,17 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         if let Some(v) = h.strip_prefix("Cookie:") {
                             cookie = v.trim().to_owned();
                         }
+                        if let Some(v) = h.strip_prefix("Sec-WebSocket-Key:") {
+                            key = v.trim().to_owned();
+                        }
                     }
                     let mut body = vec![0; length];
                     r.read_exact(&mut body).unwrap();
                     let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
                     seen.lock().unwrap().push(format!("{} {}", line.trim().trim_end_matches(" HTTP/1.1"), String::from_utf8_lossy(&body)).trim().to_owned());
+                    if path == "/line" {
+                        return echo(r, &key);
+                    }
                     if path == "/wolna" {
                         std::thread::sleep(Duration::from_millis(400));
                     }
@@ -241,6 +247,19 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
         }
     });
     (base, log)
+}
+
+/// Agrees to a WebSocket and sends every message back. All are short.
+fn echo(mut r: BufReader<std::net::TcpStream>, key: &str) {
+    let accept = rf_net::encode64(&rf_net::crypto::sha("SHA-1", format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()).unwrap());
+    let _ = r.get_mut().write_all(format!("HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes());
+    let mut head = [0; 6];
+    while r.read_exact(&mut head).is_ok() {
+        let mut data = vec![0; (head[1] & 127) as usize];
+        r.read_exact(&mut data).unwrap();
+        data.iter_mut().zip(head[2..].iter().cycle()).for_each(|(b, m)| *b ^= m);
+        let _ = r.get_mut().write_all(&[&[head[0], data.len() as u8], &data[..]].concat());
+    }
 }
 
 /// A PNG picture of 600 by 600 whose colour comes from its number. Any other name gives a file cut in half.
@@ -664,6 +683,21 @@ fn what_a_page_may_do_after_a_click() {
         assert!(click(&mut d, x).contains(" write NotAllowedError"));
     }
     assert_eq!(d.clipboard, "secret");
+}
+
+/// Messages go to the server and back, and the line closes with a goodbye.
+#[test]
+fn a_page_talks_over_a_web_socket() {
+    let (mut d, _, _) = open("/skrypty");
+    run(&mut d, "js window.log = []; const s = new WebSocket(`ws://${location.host}/line`); s.binaryType = 'arraybuffer'; s.onopen = () => { log.push('open'); s.send('zażółć'); s.send(new Uint8Array([1, 2])); }; \
+        s.onmessage = (e) => { log.push(typeof e.data === 'string' ? e.data : new Uint8Array(e.data).join('+'), e.origin === `ws://${location.host}`); if (typeof e.data !== 'string') s.close(3001, 'enough'); }; s.onclose = (e) => log.push(e.code, e.reason, e.wasClean); s.onerror = () => log.push('error'); 0");
+    for _ in 0..200 {
+        if run(&mut d, "wait\njs log.length").parse::<u32>().unwrap() >= 8 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(run(&mut d, "js log.join()"), "open,zażółć,true,1+2,true,3001,enough,true");
 }
 
 /// Scripts read margins and padding as lengths, whatever the style says.
