@@ -3,7 +3,7 @@
 use crate::{
     anchor::{self, Reference},
     color::Color,
-    lexer::{Lexer, Token, within},
+    lexer::{DEEP, Lexer, Token},
 };
 use std::{borrow::Cow, rc::Rc};
 
@@ -194,11 +194,13 @@ fn scalar(m: Math) -> Option<(f32, bool)> {
 pub struct Cur<'a> {
     lex: Lexer<'a>,
     pub units: Units,
+    /// In how many brackets it is.
+    deep: usize,
 }
 
 impl<'a> Cur<'a> {
     pub fn new(src: &'a str, units: Units) -> Self {
-        Cur { lex: Lexer::new(src), units }
+        Cur { lex: Lexer::new(src), units, deep: 0 }
     }
 
     pub fn done(&self) -> bool {
@@ -281,7 +283,9 @@ impl<'a> Cur<'a> {
 
     /// Kursor po treści właśnie otwartego nawiasu. Sam przeskakuje za nawias zamykający.
     fn inner(&mut self) -> Cur<'a> {
-        Cur::new(self.lex.skip_block(), self.units)
+        let inside = self.lex.skip_block();
+        // Too deep a value is empty, and so not valid. See `DEEP`.
+        Cur { deep: self.deep + 1, ..Cur::new(if self.deep < DEEP { inside } else { "" }, self.units) }
     }
 
     /// Dzieli resztę wartości na części rozdzielone przecinkami najwyższego poziomu.
@@ -298,12 +302,12 @@ impl<'a> Cur<'a> {
             match self.lex.next() {
                 Some(Token::Open(_) | Token::Function(_)) => { self.lex.skip_block(); }
                 Some(t) if t == by => {
-                    parts.push(Cur::new(&self.lex.src[start..at], self.units));
+                    parts.push(Cur { deep: self.deep, ..Cur::new(&self.lex.src[start..at], self.units) });
                     start = self.lex.pos;
                 }
                 Some(_) => {}
                 None => {
-                    parts.push(Cur::new(&self.lex.src[start..], self.units));
+                    parts.push(Cur { deep: self.deep, ..Cur::new(&self.lex.src[start..], self.units) });
                     return parts;
                 }
             }
@@ -514,10 +518,6 @@ impl<'a> Cur<'a> {
     }
 
     fn sum(&mut self) -> Option<Math> {
-        within(|| self.terms())
-    }
-
-    fn terms(&mut self) -> Option<Math> {
         let mut acc = self.product()?;
         loop {
             let sign = if self.delim('+') {

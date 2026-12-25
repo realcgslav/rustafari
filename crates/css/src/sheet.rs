@@ -537,7 +537,7 @@ pub(crate) fn condition(src: &str, leaf: &dyn Fn(&str, bool) -> Option<bool>) ->
             Some(Token::Open(b'(')) => {
                 let inner = l.skip_block().trim();
                 let negated = inner.get(..3).is_some_and(|n| n.eq_ignore_ascii_case("not")) && inner[3..].starts_with(|c: char| c == '(' || c.is_whitespace());
-                if negated || inner.starts_with('(') { condition(inner, leaf) } else { leaf(inner, true) }
+                if negated || inner.starts_with('(') { within(|| condition(inner, leaf)) } else { leaf(inner, true) }
             }
             Some(Token::Function(_)) => {
                 l.skip_block();
