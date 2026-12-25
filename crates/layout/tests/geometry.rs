@@ -408,6 +408,18 @@ fn blok_w_elemencie_srodliniowym() {
     assert!(parts[0].1 > parts[1].1 + 5.0, "lewe dopełnienie ma tylko pierwsza część: {parts:?}");
 }
 
+/// What stands next to a split inline element shares lines with its first and last part, whatever the element looks like.
+#[test]
+fn neighbours_of_a_split_inline_element_share_its_lines() {
+    for style in ["", "text-decoration:underline", "position:relative", "background:red"] {
+        let html = format!("<div id=a><i id=x>AA</i><span style='{style}'>bb<div id=b>x</div>cc</span><i id=y>DD</i><span style='{style}'>ee<div id=c>x</div></span></div>");
+        check(&html, &[("a", [0., 0., 800., 80.]), ("b", [0., 20., 800., 20.]), ("c", [0., 60., 800., 20.])]);
+    }
+    // They widen a box that hugs its content together, too.
+    let width = |html: &str| page(&format!("<div style='float:left'>{html}</div>")).1.boxes.iter().find(|b| b.style.float != rf_css::style::Float::None).unwrap().w;
+    assert_eq!(width("<i>AA</i><span>bb<div>x</div></span>"), width("<i>AA</i><span>bb</span>"));
+}
+
 #[test]
 fn znaczniki_list() {
     let marks = |html: &str| page(html).1.boxes.iter().filter_map(|b| b.marker.clone()).map(|m| (m.mark, m.shift)).collect::<Vec<_>>();
