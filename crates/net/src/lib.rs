@@ -25,7 +25,7 @@ pub use cancel::{Cancel, Watch};
 pub use cookies::Changes;
 pub use cors::{Credentials, REFUSED, Redirects, is_simple, listed};
 pub use http::{Client, Rank, Request, Response, Sink, agent, encode64, percent_decode};
-pub use site::site;
+pub use site::{same_site, site};
 pub use trace::trace;
 pub use url::Url;
 pub use ws::{News, Outbox};

@@ -17,7 +17,7 @@ use crate::{
 use rf_css::style::Cursor;
 use rf_dom::{Document, NodeId};
 use rf_layout::Kind;
-use rf_net::{Request, Response, Url, site};
+use rf_net::{Request, Response, Url, same_site, site};
 use rf_render::{Inner, Rect, Seen, View, wide};
 use rf_script::{Agent, Frame, Note, Order, Shared, enter_frame, find_frame, frame_gone, is_host, named_window};
 use rf_text::Fonts;
@@ -952,7 +952,7 @@ impl Page {
     /// Czy strona leży w obcej witrynie, więc nie ma dostępu do swoich ciasteczek.
     pub(super) fn foreign(&self) -> bool {
         let own = self.sender();
-        self.within().iter().any(|u| site(u) != site(&own))
+        self.within().iter().any(|u| !same_site(u, &own))
     }
 
     /// Whether this page and all it lies in came over connections nobody could change. A page without an origin hides its address,

@@ -12,7 +12,7 @@ use crate::{
     date,
     h2::{Again, Connection},
     login::Logins,
-    site::site,
+    site::{same_site, site},
     trace,
 };
 use std::{
@@ -172,11 +172,11 @@ impl Request {
         if !self.is_personal() {
             return None;
         }
-        if self.within.iter().any(|w| site(w) != site(&self.url)) {
+        if self.within.iter().any(|w| !same_site(w, &self.url)) {
             return None;
         }
         match &self.from {
-            Some(f) if site(f) != site(&self.url) => match self.navigation {
+            Some(f) if !same_site(f, &self.url) => match self.navigation {
                 false => None,
                 true if self.reads() => Some(Access::CrossLink),
                 true => Some(Access::CrossPost),
@@ -613,8 +613,7 @@ impl Client {
         if req.is_personal() && trusted(&req.url) {
             let origin = req.url.origin();
             if clears(headers, "storage") && let Some(f) = self.clearer.get() {
-                let own = site(&req.url);
-                f(&origin, req.askers().any(|u| site(u) != own).then(|| site(req.top()).1).as_deref());
+                f(&origin, req.askers().any(|u| !same_site(u, &req.url)).then(|| site(req.top()).1).as_deref());
             }
             if clears(headers, "cache") {
                 self.cache.lock().unwrap().clear(&site(req.top()).1, &origin);

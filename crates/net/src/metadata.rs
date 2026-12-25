@@ -1,12 +1,12 @@
 //! The headers `Sec-Fetch-*`: they tell a server who asks and what for, so that it can refuse a request forged by
 //! another site. (W3C Fetch Metadata Request Headers)
 
-use crate::{Request, cookies::trusted, site::site};
+use crate::{Request, cookies::trusted, site::same_site};
 
 impl Request {
     /// Whether the page that asks is from another site than the address.
     fn is_foreign(&self) -> bool {
-        self.from.as_ref().is_some_and(|f| site(f) != site(&self.url))
+        self.from.as_ref().is_some_and(|f| !same_site(f, &self.url))
     }
 
     /// Notes where the request has been, before it goes on to another address.
