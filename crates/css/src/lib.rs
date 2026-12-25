@@ -6,6 +6,7 @@ pub mod cascade;
 pub mod color;
 mod computed;
 pub mod counter;
+mod doubt;
 mod has;
 pub mod figure;
 pub mod font;

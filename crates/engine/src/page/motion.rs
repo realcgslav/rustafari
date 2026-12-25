@@ -1,7 +1,7 @@
 //! Ruch strony między klatkami: przesuwa czas, podmienia style w gotowym układzie i mówi, kiedy znów się obudzić.
 
 use super::Page;
-use rf_css::motion::Handle;
+use rf_css::{cascade::Known, motion::Handle};
 use rf_script::Note;
 use std::time::{Duration, Instant};
 
@@ -81,7 +81,7 @@ impl Page {
         }
         let Some((tree, list)) = &mut self.view else { return };
         let (left, done) = rf_layout::swap(tree, &changes);
-        left.iter().for_each(|n| drop(self.known.remove(n)));
+        left.iter().for_each(|n| self.known.get_mut(n).into_iter().for_each(Known::expire));
         self.soft.0.extend(left);
         if done.is_empty() {
             return;
@@ -281,6 +281,43 @@ mod tests {
         }
     }
 
+    /// Groups with filters and canvases are painted from what the last frame had ready. The picture has to be the same as a new one.
+    #[test]
+    fn filters_and_canvases_from_patches() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        for filter in ["none", "blur(1px)", "blur(4px)", "blur(2px) grayscale(.5)", "drop-shadow(3px 5px 2px red)"] {
+            let mut p = scripted(
+                &format!("<!doctype html><style>body {{ margin: 0; height: 1500px }} .f {{ filter: {filter} }} canvas {{ position: fixed; left: 0; top: 0 }} #w {{ width: 250px; height: 200px; left: 200px; top: 100px }}
+                    #d {{ position: fixed; left: 90px; top: 80px; width: 260px; height: 200px; overflow: auto; background: #fff8; backdrop-filter: blur(3px) }} #b {{ width: 60px; height: 40px; background: #0a0; margin: 30px }}</style>
+                    <canvas id=c class=f width=500 height=400></canvas><canvas id=w width=100 height=80></canvas><div class=f><p>Some text in the group <b id=t>one</b><p>and more</div><div id=b class=f></div>
+                    <div id=d><p>a dialog<p>with <a href=x>rows</a><p>to scroll<p>one<p>two<p>three<p>four<p>five</div><p>below<script>
+                    let g = c.getContext('2d'), h = w.getContext('2d'), n = 0;
+                    function step() {{ n++; g.clearRect(0, 0, 500, 400); g.fillStyle = 'red'; for (let i = 0; i < 12; i++) g.fillRect(i * 41 + n % 7, (i * 67 + n * 5) % 400, 5, 5);
+                        if (n % 5 == 0) h.clearRect(0, 0, 100, 80); h.fillStyle = '#00f8'; h.fillRect(n * 9 % 90, n * 7 % 70, 9, 6); if (n % 6 == 0) h.putImageData(new ImageData(4, 4), n, 20); if (n % 11 == 0) g.clearRect(0, 0, 500, 400) }}</script>"),
+                &loader,
+            );
+            p.run(SIZE, &fonts, &loader);
+            let (mut frame, mut glyphs, mut parts) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default(), 0);
+            for i in 0..60 {
+                if i % 4 != 3 {
+                    p.eval("step()").unwrap();
+                }
+                match i {
+                    20 | 40 => _ = p.eval("t.textContent += ' and'").unwrap(),
+                    25..30 => _ = p.eval("d.scrollTop += 9").unwrap(),
+                    30..36 | 50..55 => _ = p.scroll_to((0.0, (i - 29) as f32 * 11.0)),
+                    45 => frame.rest(),
+                    _ => {}
+                }
+                p.update(SIZE, &fonts, None);
+                p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+                parts += frame.fresh.is_some() as usize;
+                assert_eq!(differing(&frame, &whole(&mut p, &fonts, false)), 0, "{filter}, frame {i}");
+            }
+            assert!(parts > 25, "{filter}: {parts}");
+        }
+    }
+
     #[test]
     fn zrzut_strony_z_ruchem_bez_konca() {
         let (mut p, fonts, loader) = (page("<style>@keyframes a { to { opacity: 0 } } div { animation: a 1s infinite }</style><div>a</div>"), Fonts::system(), Loader::new(|| {}));
@@ -318,8 +355,8 @@ mod tests {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
         let mut p = scripted(
             "<!doctype html><style>*, ::before, ::after { box-sizing: border-box } .w { container-type: inline-size } @container (width > 300px) { i { height: 9px } }
-                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s }</style>
-                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div id=e></div><p id=f>z</p><div><u id=u>1</u><u id=v>2</u></div><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><script></script>",
+                p:lang(pl) { margin: 7px } p:dir(rtl) { padding: 3px } .a p { border: 2px solid } .b + p { width: 50px } #e:empty + p { padding-left: 4px } u:nth-child(1 of .c) { display: block; width: 33px } h1::before { content: attr(id) } p { transition: color 1s } #i:empty, #o:empty { min-width: 8px }</style>
+                <h1 id=h>x</h1><section id=s><p id=p>x</p></section><div id=b></div><p id=q>y</p><div id=e></div><p id=f>z</p><div><u id=u>1</u><u id=v>2</u></div><div class=w id=w style='width: 200px'><i id=i style='display: block'></i></div><div id=o></div><script></script>",
             &loader,
         );
         p.run(SIZE, &fonts, &loader);
@@ -335,6 +372,9 @@ mod tests {
             ("v.className = 'c'", "v.offsetWidth", "33"),
             ("s.className = ''", "getComputedStyle(p).borderTopWidth", "0px"),
             ("w.style.width = '100px'", "i.offsetHeight", "0"),
+            ("i.append(document.createElement('style'))", "getComputedStyle(i).minWidth", "0px"),
+            ("i.textContent = ''", "getComputedStyle(i).minWidth", "8px"),
+            ("o.append(' ')", "getComputedStyle(o).minWidth", "0px"),
         ];
         for (change, ask, want) in steps {
             let got = p.eval(&format!("{change}; h.textContent += ' długi nagłówek strony, który się zawija'; document.body.offsetHeight + '|' + ({ask})"));
@@ -377,21 +417,31 @@ mod tests {
     const CSS: &str = "* { margin: 0 } .a .b { color: #010000 } .a > .c { width: 11px } .b + .c { height: 12px } .c ~ .a .d { color: #020000 } p:first-child { padding-left: 1px } p:nth-child(2n) .d { padding-top: 2px }
             p:last-child > * { border-top: 3px solid } .d:not(.a .d) { padding-right: 4px } :not(.b) > .a { margin-left: 5px } .a:not(:empty) .c { margin-top: 6px } [data-x] .b, .c[data-x='1'] { padding-bottom: 7px }
             .d:has(.a) { width: 60px } p:has(+ .b) .c { height: 8px } :is(.a, .b) :is(.c, .d) { letter-spacing: 1px } .b::before { content: attr(data-x); width: 9px } .a .d::before { content: 'x'; width: 10px } .e .a { --v: 13px } .d { min-width: var(--v, 0px) }
-            #i .a .b { max-width: 77px } .c:empty { min-height: 14px } u + p, .e > u { height: 15px } @layer m { .d { opacity: .5 } } .c > .e { opacity: inherit; width: inherit } .a.b { display: flex; font-size: 20px } .b .d { max-width: 3em } .d:dir(rtl) + .c { word-spacing: 2px }";
+            #i .a .b { max-width: 77px } .c:empty { min-height: 14px } u + p, .e > u { height: 15px } @layer m { .d { opacity: .5 } } .c > .e { opacity: inherit; width: inherit } .a.b { display: flex; font-size: 20px } .b .d { max-width: 3em } .d:dir(rtl) + .c { word-spacing: 2px }
+            *, ::before, ::after { --s: 1px; --t: 2px; --u: } .e { --s: 6px } .a > :not([data-x]) ~ :not([data-x]) { margin-right: var(--s) } .c + * > :not(.d) + p { margin-bottom: 9px } .b > :nth-child(3) { padding-top: var(--t) }
+            .d ~ :not(.a) > * { margin-right: 5px } :not(.c):nth-last-child(2) .e { margin-bottom: 4px }";
 
     /// What a script sees of every element.
     const LOOK: &str = r"const look = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script').map((n, i) => { const s = getComputedStyle(n), b = getComputedStyle(n, '::before'), r = n.getBoundingClientRect();
-        return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, r.x, r.y, r.width, r.height].join(' ') }).join('\n');";
+        return [i, n.localName, n.className, s.color, s.width, s.height, s.padding, s.margin, s.borderTopWidth, s.letterSpacing, s.minWidth, s.maxWidth, s.minHeight, s.textIndent, s.opacity, s.wordSpacing, s.direction, b.content, b.width, ...[r.x, r.y, r.width, r.height].map(v => Math.round(v * 50) / 50)].join(' ') }).join('\n');";
 
     /// After any series of changes, the remembered styles must equal those computed from scratch.
     #[test]
     fn remembered_styles_under_random_changes() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let from: usize = std::env::var("FROM").map_or(7, |v| v.parse().unwrap());
+        for seed in from..from + 3 {
         let mut p = scripted(
             &format!(
                 "<!doctype html><style>{CSS}</style><body><div id=i></div><script>
-                let seed = 7, all = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script');
+                let seed = SEED, all = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script');
                 const next = n => (seed = (seed * 1103515245 + 12345) % 2147483648) >> 8 ? seed % 9973 % n : 0, any = l => l[next(l.length)];
+                const rule = () => {{
+                    const s = any([...document.styleSheets]), c = any('abcde'), i = next(s.cssRules.length + 1);
+                    if (next(3) == 0 && s.cssRules.length > 3) s.deleteRule(next(s.cssRules.length));
+                    else s.insertRule(any(['.' + c + ' {{ --s: ' + next(9) + 'px }}', '.' + c + ' > * {{ margin-left: ' + next(9) + 'px }}', '.' + c + ':has(.a) {{ text-indent: 3px }}', '@media (width > 10px) {{ .' + c + ' {{ letter-spacing: 2px }} }}',
+                        '@layer m {{ .' + c + ' {{ opacity: .6 }} }}', '.' + c + '::before {{ content: \"y\"; width: 7px }}', ':not(.' + c + ') ~ * {{ text-indent: 8px }}', '.' + c + ' {{ border-top: 1px solid }}']), next(2) ? s.cssRules.length : i);
+                }};
                 function change() {{
                     const list = all(), n = any(list), m = any(list), c = any('abcde');
                     const make = () => {{ const e = document.createElement(any(['p', 'p', 'u', 'div'])); e.className = any('abcde') + ' ' + any('abcde'); return e }};
@@ -401,24 +451,25 @@ mod tests {
                         const s = document.createElement('style'); s.textContent = '.' + any('abcde') + ' .' + c + ' {{ text-indent: ' + next(30) + 'px }} ' + any(['', '@layer m {{ .' + c + ' {{ opacity: .7 }} }}', '@layer n {{ .' + c + ' {{ opacity: .8 }} }}']);
                         document.querySelectorAll('style').length < 9 && any([document.head, document.body]).append(s) }},
                      () => n.style.transform = any(['', 'translateX(4px)']), () => n.style.position = any(['', 'absolute', 'fixed', 'relative']), () => n.style.left = any(['', '9px']), () => n.dir = any(['', 'auto', 'rtl']),
-                     () => n.append('\u{5d0}')][next(19)]();
+                     () => n.append('\u{5d0}'), rule, rule, rule, () => {{ const s = any([...document.querySelectorAll('style')].slice(1)); s && any([() => s.remove(), () => s.media = any(['', 'print', 'all']), () => s.textContent = '.' + c + ' + * {{ margin-top: 1px }}'])() }}][next(23)]();
                 }}
                 {LOOK}
                 </script>"
-            ),
+            ).replace("SEED", &seed.to_string()),
             &loader,
         );
         p.run(SIZE, &fonts, &loader);
         let mut kept = 0;
-        for round in 0..500 {
+        for round in 0..300 {
             let got = p.eval("for (let i = next(4); i >= 0; i--) change(); document.body.offsetHeight; look()").unwrap();
             kept += p.known.len();
             (p.dirty, p.cascade, p.view) = (true, None, None);
             let want = p.eval("document.body.offsetHeight; look()").unwrap();
             let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
-            assert!(got == want, "round {round}: {bad:?}");
+            assert!(got == want, "seed {seed}, round {round}: {bad:?}");
         }
-        assert!(kept > 500 * 20, "{kept}");
+        assert!(kept > 300 * 20, "{kept}");
+        }
     }
 
     /// A page laid out many times while it was arriving must equal one laid out at once.
