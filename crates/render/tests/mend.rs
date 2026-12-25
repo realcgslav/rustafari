@@ -35,8 +35,11 @@ fn a_body_out_of_the_flow_gets_a_background() {
         let (look_at, mut around) = (Look { size: (400.0, 300.0), letters: false }, Default::default());
         let tree = look_at.layout(&doc, None, &mut around).unwrap();
         let mut list = arrange(&tree);
-        doc.set_attr(body, "style", "position: absolute; padding: 5px; background: #fcc");
-        let changes = Changes { nodes: [body].into_iter().collect(), looks: true, ..Changes::default() };
+        doc.set_attr(body, "style", "position: absolute; background: #fcc");
+        // Without something that needs a layout too it would be a change of colours alone.
+        let p = doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, "p")).unwrap();
+        doc.set_attr(p, "style", "padding: 5px");
+        let changes = Changes { nodes: [body, p].into_iter().collect(), looks: true, ..Changes::default() };
         let tree = look_at.layout(&doc, Some((tree, Some(&changes))), &mut around).unwrap();
         let light = tree.painted.as_ref().is_some_and(|p| FONTS.with(|f| list.recolor(&tree, f, p)));
         if !light || !tree.anew.is_empty() && list.mend(&tree, &tree.anew).is_none() {
