@@ -35,8 +35,10 @@ impl Tree {
         if b.node.is_none() || !matches!(b.kind, Kind::Block | Kind::Lines | Kind::Flex | Kind::Grid) || b.opened || b.captioned || b.clamped {
             return false;
         }
+        // The page takes its background and scrolling from these two, wherever they stand.
+        let whole = || id == self.root || self.trunk() == Some(id);
         if self.is_out_of_flow(id) {
-            return true;
+            return !whole();
         }
         let s = &b.style;
         let firm = |z: &Size| matches!(z, Size::Len(l) if !l.has_percent());
@@ -46,7 +48,7 @@ impl Tree {
         still && match b.widget {
             // Rows don't care whether somebody else has set the height of their box.
             Widget::Field { .. } | Widget::Area { .. } => b.kind == Kind::Lines && b.children.iter().all(|&c| matches!(self.boxes[c].kind, Kind::Text(_))),
-            Widget::None => own && !b.item && firm(&s.width) && firm(&s.height) && limits && id != self.page() && !s.multicol(),
+            Widget::None => own && !b.item && firm(&s.width) && firm(&s.height) && limits && !s.multicol() && !whole(),
             _ => false,
         }
     }

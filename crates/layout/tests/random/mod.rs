@@ -201,7 +201,7 @@ thread_local!(pub static FONTS: Fonts = Fonts::system());
 pub struct Look {
     pub size: (f32, f32),
     /// Whether some first letters have a style of their own.
-    letters: bool,
+    pub letters: bool,
 }
 
 impl Look {

@@ -3,9 +3,9 @@
 #[path = "../../layout/tests/random/mod.rs"]
 mod random;
 
-use random::{Case, FONTS, Sort, dump};
+use random::{Case, FONTS, Look, Sort, dump};
 use rf_dom::NodeId;
-use rf_layout::Tree;
+use rf_layout::{Changes, Tree};
 use rf_render::{Frame, Glyphs, List, Rect, View, arrange, render};
 
 /// What the reader sees with the page scrolled by `y`, and how far each scrolled area goes.
@@ -24,6 +24,26 @@ fn look(list: &mut List, tree: &Tree, y: f32) -> (Vec<u32>, Vec<String>) {
     areas.sort();
     areas.push(format!("{:?} {} {}", list.start, list.width, list.height));
     (frame.px, areas)
+}
+
+/// The page takes its background from `<body>`, also from one that stands alone out of the flow.
+#[test]
+fn a_body_out_of_the_flow_gets_a_background() {
+    for before in ["position: absolute", "position: absolute; contain: layout", "position: absolute; background: #ff0"] {
+        let mut doc = rf_html::parse(&format!("<!doctype html><body style='{before}'><p>text"));
+        let body = doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, "body")).unwrap();
+        let (look_at, mut around) = (Look { size: (400.0, 300.0), letters: false }, Default::default());
+        let tree = look_at.layout(&doc, None, &mut around).unwrap();
+        let mut list = arrange(&tree);
+        doc.set_attr(body, "style", "position: absolute; padding: 5px; background: #fcc");
+        let changes = Changes { nodes: [body].into_iter().collect(), looks: true, ..Changes::default() };
+        let tree = look_at.layout(&doc, Some((tree, Some(&changes))), &mut around).unwrap();
+        let light = tree.painted.as_ref().is_some_and(|p| FONTS.with(|f| list.recolor(&tree, f, p)));
+        if !light || !tree.anew.is_empty() && list.mend(&tree, &tree.anew).is_none() {
+            list = arrange(&tree);
+        }
+        assert!(look(&mut list, &tree, 0.0) == look(&mut arrange(&tree), &tree, 0.0), "{before}");
+    }
 }
 
 #[test]
