@@ -54,6 +54,8 @@ Promise.resolve().then(() => {
   check('takeRecords', mo.takeRecords().length, 1);
   mo.disconnect();
 });
+// Pages ask the prototypes whether we have an observer, and otherwise bring a slow one of their own.
+check('attributes of entries', ['intersectionRatio' in IntersectionObserverEntry.prototype, 'isIntersecting' in IntersectionObserverEntry.prototype, 'contentRect' in ResizeObserverEntry.prototype, 'inlineSize' in ResizeObserverSize.prototype], [true, true, true, true]);
 const io = new IntersectionObserver((l) => check('IntersectionObserver', [l.length, l[0].isIntersecting, l[0].intersectionRatio, l[0].target === m], [1, true, 1, true]));
 io.observe(m);
 new ResizeObserver((l) => check('ResizeObserver', [l[0].contentRect.width, l[0].borderBoxSize[0].inlineSize], [94, 100])).observe(m);
