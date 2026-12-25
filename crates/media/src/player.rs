@@ -1017,6 +1017,8 @@ impl Core {
     /// Sends the decoder away until it is needed.
     fn dismiss(&self, mut s: MutexGuard<State>) {
         (s.asleep, s.alone) = (true, None);
+        // What is still on its way from the decoder comes too late. It would lie here until the film ends, and be shown then.
+        s.turn += 1;
         for x in std::mem::take(&mut s.shots) {
             s.free(x.slot);
         }
@@ -1445,5 +1447,30 @@ mod tests {
         assert_eq!(plain(Pcm::MuLaw, 1, &[0xFF, 0x00, 0x80]).iter().step_by(2).map(|v| v * 32768.0).collect::<Vec<_>>(), [0.0, -32124.0, 32124.0]);
         assert_eq!(plain(Pcm::ALaw, 1, &[0xD5, 0x2A, 0xAA]).iter().step_by(2).map(|v| v * 32768.0).collect::<Vec<_>>(), [8.0, -32256.0, 32256.0]);
         assert!(plain(Pcm::S16, 2, &[1, 2, 3]).is_empty());
+    }
+
+    /// The decoder goes on for a moment after it was sent away.
+    #[test]
+    fn a_picture_that_comes_too_late_is_not_kept() {
+        struct Nobody;
+        impl Screen for Nobody {
+            fn show(&self, _: Picture) {
+                panic!("nobody is there to see it");
+            }
+        }
+        let silent: Fetch = Arc::new(|_, cancel, _| {
+            while !cancel.cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        });
+        let p = Player::new(silent, false, Arc::new(Nobody), || {});
+        let picture = |turn| Answer::Picture { turn, time: 0, slot: 0, size: (0, 0), full: (0, 0) };
+        let turn = p.0.lock().turn;
+        p.0.take(picture(turn)).unwrap();
+        assert_eq!(p.0.lock().shots.len(), 1);
+        p.0.dismiss(p.0.lock());
+        p.0.take(picture(turn)).unwrap();
+        assert!(p.0.lock().shots.is_empty());
     }
 }

@@ -49,7 +49,7 @@ fn damaged_pieces_never_panic() {
                     *b = [0, 1, 0x7F, 0x80, 0xFF, d.0 as u8][d.below(6)];
                 }
                 let times = [0.0, -1.0, 0.3, 1.0, 5.0, 1e9, -1e300, f64::INFINITY];
-                let mut time = |d: &mut Dice| times[d.below(times.len())];
+                let time = |d: &mut Dice| times[d.below(times.len())];
                 match d.below(6) {
                     0 => feed.set_offset(id, time(&mut d)),
                     1 => feed.set_window(id, time(&mut d), time(&mut d)),
