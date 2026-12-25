@@ -226,6 +226,8 @@
   };
 
   // --- Operations ---
+  /** What takes long is done away from the page. `null` stands for a failure, as in `$.crypt`. */
+  const later = (...args) => new Promise((ok) => $.later(...args, ok));
   /** The name of the padding and hash of an RSA signature. The library only knows salts as long as the hash. */
   const rsaPad = (a, k) => {
     const hash = k.algorithm.hash.name;
@@ -241,7 +243,7 @@
   const sign = (alg, key, data) => {
     const a = algorithm(alg), k = use(key, a, 'sign'), d = bytesOf(data);
     if (a.name === 'HMAC') return $.crypt('hmac', k.algorithm.hash.name, k.data, d);
-    return a.name === 'ECDSA' ? $.crypt('ecSign', ecHash(a, k), k.data, d) : $.crypt('rsaSign', rsaPad(a, k), k.data, d);
+    return a.name === 'ECDSA' ? $.crypt('ecSign', ecHash(a, k), k.data, d) : later('rsaSign', rsaPad(a, k), k.data, d, 0, 0);
   };
   const verify = (alg, key, signature, data) => {
     const a = algorithm(alg), k = use(key, a, 'verify'), s = bytesOf(signature), d = bytesOf(data);
@@ -278,12 +280,12 @@
     if (length === null || length === undefined || length % 8) throw err('OperationError', 'The length has to be a multiple of 8 bits.');
     if (length < 0 || length > MOST) throw err('OperationError', 'The length is out of range.');
     const salt = bytesOf(a.salt), hash = hashOf(a);
-    if (a.name === 'HKDF') return done($.crypt('hkdf', hash, k.data, salt, bytesOf(a.info), length / 8));
+    if (a.name === 'HKDF') return $.crypt('hkdf', hash, k.data, salt, bytesOf(a.info), length / 8);
     if (!(a.iterations >= 1)) throw err('OperationError', 'PBKDF2 requires at least one iteration');
     const rounds = a.iterations * Math.max(length / 160, 1);
     if (rounds > ROUNDS) throw err('OperationError', 'PBKDF2 would take too long.');
     if (rounds < FEW) return $.crypt('pbkdf2', hash, k.data, salt, a.iterations, length / 8);
-    return new Promise((ok, fail) => $.derive(hash, k.data, salt, a.iterations, length / 8, (b) => b ? ok(b) : fail(err('OperationError', 'The key cannot be derived.'))));
+    return later('pbkdf2', hash, k.data, salt, a.iterations, length / 8);
   };
 
   class SubtleCrypto {
@@ -296,15 +298,15 @@
     async generateKey(alg, extractable, usages) { return generateKey(alg, extractable, usages); }
     async importKey(format, data, alg, extractable, usages) { return importKey(`${format}`, data, alg, extractable, usages); }
     async exportKey(format, key) { return exportKey(`${format}`, key); }
-    async sign(alg, key, data) { return done(sign(alg, key, data)).buffer; }
+    async sign(alg, key, data) { return done(await sign(alg, key, data)).buffer; }
     async verify(alg, key, signature, data) { return verify(alg, key, signature, data); }
     async encrypt(alg, key, data) { const a = algorithm(alg); return cipher(a, use(key, a, 'encrypt'), bytesOf(data), true).buffer; }
     async decrypt(alg, key, data) { const a = algorithm(alg); return cipher(a, use(key, a, 'decrypt'), bytesOf(data), false).buffer; }
-    async deriveBits(alg, key, length) { const a = algorithm(alg); return (await derive(a, use(key, a, 'deriveBits'), length)).buffer; }
+    async deriveBits(alg, key, length) { const a = algorithm(alg); return done(await derive(a, use(key, a, 'deriveBits'), length)).buffer; }
     async deriveKey(alg, key, kind, extractable, usages) {
       const a = algorithm(alg), k = use(key, a, 'deriveKey'), to = algorithm(kind);
       const length = to.name === 'AES-GCM' ? aesLength(to.length) : to.name === 'HMAC' ? to.length ?? (/1$|256/.test(hashOf(to)) ? 512 : 1024) : 256;
-      return importKey('raw', await derive(a, k, length), kind, extractable, usages);
+      return importKey('raw', done(await derive(a, k, length)), kind, extractable, usages);
     }
     async wrapKey(format, key, by, alg) {
       const a = algorithm(alg), k = use(by, a, 'wrapKey'), out = exportKey(`${format}`, key);
