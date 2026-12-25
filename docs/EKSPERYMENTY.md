@@ -2645,21 +2645,21 @@ A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although
 
 **What others tripped over.** Chromium and WebKit decide by the style of an element whether a change stops at it ("relayout boundary"), and had to take cases back one by one: widths in percent that a shrinking ancestor reads from the content ([Chromium](https://codereview.chromium.org/2643703002), [WebKit](https://lists.webkit.org/pipermail/webkit-changes/2022-November/278956.html), whose fix was itself [reverted](https://lists.webkit.org/pipermail/webkit-changes/2022-December/279685.html) because pages loaded slower), heights in percent that turn into `auto`, [baselines](https://bugs.webkit.org/show_bug.cgi?id=288421), [lines](https://bugs.webkit.org/show_bug.cgi?id=290359). About Servo nothing was found.
 
-**Here the style only proposes, and the result decides.** `layout/src/local.rs` takes boxes out of the flow, text fields, and boxes of a fixed size with a context of their own. It lays out the inside, then compares what the surroundings read from it: both baselines and the height of the text. When they differ, the page goes the usual way. So it does with columns, vertical text, anchors, first letters and clamped lines. The plan of the display list is mended for that box too, and a page that shrinks because of it gets a new plan. A change of the list alone no longer makes a new plan either: commands are filled into the old one.
+**Here the style only proposes, and the result decides.** `layout/src/local.rs` takes boxes out of the flow, text fields, and boxes of a fixed size with a context of their own. It lays out the inside, then compares what the surroundings read from it: both baselines and the height of the text. When they differ, the page goes the usual way. So it does with columns, vertical text, anchors, first letters and clamped lines. The plan of the display list is mended for that box too, and a page that shrinks because of it gets a new plan. A change of the list alone no longer makes a new plan either, unless something that moves has changed its style meanwhile: commands are filled into the old one.
 
-"War" and then "sza" typed in the search on "Polska", five pairs in turns, `pomiar`, load average 10 to 14; median and largest layout in ms:
+"War" and then "sza" typed in the search on "Polska", five pairs in turns, `pomiar`, load average 6 to 11, against main with 117 in it; median and largest layout in ms:
 
 | | before | after |
 |---|---:|---:|
-| a letter in the field | 65.7 (119) | 6.7 (12) |
-| styles only | 54.8 (95) | 2.5 (9) |
-| suggestions coming and changing, and mixed changes | 65.2 (122) | 8.0 (41) |
-| list only | 26.8 (50) | 1.1 (25) |
-| all layouts from the first letter on, median of the sums | 1839 | 327 |
+| a letter in the field | 58.1 (112) | 6.3 (9) |
+| styles only | 40.9 (64) | 2.3 (61) |
+| suggestions coming and changing, and mixed changes | 48.4 (92) | 14.1 (49) |
+| list only, about once in a run | 27.7 (29) | 21.1 (26) |
+| all layouts from the first letter on, median of the sums | 1449 | 360 |
 
-Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The two are not quite the same work: our figures include the plan of the list, and Chromium's are its counters of layout and style. What we have left per letter is mostly walks over all boxes to find a few. The menu that appears still takes the usual way, 25 to 40 ms, because the element around it gets a new child.
+Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The two are not quite the same work: our figures include the plan of the list, and Chromium's are its counters of layout and style. What we have left per letter is mostly walks over all boxes to find a few. The menu that appears still takes the usual way, up to 49 ms, because the element around it gets a new child.
 
-**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The last search went through 3,600 documents of 30 to 40 rounds each without a difference. On the way there were, among others:
+**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The last search went through 3,600 documents of 30 to 40 rounds each without a difference; an earlier one of the same size had missed two of the faults below. On the way there were, among others:
 
 - `display: none` taken for a new colour. The quick way for colours put the old `display` into the new style before comparing, so a menu that closed stayed open. That was possible before on pages with vertical text; the new code would have brought it to all pages.
 - A `::first-letter` that goes away leaves no trace in the new style.
