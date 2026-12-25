@@ -4,9 +4,12 @@
 //! in memory. Here the engine stops a script every fraction of a millisecond anyway, to look at its limits, and asks us then
 //! whether something is waiting. The finished layout can be moved and painted at such a moment, and the browser's own bar has
 //! nothing to do with the script at all. What a page has to be told waits until its script ends.
+//!
+//! A layout that a script asked for stops in the same way while it builds its boxes, the longest part. All there is then is a still
+//! of the page, so only the page itself scrolls and gets painted, and anything else waits the few dozen milliseconds.
 
 use crate::{
-    browser::Browser,
+    browser::{Browser, Layer},
     popup::{Kind, Popup},
     ui,
 };
@@ -32,6 +35,8 @@ pub struct Meanwhile {
     pub waiting: Arc<AtomicBool>,
     /// The tab whose script is running now, and the way to its page.
     running: Option<(u64, Lent)>,
+    /// Whether the window has only a still of that page.
+    still: bool,
     /// What has to wait for the end of the script.
     later: Vec<Box<dyn FnOnce(&mut Browser)>>,
     /// What the reader has answered to a script.
@@ -124,6 +129,17 @@ impl Browser {
     /// Whether any script is running.
     pub fn in_script(&self) -> bool {
         self.meanwhile.running.is_some()
+    }
+
+    /// Whether a page is being laid out right now. Only what `can_glance` allows may be done.
+    pub fn glancing(&self) -> bool {
+        self.meanwhile.still
+    }
+
+    /// Whether the wheel moves the page itself, so that it doesn't have to wait even for a layout.
+    pub fn can_glance(&mut self) -> bool {
+        let l = self.layer();
+        l == Layer::Page && !self.mods.ctrl && self.popup.is_none() && self.target(l).is_some_and(|(p, at)| p.is_bare(at))
     }
 
     pub fn put_off(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
@@ -224,11 +240,14 @@ impl Browser {
     fn with_page<T>(&mut self, f: impl FnOnce(&mut Browser, Desk) -> T) -> Option<T> {
         let desk = self.meanwhile.desk.clone()?;
         let (tab, page) = self.meanwhile.running.as_ref().and_then(|(id, l)| Some((*id, l.take()?)))?;
+        let still = page.is_still();
         let place = |b: &mut Browser| b.tabs.iter().position(|t| t.id == tab);
         if let Some(i) = place(self) {
             self.tabs[i].page = Some(page);
         }
+        self.meanwhile.still = still;
         let out = f(self, desk);
+        self.meanwhile.still = false;
         // Nothing closes the tab meanwhile, see `put_off`.
         if let Some(page) = place(self).and_then(|i| self.tabs[i].page.take())
             && let Some((_, l)) = &self.meanwhile.running

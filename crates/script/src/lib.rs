@@ -64,9 +64,16 @@ const MEMORY: usize = 512 << 20;
 
 static PAUSE: OnceLock<fn() -> bool> = OnceLock::new();
 
-/// `f` is called again and again while scripts run, also between two of them. No page is being changed then.
+/// `f` is called again and again while scripts run, also between two of them and while a layout builds its boxes.
 pub fn on_pause(f: fn() -> bool) {
     let _ = PAUSE.set(f);
+}
+
+/// Gives the host the word outside of scripts.
+pub fn pause() {
+    if let Some(f) = PAUSE.get() {
+        f();
+    }
 }
 
 /// What a script stops for until the reader answers: `alert`, `confirm`, or `prompt` with the text that is there at first.
@@ -298,7 +305,7 @@ impl Runtime {
                 scripts::finish_quietly(&w);
                 return None;
             }
-            PAUSE.get().map(|f| f());
+            pause();
             // Strona mogła w tym czasie usunąć samą siebie razem z ramką.
             if more == Some(false) || w.detached() {
                 return self.wait();
