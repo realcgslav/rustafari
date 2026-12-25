@@ -1938,6 +1938,12 @@ A page with a paused film draws nothing.
 - Packets over 100 KB were added to the queue with their size and taken off as one. A film of 80 Mbit/s stopped for good after 3 seconds.
 - Every message from a film also drew the browser's bar anew.
 
+**The decoder taken over by a hostile file.** Three gaps in the first version, found by tests that play the attacker:
+
+- The sandbox forbade opening files, but not using ones already open. A file the browser had opened without close-on-exec stayed readable in the decoder. In the real window (Wayland, without a connection to a sound server) there were none beyond 0, 1 and 2, so nothing leaked in practice, but one library could have changed that. The decoder now closes everything above 2 before it loads anything.
+- It could answer without end. Waiting sound (32 MB), pictures, the size of a message (4 MB), the number of answers and the text of an error (200 characters) are now limited. Going over ends the film.
+- A decoder that stopped reading could stop the window, because messages were written with the player's state locked. Only the film's own threads write now, without that lock.
+
 **What did not work:** killing the decoder with the parent (`PDEATHSIG`) killed it when the *thread* that had started it ended. libswscale, as above.
 
 **What is left:** Media Source Extensions, so YouTube, Twitch and most portals' players still don't play. Decoding on the graphics card. Films on canvas and `requestVideoFrameCallback`. Subtitles exist for scripts, but aren't fetched or shown. HDR films have wrong colours. No ALSA without PulseAudio or PipeWire, and no Windows: sockets, shared memory and the walls are for Linux. `canPlayType` guesses until the first film has been played.

@@ -80,17 +80,18 @@ pub fn serve() -> ! {
 }
 
 fn run() -> io::Result<()> {
+    // Before the libraries, which open files of their own.
+    let alone = sandbox::drop_files();
     let asks = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
     let pictures = File::from(io::stdout().as_fd().try_clone_to_owned()?);
     let mut out = asks.try_clone()?;
     let lib = Ffmpeg::load();
     // From here on nothing from the network has been looked at, and nothing outside can be touched.
-    let closed = sandbox::close(SLOT * SLOTS as u64);
-    if !closed {
-        eprintln!("the decoder can't close itself in a sandbox, so it won't decode anything");
-    }
-    let Some(lib) = lib.filter(|_| closed) else { return Answer::Hello { codecs: 0 }.send(&mut out) };
-    Answer::Hello { codecs: lib.codecs() }.send(&mut out)?;
+    let closed = alone && sandbox::close_in(SLOT * SLOTS as u64);
+    // Without walls nothing is decoded.
+    let lib = lib.filter(|_| closed);
+    Answer::Hello { closed, codecs: lib.as_ref().map_or(0, |l| l.codecs()) }.send(&mut out)?;
+    let Some(lib) = lib else { return Ok(()) };
     let shared = Arc::new(Shared { state: Mutex::new(State { free: (0..SLOTS as u32).rev().collect(), ..State::default() }), moved: Condvar::new(), out: Mutex::new(out) });
     let mut started = [false; 2];
     let mut pictures = Some(pictures);

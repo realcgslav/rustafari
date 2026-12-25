@@ -1,6 +1,6 @@
-//! The walls around the decoder: after [`close`] the process can compute, use its two open files, get memory and start
+//! The walls around the decoder: after [`close_in`] the process can compute, use its two open files, get memory and start
 //! threads, and nothing else. It can't open a file, reach the network, start a program or make memory executable.
-//! The lists are for Linux on x86-64 and ARM64. Elsewhere [`close`] fails, and films don't play.
+//! The lists are for Linux on x86-64 and ARM64. Elsewhere [`close_in`] fails, and films don't play.
 
 use std::{
     ffi::{c_int, c_long, c_ulong, c_void},
@@ -15,6 +15,7 @@ unsafe extern "C" {
     fn munmap(at: *mut c_void, len: usize) -> c_int;
     fn prctl(what: c_int, a: c_ulong, b: c_ulong, c: c_ulong, d: c_ulong) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
+    fn close(file: c_int) -> c_int;
     fn setrlimit(what: c_int, limit: *const [u64; 2]) -> c_int;
 }
 
@@ -125,8 +126,18 @@ fn filter() -> Vec<Step> {
     out
 }
 
+/// Closes every file but the first three. The browser's libraries open some without asking for them to be closed in new
+/// programs, and nothing in here has any business with them. Returns whether it worked.
+pub fn drop_files() -> bool {
+    let Ok(list) = std::fs::read_dir("/proc/self/fd") else { return false };
+    let list: Vec<c_int> = list.flatten().filter_map(|f| f.file_name().to_str()?.parse().ok()).filter(|f| *f > 2).collect();
+    // SAFETY: nothing in this process has opened a file yet. The list itself is closed already, so that call fails and does nothing.
+    list.into_iter().for_each(|f| _ = unsafe { close(f) });
+    true
+}
+
 /// Closes the process in. Returns whether the walls stand.
-pub fn close(room: u64) -> bool {
+pub fn close_in(room: u64) -> bool {
     // SAFETY: these calls take numbers, or pointers to structures that live through the call.
     unsafe {
         const DATA: c_int = 2;
@@ -169,7 +180,7 @@ mod tests {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             return;
         }
-        assert!(close(1 << 30));
+        assert!(close_in(1 << 30));
         assert!(File::open("/etc/passwd").is_err());
         assert!(File::create("/tmp/rustafari-escape").is_err());
         assert!(std::net::TcpStream::connect(("127.0.0.1", 1)).is_err_and(|e| e.raw_os_error() == Some(1)));

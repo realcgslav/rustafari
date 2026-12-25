@@ -5,7 +5,7 @@
 //! counts, because ears notice a gap that eyes forgive.
 
 use crate::{
-    decoder::{Answer, Ask, Decoder, SLOT, likely, supported},
+    decoder::{Answer, Ask, Decoder, SLOT, SLOTS, likely, supported},
     demux::{self, Codec, Micros, Pcm, Track},
     sound::{self, Stretch, Supply, Voice},
     stream::{AHEAD, Fetch, Progress, Stream},
@@ -14,6 +14,7 @@ use std::{
     collections::VecDeque,
     fs::File,
     io,
+    net::Shutdown,
     ops::Range,
     os::unix::{fs::FileExt, net::UnixStream},
     sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
@@ -33,6 +34,11 @@ const CUSHION: Micros = 120_000;
 const LEAD: Micros = 100_000;
 /// How long the picture waits for the device before it starts without it.
 const PATIENCE: Duration = Duration::from_millis(400);
+/// The most decoded sound and pieces of it that wait to be heard. An honest decoder stays far below.
+const CLIPS: usize = 16 << 10;
+const CLIP_BYTES: usize = 32 << 20;
+/// How many times a decoder may speak for every packet it got, and how many times more.
+const ANSWERS: (u64, u64) = (16, 1000);
 /// After this long without playing, the decoder ends and gives its memory back.
 const REST: Duration = Duration::from_secs(8);
 /// What is fetched before anybody presses play.
@@ -131,8 +137,13 @@ struct State {
 
     /// Pictures and sound.
     lanes: [Lane; 2],
-    /// Whoever writes holds the lock for a whole message: one message inside another would be the end of the decoder.
-    asks: Option<Arc<Mutex<UnixStream>>>,
+    line: Option<Arc<Line>>,
+    /// What the decoder should hear. Only the film's own threads write to it, and never with this state locked: a decoder that
+    /// has stopped listening would stop the window too.
+    outbox: Vec<Ask>,
+    /// How many packets this decoder got, and the most pixels it was asked to put in a picture.
+    given: u64,
+    largest: u64,
     file: Option<Arc<File>>,
     /// Whether the decoder has been sent away until it is needed.
     asleep: bool,
@@ -168,6 +179,20 @@ struct State {
 
     shown: u64,
     dropped: u64,
+}
+
+/// The way to one decoder.
+struct Line {
+    /// Whoever writes holds the lock for a whole message: one message inside another would be the end of the decoder.
+    to: Mutex<UnixStream>,
+    plug: UnixStream,
+}
+
+impl Line {
+    /// Ends every reading and writing at once, whoever is in the middle of it.
+    fn cut(&self) {
+        _ = self.plug.shutdown(Shutdown::Both);
+    }
 }
 
 struct Core {
@@ -236,15 +261,15 @@ impl State {
     }
 
     fn say(&mut self, a: Ask) {
-        // A decoder that has gone is noticed by the thread that listens to it.
-        if let Some(to) = &self.asks {
-            _ = a.send(&mut *to.lock().unwrap());
+        if self.line.is_some() {
+            self.outbox.push(a);
         }
     }
 
     /// The decoder makes pictures the way they are in the file.
-    fn ask_size(&self) -> Ask {
+    fn ask_size(&mut self) -> Ask {
         let (w, h) = self.size;
+        self.largest = self.largest.max(w as u64 * h as u64);
         if self.quarters % 2 == 1 { Ask::Size(h, w) } else { Ask::Size(w, h) }
     }
 
@@ -310,11 +335,25 @@ impl Core {
         }
         s.stop();
         s.failure = Some(f);
-        let voice = s.voice.take();
+        let (voice, line) = (s.voice.take(), s.line.take());
         drop(s);
         voice.iter().for_each(|v| v.close());
+        line.iter().for_each(|l| l.cut());
         self.moved.notify_all();
         (self.news)();
+    }
+
+    /// Passes on what the decoder should hear.
+    fn post(&self) {
+        let Some(line) = self.lock().line.clone() else { return };
+        let mut to = line.to.lock().unwrap();
+        let mut s = self.lock();
+        if s.line.as_ref().is_some_and(|l| Arc::ptr_eq(l, &line)) {
+            let list = std::mem::take(&mut s.outbox);
+            drop(s);
+            // A decoder that has gone is noticed by the thread that listens to it.
+            list.iter().for_each(|a| _ = a.send(&mut *to));
+        }
     }
 
     // --- Reading the file ---
@@ -377,11 +416,11 @@ impl Core {
         loop {
             // What to do next.
             let mut s = self.lock();
-            if s.closed {
+            if s.closed || s.failure.is_some() {
                 return;
             }
             if s.asleep && s.seek.is_none() && decoder.is_some() {
-                s.asks = None;
+                s.line = None;
                 drop(s);
                 decoder = None;
                 progress.rest();
@@ -395,6 +434,7 @@ impl Core {
                 let from = if s.lanes[0].on { to.min(end.saturating_sub(100_000)).max(0) } else { to };
                 s.restart(from);
                 drop(s);
+                self.moved.notify_all();
                 stopped = false;
                 match demux.seek(&mut stream, from) {
                     Ok(()) => {}
@@ -404,7 +444,7 @@ impl Core {
                 s = self.lock();
             }
             let needs = tracks.iter().flatten().any(|t| !matches!(t.codec, Codec::Pcm(_)));
-            if needs && !s.asleep && s.asks.is_none() {
+            if needs && !s.asleep && s.line.is_none() {
                 drop(s);
                 let d = match decoder.take().map_or_else(Decoder::start, Ok) {
                     Ok(d) => d,
@@ -480,11 +520,13 @@ impl Core {
                 continue;
             }
             lane.inside.push_back(p.data.len());
-            let to = s.asks.clone();
+            s.given += 1;
+            let line = s.line.clone();
             drop(s);
-            // Outside the lock: a busy decoder may be slow to read.
-            if let Some(to) = to {
-                _ = Ask::Packet { sound, time: p.time, length: p.length, data: p.data }.send(&mut *to.lock().unwrap());
+            // The packet has to come after what was said before it.
+            self.post();
+            if let Some(line) = line {
+                _ = Ask::Packet { sound, time: p.time, length: p.length, data: p.data }.send(&mut *line.to.lock().unwrap());
             }
         }
     }
@@ -499,21 +541,26 @@ impl Core {
         let mut s = self.lock();
         s.ask_size().send(&mut to)?;
         Ask::Flush { turn: s.turn, from: s.written }.send(&mut to)?;
-        let to = Arc::new(Mutex::new(to));
-        (s.asks, s.file) = (Some(to.clone()), Some(pictures));
+        let line = Arc::new(Line { to: Mutex::new(to), plug: d.asks.try_clone()? });
+        (s.line, s.file, s.given) = (Some(line.clone()), Some(pictures), 0);
+        s.outbox.clear();
         drop(s);
         let (from, core) = (d.asks.try_clone()?, Arc::downgrade(self));
-        std::thread::Builder::new().name("media-answers".into()).stack_size(256 << 10).spawn(move || listen(from, &to, &core))?;
+        std::thread::Builder::new().name("media-answers".into()).stack_size(256 << 10).spawn(move || listen(from, &line, &core))?;
         Ok(())
     }
 
-    /// Takes an answer of the decoder.
-    fn take(&self, a: Answer) {
+    /// Takes an answer of the decoder. It may have been taken over by a hostile file, so an error ends it: it said something
+    /// that a working one never says.
+    fn take(&self, a: Answer) -> Result<(), &'static str> {
         let mut s = self.lock();
         let current = s.turn;
         let mut voice = None;
         match a {
             Answer::Picture { turn, time, slot, size, .. } => {
+                if size.0 as u64 * size.1 as u64 > s.largest || s.shots.len() >= SLOTS {
+                    return Err("the decoder sent pictures nobody asked for");
+                }
                 if turn == current {
                     let at = s.shots.partition_point(|x| x.time <= time);
                     s.shots.insert(at, Shot { time, slot, size });
@@ -527,6 +574,10 @@ impl Core {
                     s.rate = rate;
                     s.voice.take().iter().for_each(|v| v.close());
                 }
+                let waiting: usize = s.clips.iter().map(|c| c.data.len() * 4).sum();
+                if s.clips.len() >= CLIPS || waiting + data.len() * 4 > CLIP_BYTES {
+                    return Err("the decoder sent more sound than there is");
+                }
                 s.clips.push_back(Clip { time, data });
                 voice = s.voice.clone();
             }
@@ -537,10 +588,13 @@ impl Core {
             Answer::Done { turn, sound } if turn == current => s.lanes[sound as usize].done = true,
             Answer::Failed { sound, why } => {
                 // Sound without a picture is still worth something, and the other way round.
-                s.lanes[sound as usize].on = false;
+                if !std::mem::replace(&mut s.lanes[sound as usize].on, false) {
+                    return Err("the decoder failed at what it wasn't doing");
+                }
                 if s.lanes.iter().all(|l| !l.on) {
                     drop(s);
-                    return self.fail(Failure::Decode(why));
+                    self.fail(Failure::Decode(why));
+                    return Ok(());
                 }
             }
             _ => {}
@@ -548,6 +602,7 @@ impl Core {
         drop(s);
         self.moved.notify_all();
         voice.iter().for_each(|v| v.pump());
+        Ok(())
     }
 
     // --- The clock ---
@@ -558,6 +613,12 @@ impl Core {
         loop {
             if s.closed {
                 return;
+            }
+            if !s.outbox.is_empty() {
+                drop(s);
+                self.post();
+                s = self.lock();
+                continue;
             }
             let mut news = false;
             if s.content.is_none() || s.seek.is_some() || s.failure.is_some() {
@@ -770,23 +831,27 @@ fn turned((w, h): (u32, u32), from: Vec<u32>, quarters: u8) -> ((u32, u32), Vec<
     }
 }
 
-fn listen(from: UnixStream, to: &Arc<Mutex<UnixStream>>, core: &Weak<Core>) {
+fn listen(from: UnixStream, line: &Arc<Line>, core: &Weak<Core>) {
     let mut from = io::BufReader::with_capacity(32 << 10, from);
+    let mut said = 0;
     loop {
         let a = Answer::read(&mut from);
         let Some(core) = core.upgrade() else { return };
-        match a {
+        let s = core.lock();
+        // Sent away on purpose, maybe with another one at work already.
+        if s.closed || !s.line.as_ref().is_some_and(|l| Arc::ptr_eq(l, line)) {
+            return;
+        }
+        said += 1;
+        let babbles = said > s.given * ANSWERS.0 + ANSWERS.1;
+        drop(s);
+        let taken = match a {
+            _ if babbles => Err("the decoder answers without being asked"),
             Ok(a) => core.take(a),
-            Err(_) => {
-                // Sent away on purpose, maybe with another one at work already, or crashed.
-                let s = core.lock();
-                let expected = s.closed || s.asleep || !s.asks.as_ref().is_some_and(|a| Arc::ptr_eq(a, to));
-                drop(s);
-                if !expected {
-                    core.fail(Failure::Decode("the decoder stopped".into()));
-                }
-                return;
-            }
+            Err(_) => Err("the decoder stopped"),
+        };
+        if let Err(why) = taken {
+            return core.fail(Failure::Decode(why.into()));
         }
     }
 }
@@ -887,7 +952,10 @@ impl Player {
             progress: None,
             buffered: vec![],
             lanes: Default::default(),
-            asks: None,
+            line: None,
+            outbox: vec![],
+            given: 0,
+            largest: 0,
             file: None,
             asleep: false,
             turn: 0,
@@ -1025,8 +1093,9 @@ impl Drop for Player {
     fn drop(&mut self) {
         let mut s = self.0.lock();
         s.closed = true;
-        let (voice, progress) = (s.voice.take(), s.progress.take());
+        let (voice, progress, line) = (s.voice.take(), s.progress.take(), s.line.take());
         drop(s);
+        line.iter().for_each(|l| l.cut());
         voice.iter().for_each(|v| v.close());
         progress.iter().for_each(|p| p.close());
         self.0.moved.notify_all();
