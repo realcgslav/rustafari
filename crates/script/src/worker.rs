@@ -276,7 +276,7 @@ fn run(s: Start) -> usize {
         for (id, reply) in messages::sort(&w, inside.control.inbox.take()) {
             alive &= me.task(|vm| net::deliver(vm, id, reply)).is_some() && !over();
         }
-        match me.task(crate::timers::run_one) {
+        match me.task(|vm| crate::timers::run_one(vm, None)) {
             None => alive = false,
             Some(true) => {}
             Some(false) => {

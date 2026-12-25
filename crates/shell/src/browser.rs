@@ -89,6 +89,8 @@ pub struct Tab {
     pub login: Option<Login>,
     /// The page is being asked for with ones that the reader has just given.
     pub signing: bool,
+    /// The page is the answer to a sent form, so it can't be asked for again.
+    sent: bool,
 }
 
 impl Tab {
@@ -640,7 +642,7 @@ impl Browser {
     fn add_tab(&mut self, id: u64, request: Option<Request>, show: bool) {
         self.held = None;
         let opener = self.tabs.get(self.at).filter(|_| request.is_some()).map(|t| t.id);
-        let tab = Tab { id, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None, login: None, signing: false };
+        let tab = Tab { id, page: None, turn: self.turn, pending: None, by_page: false, refresh: None, history: vec![], at: 0, zoom: self.settings.zoom, fresh: false, hidden: Some(Instant::now()), due: None, drawn: (Instant::now(), Duration::ZERO), loaded: None, files: 0, icon: None, lost: false, slide: 0.0, opener, later: None, login: None, signing: false, sent: false };
         // A tab from a link goes after the one it came from, and after those that came from there before.
         let at = match opener {
             Some(id) => self.at + 1 + self.tabs[self.at + 1..].iter().take_while(|t| t.opener == Some(id)).count(),
@@ -669,6 +671,23 @@ impl Browser {
             self.load(to);
         }
         self.set_focus(if self.tab().blank() { Focus::Field } else { Focus::Page });
+        self.feed();
+    }
+
+    /// The reader comes to a page. One that nobody has seen yet, and that got no answers to its synchronous requests for that very
+    /// reason, may be broken for good. It loads again, now with the patience for a page in front. The answer to a form stays as it is.
+    fn feed(&mut self) {
+        let t = self.tab();
+        let (id, turn) = (t.id, t.turn);
+        if self.covered || t.sent || t.pending.is_some() || !t.page.as_ref().is_some_and(|p| !p.shown && p.starved()) {
+            return;
+        }
+        let again = move |b: &mut Browser| {
+            if let Some(i) = b.tabs.iter().position(|t| t.id == id && t.turn == turn) {
+                b.load(i);
+            }
+        };
+        if self.held(self.at) { self.put_off(again) } else { again(self) }
     }
 
     /// Closes everything that belonged to the view of the page being left.
@@ -806,7 +825,8 @@ impl Browser {
         t.pending = Some(e.request.url.clone());
         self.loader.open(self.turn, e.request.clone());
         // Form data is not sent again on a reload or on going back.
-        if e.request.method != "GET" {
+        t.sent = e.request.method != "GET";
+        if t.sent {
             e.request = e.request.url.clone().into();
         }
         (e.request.reload, e.request.activated) = (false, false);
@@ -1041,10 +1061,10 @@ impl Browser {
             if let Some(url) = t.pending.take() {
                 // A page that couldn't be opened is replaced by an explanation with a way out.
                 let e = match e {
-                    Event { page, done: Done::Document(Err(why)) } => {
+                    Event { page, at, done: Done::Document(Err(why)) } => {
                         let body = ui::failed(&url, &why, ui::ENGINES[self.settings.engine].1).into_bytes().into();
                         let headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
-                        Event { page, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
+                        Event { page, at, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
                     }
                     e => e,
                 };
@@ -2511,6 +2531,7 @@ impl Browser {
         self.stale[0] |= !on;
         // The scripts of the page hear about it at once.
         self.tabs[self.at].due = Some(Instant::now());
+        self.feed();
     }
 
     /// Whether a new frame has to be shown. Nobody sees a covered window, so what has changed waits until it is uncovered.

@@ -2706,13 +2706,14 @@ On gazeta.pl the two together went from 1,563 to 1,324 ms on average, but the lo
 - One task waits at most 30 s for all its requests together. Then the request fails with an error. Chrome once had a limit of 10 s for each request by mistake (crbug.com/844268), and WPT has a test against it, which took 12 s, so our first limit of 10 s was wrong too.
 - *A page that nobody looks at gets 1 s.* All tabs share one thread for scripts, so its wait holds up the tab being read. That goes for a hidden tab and a covered window, with their frames of any origin. All hidden pages together get no more than that 1 s either, and what was used comes back ten times slower, so they can take a tenth of the time at most. A page that used up its own second is refused, before anything is sent, until it has asked for nothing for 10 s. A refusal is a plain `NetworkError`.
 - *The page counts as hidden the moment the reader goes away*, also in the middle of a request. A server that never answers, and the reader goes to another tab, opens a new one, or covers the window: the wait went on for 0.99 s each time, from the page itself and from a frame of another origin. Two hidden tabs that ask in a loop, and a timer of 10 ms in the tab in front: it stood still for 1.02 s at most, and for 1.5 s of 8 s altogether.
-- What it costs: the page in front can still hold up everything for 30 s while the reader stays with it. A page that loads in a background tab and needs more than 1 s of synchronous requests for that loads broken, where Chrome would wait.
+- What it costs: the page in front can still hold up everything for 30 s while the reader stays with it. A page that loads in a background tab may need more than 1 s of synchronous requests for that.
+- *Such a page loads again when the reader comes to it*, unless it has been seen before. geoportal.gov.pl opened in the background lost one of its modules and never started, however long the reader then waited. A script stopped in the middle can't be put aside until the reader comes, so the page begins anew, now with all the patience. The first load is lost, and an address that works only once would not survive it.
 
 WPT `xhr`, with the server of WPT: 194 → 273 of 416 files pass whole, 1,465 of 2,123 subtests.
 
 **Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
 
-It is still not right. The map of Poland itself stays white: the page reads the descriptions of its layers and then never asks for one of their pictures. The cause is not known. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
+The map of Poland itself stayed white even then; section 121 tells why. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
 
 ## 120. Everyday pages once more, and signing in to a router
 
@@ -2812,7 +2813,69 @@ On bbc.com the page is still loading 6 s after it opened, and the difference is 
 - *`--drive` never showed the fault with the requests*, because only the window has them.
 - *The first two rounds on Wikipedia said 37 ms instead of 70.* Six rounds said 59 instead of 67.
 
-## 122. Who asks and what for, and a server that empties its data
+## 122. The order of what happens, the place of a link, and a design for WebAssembly
+
+**A white map.** On geoportal.gov.pl the neighbours of Poland appeared and Poland did not. The page shows its layers, sets a timer of 300 ms to check them again, and meanwhile hears fifteen descriptions of layers; one of them hides the map until that check. All fifteen answers had been waiting since long before, behind one long task. Chromium runs what became ready first, so the timer comes last and the map returns. Our window takes results from the network for 12 ms at a time and then lets scripts work, and there a timer that was already due overtook answers that had come seconds earlier. Now *a timer waits behind everything that came before the moment it was set for*. It is one queue in order of time, so nothing can wait for ever. The map appeared in 3 of 3 loads, before in 0 of 3, taken in turns with a load of 25, and it looks like the one in Chromium. The rule holds for every page. Workers kept this order already.
+
+**Ticks that were not there.** On the same page ticked boxes were plain blue and the list of languages had no arrow. Both marks are a turned rectangle, painted in coordinates of its own and then moved into place. How much of such a group is made was limited to the surroundings of the clip, but in the coordinates of the screen, so far from its origin and in a small clip the group was cut away. The limit now lies around the point that is seen. It concerned any page with something moved, turned and cut by a small box, and the older builds that were checked had the same fault. Planes with perspective keep the old limit.
+
+**The place of a link.** `getBoundingClientRect`, `getClientRects`, `offsetWidth` and `offsetTop` of an inline element looked through the lines of the whole page. Now they look at the lines of the block around it. A page with 4,000 paragraphs, asked about 400 links, three rounds in turns:
+
+| ms for 400 calls | before | after |
+|---|---|---|
+| `getBoundingClientRect` | 942–1133 | 3.3–6.4 |
+| `getClientRects` | 846–1076 | 3.8–4.2 |
+| `offsetWidth` | 1366–1743 | 1.4–4.4 |
+| `offsetTop` | 1429–1799 | 1.7–4.7 |
+| `offsetParent` | 2.3–6.0 | 0.8 |
+
+Asked about all 4,000, the old one was stopped at the limit of 10 s. The short way was compared with the long one on wp.pl, gazeta.pl, onet.pl, Wikipedia, GitHub and geoportal.gov.pl: 5,610 questions, and never a line missed.
+
+**Which built-ins pages really call.** Counted on one visit each, with a load of 20. The things that were slow in small tests (`freeze`, `split('')`, `concat`, spread in calls, `for-in`) take from a few to about 50 ms of a visit, so they stay as they are. What costs is the layout that a question forces: of the 733 ms that wp.pl spends asking for sizes, 726 are in a few long calls, and on gazeta.pl 757 of 759 ms of its test for overlapping. `JSON.parse` takes 444 ms on onet.pl in 589 calls, but on 750 KB of objects we need 10.5 ms and node `--jitless` 7.5, so there is little to win.
+
+**Long tasks, once more.** The three longest tasks in ms by the clock, three rounds in turns with a load of 23 to 35, this build with the film work of main against the one before:
+
+| | before | after |
+|---|---|---|
+| gazeta.pl | 1830 + 981 + 452, 4041 + 2683 + 693, 1096 + 737 + 272 | 1659 + 1177 + 311, 1928 + 1445 + 420, 1068 + 698 + 215 |
+| wp.pl | 537 + 401 + 358, 540 + 254 + 252, 587 + 268 + 257 | 347 + 303 + 259, 854 + 260 + 205, 420 + 272 + 219 |
+
+Too noisy to claim a gain, and the goal of 500 ms on gazeta.pl is still missed.
+
+**WebAssembly, a design. Nothing is built yet.**
+
+*Who needs it.* Few pages, but those can't do without. According to the [Web Almanac 2025](https://almanac.httparchive.org/en/2025/webassembly) 0.35% of sites use it on the desktop, and 2% of the first thousand. Half of the modules are under 14 KB, nine tenths under 381 KB, the largest has 234 MB. About 80% use bulk memory and 20% sign extension. Our own look, with Chromium, no login, 12 to 14 s for each front page: of 20 sites only Google Earth (its own engine, in a folder called `multi-threaded`, and CanvasKit) and Spotify (a module of 286 bytes) started any. wp.pl, gazeta.pl, onet.pl, Allegro, YouTube, Google Maps, GitHub, OpenStreetMap, WhatsApp, Figma, Photopea, X, Twitch, Reddit, OLX, CDA, Excalidraw and Squoosh started none there. Workers and frames in other processes were not seen, and neither was anything behind a login or a click, which is where Figma and Squoosh would need it.
+
+*What others learned.* [Wizard](https://arxiv.org/pdf/2205.01183) runs the bytes of the module as they are, with a side table for jumps that adds 30%, where translations take 2 to 4 times the size of the code; wasm3, which translates, is 2 to 3 times faster than most other interpreters and about 10 times slower than optimised machine code. [wasmi](https://wasmi-labs.github.io/blog/posts/wasmi-v0.32) began with a stack machine and had to rewrite it for registers, which gave 1.7 to 2.2 times on CoreMark; it translates a function only when it is first called.
+
+*Our own probe*, thrown away afterwards: one loop of 20 million rounds with a load, a store and arithmetic, safe Rust, a load of 35, three rounds.
+
+| | s |
+|---|---|
+| machine code from Rust | 0.04–0.07 |
+| operations of 8 bytes on registers | 0.72–1.19 |
+| the bytes of the module as they are | 3.70–4.52 |
+| the same loop in JavaScript, our engine | 5.37 |
+| the same, node `--jitless` | 3.99 |
+| the same, node with its JIT | 0.09 |
+
+So registers, five times faster than running the bytes here, although Wizard shows a smaller gap in a language with free control of the machine. One loop flatters both: it fits in the cache and calls nothing. For whole programs I expect 10 to 20 times slower than Chrome.
+
+*The plan.*
+
+1. A part of `rf-js`, not a crate of its own and not a dependency: functions, errors, the collector and `ArrayBuffer` are shared. No `unsafe`, as in the rest of the engine, so every access to memory is checked.
+2. The whole module is read and validated at once, because `compile` has to report errors. One walk, keeping only the bytes and where each function begins. A function is translated when first called. A module of 10 MB of which a tenth runs then costs its 10 MB and 2 to 4 more, not 40.
+3. Operations of 8 bytes: a code and three registers of 16 bits, or two and a small constant. Local variables and the stack become registers of one shared array of `u64`. Joined operations only where a measurement of real modules asks for them: a comparison with its jump, arithmetic with a constant, an address with an offset.
+4. A loop of its own, next to `sprint`. A shared one would make both slower, since the compiler already can't keep the state of the large one in the processor's registers. Shared are the limit of time, the `pause()` that lets the window live, and the limit of memory, asked at backward jumps and calls.
+5. The memory is the `Vec<u8>` of an `ArrayBuffer`, the only copy. The loop borrows it while it runs and gives it back before every call to JavaScript. `memory.grow` detaches the old buffer, as the standard says.
+6. Calls between functions of a module don't use the stack of the process, so deep recursion ends with a `RangeError` and not with a crash.
+7. Order: the MVP with sign extension, bulk memory, conversions that saturate, several results and reference types; then `compileStreaming` and modules sent to workers; then exceptions; then SIMD, one operation at a time in plain Rust. Threads need memory shared between threads, which can't be done without `unsafe` or an atomic operation for every byte, so they stay out, and `crossOriginIsolated` stays `false`, which is how pages learn to take their other version. Garbage-collected types come last.
+
+*What it should cost and give.* My estimates, to be checked: 5,000 to 6,000 lines, 250 to 400 KB of the program, nothing in memory and nothing at the start until a page asks for it. Tests: the official suite of the standard, then `wasm/jsapi` from WPT, damaged modules on purpose as with films, and the WebAssembly part of JetStream 3. It is worth stopping after step 3 if CoreMark is not at least three times faster than the same program in our JavaScript.
+
+*What it won't give.* Google Earth and large games will be too slow to use, and Earth needs WebGL too. The gain is for small modules: passwords, compression, pictures, documents.
+
+## 123. Who asks and what for, and a server that empties its data
 
 **`Sec-Fetch-*`.** Servers use these four headers to refuse requests forged by another site. We sent none. The reference was Chrome 159 with a local server on three origins (own, same site, foreign): 145 kinds of requests, with redirects between the origins, links, forms, scripts with and without a click, loading again and going back, frames, sandboxes and workers.
 
@@ -2843,7 +2906,7 @@ The twelve that are left:
 - *The row of the clinic.* The page chooses its layout by `screen.availWidth`, and Chrome without a window says 800 px, so it was Chrome that got the layout for phones. Read from the page's code and the numbers both browsers gave. A second run with a real screen got an empty page, so there is no direct proof. Comparisons now give Chrome a screen of 1920x1080.
 - *The shop's `undefined (reading 'prototype')`.* The page reads `window.HIncludeElement.prototype`, which nothing on it defines in the scripts we could read, catches the error itself and prints it. Any browser would.
 
-## 123. Session cookies last as long as the tabs
+## 124. Session cookies last as long as the tabs
 
 A site that signs in with a cookie without a date forgot the reader at every start, even when the browser brought the last tabs back. Chrome and Firefox keep such cookies then. Now we do too, only with the setting "Last tabs".
 

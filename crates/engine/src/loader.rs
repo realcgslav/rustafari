@@ -12,21 +12,51 @@ use rf_net::{Cancel, Client, Credentials, News, Rank, Request, Response, Sink, U
 use rf_render::{Photo, Pixels, shrink};
 use rf_script::{Fetch, Flow, Net, Reply, Socket};
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
     io::Cursor,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc, Condvar, Mutex,
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Wynik pracy w tle. `page` to numer nawigacji, dla której powstał.
 pub struct Event {
     pub page: u64,
     pub done: Done,
+    /// When it came.
+    pub at: Instant,
+}
+
+impl Event {
+    fn new(page: u64, done: Done) -> Self {
+        Event { page, done, at: Instant::now() }
+    }
+}
+
+/// The queue of results, which can also tell since when its first one waits.
+pub struct Inbox {
+    queue: Receiver<Event>,
+    first: Cell<Option<Event>>,
+}
+
+impl Inbox {
+    pub fn try_recv(&self) -> Result<Event, TryRecvError> {
+        self.first.take().map_or_else(|| self.queue.try_recv(), Ok)
+    }
+    pub fn recv_timeout(&self, time: Duration) -> Result<Event, RecvTimeoutError> {
+        self.first.take().map_or_else(|| self.queue.recv_timeout(time), Ok)
+    }
+    pub fn oldest(&self) -> Option<Instant> {
+        let e = self.try_recv().ok()?;
+        let at = e.at;
+        self.first.set(Some(e));
+        Some(at)
+    }
 }
 
 pub enum Done {
@@ -267,7 +297,7 @@ struct Shared {
 #[derive(Clone)]
 pub struct Loader {
     shared: Arc<Shared>,
-    pub events: Rc<Receiver<Event>>,
+    pub events: Rc<Inbox>,
 }
 
 /// Wątki głównie czekają na sieć, a HTTP/2 przyjmuje wiele żądań naraz. Osiem zostaje zawsze dla stylów i fontów.
@@ -298,7 +328,7 @@ impl Loader {
         let weak = Arc::downgrade(&shared);
         shared.client.on_open(move || weak.upgrade().iter().for_each(|s| s.staff(&mut s.queue.lock().unwrap())));
         shared.client.on_clear(rf_script::site_clearer());
-        Loader { shared, events: Rc::new(events) }
+        Loader { shared, events: Rc::new(Inbox { queue: events, first: Cell::new(None) }) }
     }
 
     pub fn open(&self, page: u64, request: Request) {
@@ -359,7 +389,7 @@ impl Loader {
     pub(crate) fn waker(&self, page: u64) -> Arc<dyn Fn() + Send + Sync> {
         let shared = self.shared.clone();
         Arc::new(move || {
-            if shared.tx.send(Event { page, done: Done::Mail }).is_ok() {
+            if shared.tx.send(Event::new(page, Done::Mail)).is_ok() {
                 (shared.wake)();
             }
         })
@@ -374,7 +404,7 @@ impl Loader {
     pub(crate) fn teller(&self, page: u64, done: impl Fn() -> Done + Send + Sync + 'static) -> impl Fn() + Send + Sync + 'static {
         let (tx, shared) = (self.shared.tx.clone(), Arc::downgrade(&self.shared));
         move || {
-            if tx.send(Event { page, done: done() }).is_ok()
+            if tx.send(Event::new(page, done())).is_ok()
                 && let Some(s) = shared.upgrade()
             {
                 (s.wake)();
@@ -431,7 +461,7 @@ impl Loader {
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             std::thread::sleep(delay);
-            if shared.tx.send(Event { page, done }).is_ok() {
+            if shared.tx.send(Event::new(page, done)).is_ok() {
                 (shared.wake)();
             }
         });
@@ -572,7 +602,7 @@ impl Shared {
             let image = task.job.image().map(Url::origin);
             let decode = matches!(task.job, Job::Decode(..));
             let done = self.run(task);
-            let closed = done.is_some_and(|done| !cancel.cancelled() && self.tx.send(Event { page, done }).is_err());
+            let closed = done.is_some_and(|done| !cancel.cancelled() && self.tx.send(Event::new(page, done)).is_err());
             (self.wake)();
             q = self.queue.lock().unwrap();
             q.decoding -= decode as usize;
@@ -592,11 +622,11 @@ impl Shared {
         self.queue.lock().unwrap().pages.remove(&page);
         let d = Download::new(url.clone(), None, dir, cancel.clone());
         let sink = d.begin(url, headers);
-        let _ = self.tx.send(Event { page, done: Done::Download(d.clone()) });
+        let _ = self.tx.send(Event::new(page, Done::Download(d.clone())));
         if nested {
             // Ramka dowiaduje się, że nie ma nic do pokazania.
             let r = Response { url: url.clone(), status: 204, headers: vec![], body: Arc::default() };
-            let _ = self.tx.send(Event { page, done: Done::Document(Ok(r)) });
+            let _ = self.tx.send(Event::new(page, Done::Document(Ok(r))));
         }
         (self.wake)();
         (d, Sink::File(sink))
