@@ -776,7 +776,8 @@ fn scripts_input() {
     run(&mut d, "click #stop\nclick #wyslij\nwait");
     assert_eq!(js(&mut d, "log.splice(0).join('|')"), "stop|submit q=a&p=on");
     assert_eq!(url(&d), format!("{base}/skrypty"));
-    run(&mut d, "wheel 50 #lista");
+    // The page hears about it right after the frame that shows it.
+    run(&mut d, "wheel 50 #lista\nwatch 0.05");
     assert_eq!(js(&mut d, "log.splice(0).join('|') + el('lista').scrollTop"), "scroll 5050");
     // When nobody stops it, the form is sent as usual.
     run(&mut d, "click #ptak\nclick #pole\nkey Enter\nwait");
@@ -1664,6 +1665,15 @@ fn scripts_cant_read_sheets_from_another_server() {
     assert_eq!(run(&mut d, color), "rgb(0, 0, 0)");
     run(&mut d, "js document.styleSheets[1].disabled = false\nwait");
     assert_eq!(run(&mut d, color), "rgb(1, 2, 3)");
+}
+
+#[test]
+fn a_scrolled_page_is_shown_before_it_hears_about_it() {
+    let (mut d, ..) = open("/layers");
+    run(&mut d, "js window.n = 0; addEventListener('scroll', () => n++); requestAnimationFrame(function f() { requestAnimationFrame(f) })\nwheel 50 100 100");
+    assert_eq!(run(&mut d, "js [scrollY > 0, n].join()"), "true,0");
+    run(&mut d, "watch 0.05");
+    assert_eq!(run(&mut d, "js n > 0"), "true");
 }
 
 #[test]
