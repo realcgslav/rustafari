@@ -2008,3 +2008,24 @@ pub fn parse_index(v: View) -> Option<u32> {
     }
     (r < u32::MAX as u64).then_some(r as u32)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page that allocates little by little gets a collection before its heap doubles, but only when that is cheap.
+    #[test]
+    fn a_collection_starts_early_when_it_pays() {
+        let mut h = Heap::new();
+        (h.live_bytes, h.threshold, h.cost) = (100 << 20, 100 << 20, Duration::from_millis(100));
+        h.plan();
+        let mut due = |debt: usize, seconds: u64| {
+            (h.debt, h.ended) = (debt << 20, Instant::now() - Duration::from_secs(seconds));
+            h.is_due()
+        };
+        assert!(due(30, 10), "a hundredth of the time for a quarter of the heap");
+        assert!(!due(30, 2), "a twentieth of the time is too much");
+        assert!(!due(20, 60), "too little to free");
+        assert!(due(95, 0), "the heap has almost doubled");
+    }
+}
