@@ -208,7 +208,7 @@ What a person waits for is a different question from a finished screenshot, so t
 | Hacker News | **833** | 1004 | **1016** | 1129 |
 | BBC | 285 | **280** | 1059 | **800** |
 
-**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** On Wikipedia most of that was laying out the whole article again seven or eight times. Since then, parts of a page that did not change keep their finished layout: on a second, busy computer the article went from 5.6 s to 4.3 s, with 38% fewer instructions for the whole visit. Chromium took 1.7 s there, so it still finishes first.
+**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** On Wikipedia most of that was laying out the whole article again seven or eight times. Since then, parts of a page that did not change keep their finished layout: on a second, busy computer the article went from 5.6 s to 4.3 s, with 38% fewer instructions for the whole visit. A sheet or an element added by a script now restyles only what its rules concern, which took the article down to about 3.2 s and halved the layout time of wp.pl and gazeta.pl. Chromium takes 1.3 to 1.7 s there, so it still finishes first.
 
 *24 December 2026, medians of 5 alternating runs on live sites, [`tools/milestones.py`](tools/milestones.py). Other work was running on the computer, so differences under about 15% mean nothing.*
 
@@ -228,7 +228,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 18.8 million instructions, 25 MB peak memory; the program is 30.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 30.5 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
