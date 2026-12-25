@@ -3026,7 +3026,24 @@ wp.pl gains, onet.pl doesn't: its worst waits are, if anything, longer, within t
 - *Nobody saw programs die*, because their messages went to `/dev/null`. `tools/window.py` now says so and ends with an error.
 - *`ride` counts a movement as shown only by a picture after the whole wheel was handled*, also when an earlier one may already have had it. Part of the longest waits in the old version may be that, so the rides in the window below count more.
 
-## 127. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
+## 127. YouTube searches again, and why a film ran at one frame a second
+
+**Searching did nothing.** YouTube takes an untouched `replaceState` from an empty frame and calls it on the history of the page. Our classes written in JavaScript were made anew for every window, each with its own private names, so a function from one window refused the objects of another. That was true of `Headers`, `URL`, `XMLHttpRequest`, `Range` and others too: 13 of 26 checks failed, and all pass in Chromium. Now the private names of our own files are shared by all windows. Classes of pages keep theirs apart.
+
+**Half a page.** The limit of 10 s for one script counted the time on the wall. On an overloaded computer YouTube's main script got too little of the processor and was stopped before it had built the search box. Now the work of the thread counts. The clock of the thread is asked only after 10 s have passed, so it costs nothing before.
+
+**A film at 1 to 2 frames a second, with the main thread full.** A sample of the functions of the page showed 69% in `intersection-observer.min.js` and 27% in `web-animations-next-lite.min.js`. The first is a substitute for browsers without `IntersectionObserver`. It asks whether `intersectionRatio` is on the prototype of an entry, and we kept it on the entry itself.
+
+| Film of 720p at 60 frames, signed out, window of 1269x857 | frames shown a second | of a core |
+|---|---|---|
+| before | 1 | 91 to 100% |
+| after | 43 | 50% |
+
+Single runs, on a computer busy with other work (load 15 to 25). `getVideoPlaybackQuality` says that no frame was dropped in either, which is wrong for the first: it counts what was decoded, not what was shown.
+
+**What else pages may miss.** The same question asked for every class of Chromium found 791 members missing from 118 of our prototypes. Part of them are values we have, only in the wrong place.
+
+## 128. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
 
 **The survey.** 24 pages (news, shops, maps, front pages of mail, video) were opened here and in Chromium, with the names a page
 touches counted there. Nothing was accepted, logged into or worked around; shops behind a wall against bots were left alone.

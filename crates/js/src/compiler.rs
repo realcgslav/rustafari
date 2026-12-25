@@ -3207,6 +3207,7 @@ impl Compiler<'_> {
         let strict = std::mem::replace(&mut self.fs.func.strict, true);
         self.open_block(class.scope)?;
         // Private names are fresh symbols at every run of the definition.
+        self.fs.pos = class.start;
         for d in self.ast.scopes[class.scope as usize].decls.clone() {
             if d.kind == DeclKind::Private && self.heap.peek(d.name.str()).at(0) == b'#' as u16 {
                 let t = self.tmp()?;

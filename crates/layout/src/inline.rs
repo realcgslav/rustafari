@@ -1363,8 +1363,9 @@ impl Layout<'_> {
                         (i, y) = (line_start, next - origin.1);
                         continue 'lines;
                     }
-                    if !content && part.is_none() && (space > 0.0 || over > self.blank_end(&pending, i)) && !matches!(&pending[i], Piece::Text { owner, .. } if self.tree.boxes[*owner].style.white_space == WhiteSpace::Pre) && (mark.is_none() || over > reserve) && (left > origin.0 || right < origin.0 + width) {
-                        // Obok elementów pływających nie zmieści się nawet kawałek słowa: schodzimy niżej.
+                    if !content && part.is_none() && (space > 0.0 || over > self.blank_end(&pending, i)) && wraps(style.white_space) && (mark.is_none() || over > reserve) && (left > origin.0 || right < origin.0 + width) {
+                        // Not even a piece of a word fits beside the floats, so the line goes below them. In a block that never
+                        // breaks its lines the text stays beside, as in Chrome. The list of messages in Gmail counts on it.
                         if let Some(next) = floats.next_room(origin.1 + y) {
                             y = next - origin.1;
                             (left, right) = floats.wrap(origin.1 + y, tall, origin.0, origin.0 + width);
