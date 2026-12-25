@@ -2206,6 +2206,65 @@ In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` 
 
 **What got worse:** a server that takes the connection and never answers holds up a page for up to 30 s, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
 
+## 108. JavaScript: no single thing makes the collector stop scripts for long, and cheaper promises
+
+`--profile pomiar` on the shared computer, load 10 to 22, so stops are in the processor time of the thread. "Before" is `main` at 7b775d3.
+
+**The question.** Section 94 cut the collector's work into steps, but a step could not end inside one object. An array of millions of elements was read whole, and read again after every `push`.
+
+**What changed**
+
+- *Big arrays, dictionaries, maps and sets are read in parts* of 1024 entries. The collector goes on from where it stopped.
+- *Putting one value into an object only tells the collector about that value.* Before, the whole object was read again. This covers `push`, `pop`, overwriting elements and fields, new keys of a dictionary, and maps. `shift` needs a new look only when the array has been read in part, because elements move from the unread part to the read one. Everything else (`splice`, `sort`, `reverse`) still has the object read again.
+- *The clock ends a step, not only the count of bytes*: 2 ms, or 4 ms when a script allocates faster than the collector marks. The same number of bytes took from 1 to 14 ms, depending on where they lay in memory.
+- *Weak maps lose their dead entries in steps*, and memory goes back to the system in steps. Until a weak map is clean, new objects don't take the places of its dead keys.
+
+| Longest stop | before | after |
+|---|---:|---:|
+| 500,000 `push` to an array of 3 million | 16.5, 18.4 ms | 4.1 to 4.2 ms |
+| 1.2 million objects, replaced one by one | 8.6, 9.1 ms | 1.1 ms |
+| A dictionary with 300,000 keys, growing | 6.1 ms | 1.0 ms |
+| A map with 500,000 keys | 14.9, 15.2 ms | 1.1 ms |
+| A `WeakMap` with 300,000 keys, all replaced | 132, 134 ms | 4.9 to 5.0 ms |
+| Buffers of 8 MB one after another | 23, 24 ms | 3.9 to 4.4 ms |
+| wp.pl | 4.1 ms | 2.9 ms |
+| gazeta.pl | 3.4 ms | 2.2 ms |
+
+By the clock the two portals showed up to 19 ms earlier. Most of that was waiting for a core: with the load at 22 the clock still shows 13 ms after this change.
+
+| Instructions in millions, whole program | before | after |
+|---|---:|---:|
+| 500,000 `push` | 28,209 | 2,930 |
+| Objects replaced one by one | 24,138 | 3,147 |
+| Map | 36,457 | 4,825 |
+| Dictionary | 11,306 | 2,459 |
+| Buffers | 14,866 | 6,410 |
+| Our microbenchmarks | 43,539 | 43,604 (+0.1%) |
+
+**Promises.** The two functions given to `new Promise` keep their values in fields of the function object, under private names. A promise lies in its object, and one `await` on it needs no allocation. A function with one parameter, like `resolve => ...`, can't see `reject`, so `reject` isn't made for it. `then` doesn't ask for `constructor` and `Symbol.species` when nobody has changed them.
+
+| Instructions for one, with the loop | before | after | node 24 `--jitless` |
+|---|---:|---:|---:|
+| `new Promise(r => r(1))` | 3,890 | 2,300 | 1,030 |
+| `.then(f)` | 3,250 | 2,370 | 1,070 |
+| `await` of a number in a loop | 1,670 | 1,310 | 1,540 |
+| `await` of an async function that awaits too | 5,130 | 4,240 | 2,850 |
+| `for await` over an async generator | 5,800 | 4,920 | 3,750 |
+| `Promise.all`, for each of 10 | 6,370 | 4,030 | 1,470 |
+
+Our own streams gain only 6% of instructions (17,608 → 16,499 million for the page that sends 50,000 and 20,000 chunks three times), and their time stayed within the noise. So promises are not their main cost; what is has not been profiled.
+
+**Checked.** test262 passes as before (44,496 of 44,545), and with a collection at every occasion one test runs out of time, as before. A new test changes long lists while they are being marked. Five parts of the new code were switched off one at a time, and each was noticed.
+
+**What did not work**
+
+- That test first missed three of the five. Its other changes had the whole list read again, which hid the fault, and its steps were too small or too big to stop inside a list.
+- While weak maps are being cleaned, new objects go to the end of the tables. When that happened after every collection, the tables doubled: 32 → 46 MB for the streams page. Now a map is cleaned at once if that takes under 1 ms, and the page takes 34 MB.
+
+**What got worse.** Memory, where a script allocates faster than the collector marks: 97 → 135 MB for the buffers of 8 MB, 128 → 151 MB for the big `WeakMap`. wp.pl, gazeta.pl, a blank page and a small page with a script stay within the noise.
+
+**What is left.** `shift` on a long array moves all of it: 100,000 calls on 100,000 elements take 3.4 s. The last look at the entries of a weak map with unmarked keys happens in one go, so millions of them would still pass 5 ms.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
