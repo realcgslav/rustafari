@@ -53,6 +53,8 @@ pub(crate) struct Keys {
     pub listeners: PropKey,
     pub nodes: PropKey,
     pub style: PropKey,
+    /// The timer that ends the scrolling of an object.
+    pub scrolled: PropKey,
     pub parts: PropKey,
     /// Where an event goes from an object that is not a node.
     pub outside: PropKey,
@@ -199,6 +201,7 @@ impl World {
             listeners: vm.private_key("listeners"),
             nodes: vm.private_key("nodes"),
             style: vm.private_key("style"),
+            scrolled: vm.private_key("scrolled"),
             parts: vm.private_key("parts"),
             outside: vm.private_key("outside"),
             iterator: vm.well_known("iterator"),

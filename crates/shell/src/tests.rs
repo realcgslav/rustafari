@@ -1677,6 +1677,15 @@ fn a_scrolled_page_is_shown_before_it_hears_about_it() {
 }
 
 #[test]
+fn scrolling_ends_once() {
+    let (mut d, ..) = open("/layers");
+    run(&mut d, "js window.ends = 0; window.moves = 0; addEventListener('scrollend', () => ends++); addEventListener('scroll', () => moves++)\nmove 100 100\nride 2 0.3");
+    assert_eq!(run(&mut d, "js [moves > 5, ends].join()"), "true,0");
+    run(&mut d, "watch 0.3");
+    assert_eq!(run(&mut d, "js ends"), "1");
+}
+
+#[test]
 fn load_waits_for_ordinary_pictures_only() {
     for (path, order) in [("/late", "plain,page,lazy"), ("/late-drawing", "lazy,plain,page")] {
         let (mut d, ..) = open(path);
