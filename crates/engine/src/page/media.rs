@@ -451,6 +451,7 @@ impl Page {
         }
         r.player = Some(player);
         r.set_volume();
+        r.player.iter().filter(|_| r.watched).for_each(Player::watch);
         (r.network, r.last, r.came, r.seen) = (LOADING, Status::default(), (Instant::now(), 0), false);
         self.film_place(n);
         self.repaint = true;
@@ -492,7 +493,11 @@ impl Page {
                 // The script may never give it anything, so the page can't wait for it.
                 (r.feed, r.awaited) = (Some(f), false);
             }
-            Play::Watch => self.reel(n).watched = true,
+            Play::Watch => {
+                let r = self.reel(n);
+                r.watched = true;
+                r.player.iter().for_each(Player::watch);
+            }
             Play::Play => self.film_play(n, false),
             Play::Pause => {
                 self.film_found(n);

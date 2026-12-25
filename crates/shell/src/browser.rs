@@ -2324,9 +2324,9 @@ impl Browser {
         (self.mouse.1 - self.size.1 + 8.0).max(0.0) + (self.mouse.1 - self.top()).min(0.0)
     }
 
-    /// Whether a new frame has to be shown.
+    /// Whether a new frame has to be shown. Nobody sees a covered window, so what has changed waits until it is uncovered.
     pub fn needs_draw(&self) -> bool {
-        self.stale != [false; 2] || self.sliding() || self.gliding() || self.pull() != 0.0 || !self.covered && !self.in_script() && self.page().is_some_and(|p| p.wants_frame() && p.ready())
+        !self.covered && (self.stale != [false; 2] || self.sliding() || self.gliding() || self.pull() != 0.0 || !self.in_script() && self.page().is_some_and(|p| p.wants_frame() && p.ready()))
     }
 
     /// When the pixels that only make the next frame faster go away.

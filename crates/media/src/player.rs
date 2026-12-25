@@ -42,6 +42,8 @@ const CLIP_BYTES: usize = 32 << 20;
 const ANSWERS: (u64, u64) = (16, 1000);
 /// After this long without playing, the decoder ends and gives its memory back.
 const REST: Duration = Duration::from_secs(8);
+/// After this long a film that plays without being seen or heard goes on without a decoder.
+const HUSH: Duration = Duration::from_secs(1);
 /// What is fetched before anybody presses play.
 const TASTE: u64 = 384 << 10;
 
@@ -178,6 +180,10 @@ struct State {
     seeking: bool,
     ended: bool,
     idle: Instant,
+    /// Since when it has been playing for nobody.
+    alone: Option<Instant>,
+    /// A script waits for the next picture, whether or not anybody sees it.
+    watched: bool,
 
     voice: Option<Arc<dyn Voice>>,
     /// Since when the device is being opened. It may take a while, so another thread does it.
@@ -250,6 +256,16 @@ impl State {
     /// pages have many films that nobody ever plays.
     fn wanted(&self) -> bool {
         self.playing || self.size != (0, 0)
+    }
+
+    /// Whether it plays, but nobody sees or hears it. Only its clock matters then.
+    fn unnoticed(&self) -> bool {
+        self.playing && !self.ended && self.primed && !self.watched && self.size == (0, 0) && (self.volume == 0.0 || !self.lanes[1].on)
+    }
+
+    /// Whether the clock goes on while the decoder rests.
+    fn dozes(&self) -> bool {
+        self.asleep && self.unnoticed()
     }
 
     /// Whether the first picture and some sound are there.
@@ -502,8 +518,10 @@ impl Core {
             if s.closed || s.failure.is_some() {
                 return;
             }
-            if s.asleep && s.seek.is_none() && decoder.is_some() {
+            if s.asleep && (s.seek.is_none() || s.dozes()) && decoder.is_some() {
+                // Nobody is left to hear what wasn't said yet, and waiting to say it would keep both threads busy.
                 s.line = None;
+                s.outbox.clear();
                 drop(s);
                 decoder = None;
                 progress.iter().for_each(Progress::rest);
@@ -522,7 +540,7 @@ impl Core {
                     (s.seek, s.again) = (Some(s.at), s.primed && !s.ended);
                 }
             }
-            let jump = s.seek.take();
+            let jump = if s.dozes() { None } else { s.seek.take() };
             if let Some(to) = jump {
                 // The very end shows the last picture.
                 let end = s.content.as_ref().and_then(|c| c.duration).unwrap_or(Micros::MAX);
@@ -746,6 +764,44 @@ impl Core {
                 continue;
             }
             let mut news = false;
+            if s.dozes() && s.failure.is_none() {
+                let mut now = s.seek.unwrap_or(s.position());
+                let end = s.content.as_ref().and_then(|c| c.duration).unwrap_or(Micros::MAX);
+                let reach = s.feed.as_ref().map_or(Micros::MAX, |f| f.reach(now));
+                if now >= reach {
+                    // It has to wait for its script, and only the whole machinery knows how.
+                    s.seek = Some(now);
+                } else {
+                    s.feed.iter().for_each(|f| f.pass(now));
+                    news = s.seek.take().is_some();
+                    if now >= end {
+                        (now, news) = (end, true);
+                        (s.ended, s.idle) = (true, Instant::now());
+                    }
+                    if news || s.since.is_none() {
+                        (s.at, s.since, s.seeking) = (now, (!s.ended).then(Instant::now), false);
+                    }
+                }
+                let left = Duration::from_micros(((end.min(reach) - now).max(0) as f64 / s.speed) as u64 + 100);
+                if news {
+                    drop(s);
+                    (self.news)();
+                    s = self.lock();
+                } else if s.seek.is_none() {
+                    s = self.moved.wait_timeout(s, left.min(HUSH)).unwrap().0;
+                    continue;
+                }
+                if s.seek.is_some() && s.dozes() {
+                    s.asleep = false;
+                    self.moved.notify_all();
+                }
+                continue;
+            }
+            if s.asleep && s.playing && s.primed && !s.ended && s.seek.is_none() {
+                // Somebody looks or listens again.
+                (s.seek, s.again) = (Some(s.position()), true);
+                self.moved.notify_all();
+            }
             if s.content.is_none() || s.seek.is_some() || s.failure.is_some() {
                 s = self.moved.wait(s).unwrap();
                 continue;
@@ -758,6 +814,14 @@ impl Core {
                 news = true;
             }
             let run = s.playing && s.primed && !s.ended;
+            if !run || !s.unnoticed() {
+                s.alone = None;
+            } else if s.alone.get_or_insert_with(Instant::now).elapsed() > HUSH {
+                self.dismiss(s);
+                spare = Vec::new();
+                s = self.lock();
+                continue;
+            }
             let audible = s.volume > 0.0 && s.lanes[1].on && !s.mute && sound::allowed();
             if run && audible && s.voice.is_none() && s.opening.is_none() && !s.clips.is_empty() {
                 s.opening = Some(Instant::now());
@@ -818,6 +882,7 @@ impl Core {
                 if s.turn == turn {
                     s.drawn = shot.time;
                     s.shown += 1;
+                    s.watched = false;
                 }
                 s.free(shot.slot);
                 // The slot belongs to nobody now, so the decoder can go on.
@@ -876,16 +941,8 @@ impl Core {
                     continue;
                 }
             } else if !s.asleep && s.primed && s.idle.elapsed() > REST {
-                s.asleep = true;
-                for x in std::mem::take(&mut s.shots) {
-                    s.free(x.slot);
-                }
-                s.clips = VecDeque::new();
-                let voice = s.voice.take();
-                drop(s);
-                voice.iter().for_each(|v| v.close());
+                self.dismiss(s);
                 spare = Vec::new();
-                self.moved.notify_all();
                 s = self.lock();
                 continue;
             }
@@ -905,6 +962,19 @@ impl Core {
             };
             s = self.moved.wait_timeout(s, wait).unwrap().0;
         }
+    }
+
+    /// Sends the decoder away until it is needed.
+    fn dismiss(&self, mut s: MutexGuard<State>) {
+        (s.asleep, s.alone) = (true, None);
+        for x in std::mem::take(&mut s.shots) {
+            s.free(x.slot);
+        }
+        s.clips = VecDeque::new();
+        let voice = s.voice.take();
+        drop(s);
+        voice.iter().for_each(|v| v.close());
+        self.moved.notify_all();
     }
 
     /// Opens the device, at the start of the film or in the middle.
@@ -1124,6 +1194,8 @@ impl Player {
             seeking: false,
             ended: false,
             idle: Instant::now(),
+            alone: None,
+            watched: false,
             voice: None,
             opening: None,
             mute: false,
@@ -1166,6 +1238,11 @@ impl Player {
 
     pub fn pause(&self) {
         self.change(|s| s.playing = false);
+    }
+
+    /// Asks for the next picture even when nobody sees the film.
+    pub fn watch(&self) {
+        self.change(|s| s.watched = true);
     }
 
     /// Fetches as much as possible, although nobody plays it yet.

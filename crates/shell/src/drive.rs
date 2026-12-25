@@ -357,6 +357,8 @@ impl Driver {
                 self.browser.resize((w, h), 1.0);
             }
             "sleep" => self.browser.sleep_now(),
+            // Another window lies on top of this one.
+            "cover" => self.browser.covered = rest != "off",
             "crash" => _ = self.browser.crashed(),
             "state" => out = self.browser.state(),
             "js" => out = self.browser.eval(rest)?,
