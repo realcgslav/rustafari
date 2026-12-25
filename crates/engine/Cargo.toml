@@ -13,6 +13,7 @@ rf-text.workspace = true
 rf-render.workspace = true
 rf-svg.workspace = true
 rf-net.workspace = true
+rf-media.workspace = true
 rf-script.workspace = true
 image.workspace = true
 encoding_rs.workspace = true

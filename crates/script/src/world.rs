@@ -105,6 +105,8 @@ pub struct World {
     pub(crate) asked: Cell<Option<u32>>,
     /// Czy strona ma lub miała ramki, więc zmiany drzewa mogą ich dotyczyć.
     pub(crate) framed: Cell<bool>,
+    /// Whether there has been any film, or an element on the whole screen.
+    pub(crate) films: Cell<bool>,
     /// Open objects `BroadcastChannel` by their numbers.
     pub(crate) channels: RefCell<Vec<(u32, ObjId)>>,
     /// Mail from other threads, once something can send it.
@@ -210,6 +212,7 @@ impl World {
             swept: Cell::new(0),
             asked: Cell::new(None),
             framed: Cell::new(false),
+            films: Cell::new(false),
             channels: RefCell::default(),
             inbox: OnceCell::new(),
             worker: OnceCell::new(),

@@ -78,7 +78,9 @@ img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }
 iframe { border: 2px inset }
 img, video, canvas, iframe, embed, object { overflow: clip }
 img, video, canvas, iframe, svg, embed, object { overflow-clip-margin: content-box }
+video { object-fit: contain }
 svg { overflow: hidden }
+audio { width: 300px; height: 54px }
 /* Kontrolki. Wymiary i kolory zmierzone w Chrome. `-rf-native-*` działa, dopóki strona nie zmieni tła ani ramki, a `-rf-styled-*` potem. */
 input, select, button, textarea, ::file-selector-button {
   display: inline-block; margin: 0; font: 13.3333px sans-serif; color: black; letter-spacing: normal; word-spacing: normal;
@@ -133,6 +135,23 @@ dialog, [popover] {
 }
 dialog[data-rf-modal], [popover] { position: fixed; top: 0; bottom: 0; overflow: auto; z-index: 2147483647 }
 dialog[data-rf-modal] { max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em)}
+/* Without a top layer an element that fills the screen would stay behind whatever lies above its ancestors, so for that time they stop
+   making layers of their own. */
+:-rf-around-fullscreen {
+  transform: none !important; translate: none !important; scale: none !important; rotate: none !important; perspective: none !important;
+  filter: none !important; backdrop-filter: none !important; opacity: 1 !important; clip-path: none !important; mask: none !important;
+  mix-blend-mode: normal !important; isolation: auto !important; z-index: auto !important; will-change: auto !important;
+  contain: none !important; container-type: normal !important; content-visibility: visible !important; overflow: visible !important; animation: none !important;
+  position: static !important;
+}
+:fullscreen:not(:root) {
+  position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important; margin: 0 !important; box-sizing: border-box !important;
+  min-width: 0 !important; max-width: none !important; min-height: 0 !important; max-height: none !important; transform: none !important;
+  z-index: 2147483647 !important; object-fit: contain;
+}
+video:fullscreen { background: #000 }
+iframe:fullscreen { border: 0 !important; padding: 0 !important }
 ::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 2147483647 }
+:fullscreen::backdrop { background: #000 }
 dialog::backdrop { background: rgba(0, 0, 0, .1) }
 [popover]:not(dialog) { padding: .25em }

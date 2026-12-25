@@ -1,0 +1,300 @@
+//! Films and sounds on a page, with a real decoder and no sound: `rf_media::sound::allow` is called only by the window.
+//! Without FFmpeg in the system there is nothing to test.
+
+use crate::{browser::Want, drive::Driver, system::Dirs};
+use rf_media::{decoder, demux::Codec};
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    time::{Duration, Instant},
+};
+
+/// The other side: this program started once more by the tests below.
+#[test]
+fn decoder_process() {
+    if std::env::var_os("RUSTAFARI_DECODER").is_some() {
+        decoder::serve();
+    }
+}
+
+fn able() -> bool {
+    decoder::PROGRAM.get_or_init(|| {
+        // Only the child may see the variable, so another program sets it.
+        let me = std::env::current_exe().unwrap().to_str().unwrap().to_string();
+        ("/usr/bin/env".into(), ["RUSTAFARI_DECODER=1", &me, "--exact", "film_tests::decoder_process", "--nocapture"].map(String::from).to_vec())
+    });
+    decoder::supported(Codec::H264)
+}
+
+/// Serves `page` at `/`, a red picture at `/red.png`, and the small films of `rf-media`, in ranges.
+fn server(page: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s);
+                loop {
+                    let (mut line, mut from) = (String::new(), None);
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                            break;
+                        }
+                        if let Some(v) = h.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                            from = v.split('-').next().and_then(|v| v.parse::<usize>().ok());
+                        }
+                    }
+                    let path = line.split(' ').nth(1).unwrap_or("/");
+                    let (kind, data) = match path {
+                        "/" => ("text/html", page.as_bytes().to_vec()),
+                        "/red.png" => {
+                            let mut out = Vec::new();
+                            image::RgbImage::from_pixel(16, 9, image::Rgb([255, 0, 0])).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+                            ("image/png", out)
+                        }
+                        "/lie.mp4" => ("video/mp4", b"<!doctype html><p>not a film".repeat(999)),
+                        p => match std::fs::read(format!("{}/../media/tests/data{p}", env!("CARGO_MANIFEST_DIR"))) {
+                            Ok(d) => ("video/mp4", d),
+                            Err(_) => {
+                                _ = r.get_mut().write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                                continue;
+                            }
+                        },
+                    };
+                    let all = data.len();
+                    let (status, extra, data) = match from {
+                        Some(a) if a < all => ("206 Partial Content", format!("Content-Range: bytes {a}-{}/{all}\r\n", all - 1), &data[a..]),
+                        _ => ("200 OK", String::new(), &data[..]),
+                    };
+                    let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\n\r\n", data.len());
+                    if r.get_mut().write_all(&[head.as_bytes(), data].concat()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    base
+}
+
+fn open(page: &'static str) -> Driver {
+    let mut d = Driver::new((800.0, 600.0), 1.0, Dirs::default());
+    run(&mut d, &format!("open {}", server(page)));
+    d
+}
+
+fn run(d: &mut Driver, lines: &str) -> String {
+    lines.lines().map(|l| d.run(l).unwrap_or_else(|e| panic!("{l}: {e}"))).last().unwrap_or_default()
+}
+
+/// Lets the page live until `code` is true.
+fn until(d: &mut Driver, code: &str) {
+    let start = Instant::now();
+    while run(d, &format!("js !!({code})")) != "true" {
+        run(d, "watch 0.03");
+        let log = if start.elapsed() > Duration::from_secs(15) { run(d, "js log.join()") } else { continue };
+        panic!("never {code}: {log}");
+    }
+}
+
+const LOG: &str = "<!doctype html><style>body{margin:0}video{display:block}</style><script>
+const log = [], say = (e) => log.push(e.type ?? e);
+const names = 'loadstart durationchange loadedmetadata loadeddata canplay canplaythrough play playing pause seeking seeked waiting ended error emptied volumechange'.split(' ');
+const hear = (el) => names.forEach((n) => el.addEventListener(n, say));
+const tell = (p) => p.then(() => say('ok'), (e) => say(e.name));
+</script>";
+
+macro_rules! page {
+    ($s:expr) => {{
+        static PAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| format!("{LOG}{}", $s));
+        &PAGE
+    }};
+}
+
+#[test]
+fn a_film_plays_from_start_to_end() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v muted src=a.mp4 width=320></video><script>hear(v); onload = () => window.had = v.readyState</script>"));
+    until(&mut d, "v.readyState == 4");
+    assert_eq!(run(&mut d, "js had >= 2"), "true", "the page is loaded when its films have a picture");
+    assert_eq!(run(&mut d, "js log.splice(0).join()"), "loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough");
+    assert_eq!(run(&mut d, "js [v.duration, v.videoWidth, v.videoHeight, v.paused, v.currentTime, v.networkState, v.buffered.length, v.seekable.end(0), v.offsetHeight, v.error].join()"), "2,160,90,true,0,1,1,2,180,");
+    run(&mut d, "js tell(v.play()), v.paused");
+    until(&mut d, "v.currentTime > 0.3");
+    assert_eq!(run(&mut d, "js log.splice(0).join()"), "play,playing,ok");
+    run(&mut d, "js v.currentTime = 1.5");
+    assert_eq!(run(&mut d, "js v.seeking + ' ' + v.currentTime"), "true 1.5");
+    until(&mut d, "v.ended");
+    let log = run(&mut d, "js log.splice(0).join()");
+    assert!(log.starts_with("seeking,seeked") && log.ends_with("pause,ended"), "{log}");
+    assert_eq!(run(&mut d, "js [v.currentTime, v.paused, v.played.length > 0, v.getVideoPlaybackQuality().totalVideoFrames > 10].join()"), "2,true,true,true");
+    // Once more from the start, and round and round.
+    run(&mut d, "js v.loop = true, v.playbackRate = 4, tell(v.play()), 0");
+    until(&mut d, "log.filter((e) => e == 'seeking').length > 2");
+    assert_eq!(run(&mut d, "js log.includes('ended') + ' ' + v.paused"), "false false");
+    // Taken off the page it stops.
+    run(&mut d, "js v.loop = false, log.length = 0, window.film = v, v.remove()");
+    until(&mut d, "film.paused");
+}
+
+#[test]
+fn sound_waits_for_the_reader() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=quiet muted autoplay loop src=a.mp4 width=320></video><video id=loud autoplay src=a.mp4 width=320></video><script>hear(loud)</script>"));
+    until(&mut d, "quiet.currentTime > 0.1 && loud.readyState == 4");
+    run(&mut d, "watch 0.2");
+    assert_eq!(run(&mut d, "js loud.paused + ' ' + loud.currentTime"), "true 0");
+    run(&mut d, "js log.length = 0, tell(loud.play()), 0\nwatch 0.1");
+    assert_eq!(run(&mut d, "js log.join()"), "NotAllowedError");
+    // Switching the sound on without anybody asking stops the film.
+    run(&mut d, "js quiet.muted = false\nwatch 0.1");
+    assert_eq!(run(&mut d, "js quiet.paused"), "true");
+    run(&mut d, "click 600 500");
+    run(&mut d, "js tell(loud.play()), 0");
+    until(&mut d, "log.includes('ok') && loud.currentTime > 0.1");
+    // A pause breaks the promise of a film that hasn't started.
+    run(&mut d, "js loud.pause(), log.length = 0, loud.src = 'vp9.webm', tell(loud.play()), loud.pause()\nwatch 0.1");
+    assert!(run(&mut d, "js log.join()").contains("AbortError"));
+    // Nobody holds this one, and it plays to its end.
+    run(&mut d, "js (() => { const a = new Audio('a.mp3'); a.onended = () => say('heard'); a.play(); })()");
+    until(&mut d, "log.includes('heard')");
+}
+
+#[test]
+fn files_come_from_many_places() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=a><source src=x.ogv type='video/ogg; codecs=theora'><source src=none.mp4><source src=vp9.webm></video><video id=b src=lie.mp4 controls></video><video id=c src=none.mp4></video><video id=e></video>
+        <script>hear(b); fetch('av1.webm').then((r) => r.blob()).then((b) => { e.src = URL.createObjectURL(b); })</script>"));
+    until(&mut d, "a.readyState == 4 && b.error && c.error && e.readyState == 4");
+    assert_eq!(run(&mut d, "js [a.currentSrc.split('/').pop(), b.error.code, c.error.code, c.networkState, e.videoWidth, e.currentSrc.slice(0, 5)].join()"), "vp9.webm,4,4,3,160,blob:");
+    assert_eq!(run(&mut d, "js tell(b.play()), 0\nwatch 0.1\njs log.join()"), "loadstart,error,NotSupportedError");
+    let can = "js ['video/mp4', 'video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/webm; codecs=\"vp9, opus\"', 'audio/mpeg', 'audio/ogg; codecs=vorbis', 'video/x-nothing', 'video/webm; codecs=\"theora\"', ''].map((t) => a.canPlayType(t)).join()";
+    assert_eq!(run(&mut d, can), "maybe,probably,probably,probably,probably,,,");
+    let tracks = "js a.append(Object.assign(document.createElement('track'), { kind: 'captions', label: 'Polish', srclang: 'pl' })), a.addTextTrack('metadata'), [a.textTracks.length, a.textTracks[0].label, a.textTracks[0].mode, a.textTracks[1].kind].join()";
+    assert_eq!(run(&mut d, tracks), "2,Polish,disabled,metadata");
+    assert_eq!(run(&mut d, "js try { a.volume = 2 } catch (e) { e.name }"), "IndexSizeError");
+    assert_eq!(run(&mut d, "js try { a.buffered.start(9) } catch (e) { e.name }"), "IndexSizeError");
+}
+
+#[test]
+fn the_picture_is_where_it_should_be() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v muted src=a.mp4 poster=red.png style='width:320px;height:320px;background:#0f0'></video>"));
+    until(&mut d, "v.readyState == 4");
+    let top = 600.0 - run(&mut d, "js innerHeight").parse::<f32>().unwrap();
+    let at = |d: &Driver, x: f32, y: f32| d.pixel((x, top + y));
+    // The poster covers the first picture until somebody plays, and it keeps its shape like the film.
+    assert_eq!((at(&d, 160.0, 160.0), at(&d, 160.0, 20.0)), (0xFF0000, 0x00FF00));
+    run(&mut d, "js v.play(), 0");
+    until(&mut d, "v.currentTime > 0.3");
+    run(&mut d, "js v.pause()\nwatch 0.1");
+    assert_ne!(at(&d, 160.0, 160.0), 0xFF0000);
+    assert_eq!(at(&d, 160.0, 20.0), 0x00FF00);
+    run(&mut d, "js v.style.objectFit = 'cover'\nwatch 0.1");
+    assert_ne!(at(&d, 160.0, 20.0), 0x00FF00);
+}
+
+/// The clock of a film says nothing about what is on the screen.
+#[test]
+fn the_picture_on_the_screen_moves() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v muted loop src=a.mp4 style='display:block;width:640px;height:360px'></video><div style='height:3000px'></div>"));
+    let moves = |d: &mut Driver| {
+        let mut looks = std::collections::HashSet::new();
+        for _ in 0..8 {
+            run(d, "watch 0.1");
+            looks.insert(d.px.clone());
+        }
+        looks.len()
+    };
+    until(&mut d, "v.readyState == 4");
+    // Started long after its first picture, then out of sight, then seen again.
+    run(&mut d, "watch 1.5\njs v.play(), 0");
+    assert!(moves(&mut d) > 5);
+    run(&mut d, "js scrollTo(0, 2000)\nwatch 1.5");
+    assert_eq!(moves(&mut d), 1);
+    let still = run(&mut d, "watch 0.5");
+    assert!(still.starts_with("0 frames"), "{still}");
+    run(&mut d, "js scrollTo(0, 0)\nwatch 0.3");
+    assert!(moves(&mut d) > 5);
+}
+
+#[test]
+fn controls_work_and_then_rest() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v controls src=a.mp4 width=640 height=360></video><script>hear(v)</script>"));
+    until(&mut d, "v.readyState == 4");
+    let top = 600.0 - run(&mut d, "js innerHeight").parse::<f32>().unwrap();
+    let y = top + 340.0;
+    run(&mut d, &format!("click 21 {y}"));
+    until(&mut d, "v.currentTime > 0.1");
+    // The line under the mouse moves ten times a second at most, and the film has 30 pictures.
+    let frames = run(&mut d, "watch 0.5");
+    let frames: f32 = frames.split(' ').next().unwrap().parse().unwrap();
+    assert!(frames < 46.0, "{frames} frames/s");
+    run(&mut d, "key Space");
+    assert_eq!(run(&mut d, "js v.paused"), "true");
+    // Somewhere in the middle of the line, once.
+    run(&mut d, &format!("js log.length = 0\nclick 330 {y}"));
+    until(&mut d, "log.includes('seeked')");
+    let (time, count) = (run(&mut d, "js v.currentTime").parse::<f32>().unwrap(), run(&mut d, "js log.filter((e) => e == 'seeking').length"));
+    assert!((0.7..1.3).contains(&time) && count == "1", "{time} {count}");
+    run(&mut d, "key m");
+    assert_eq!(run(&mut d, "js v.muted"), "true");
+    run(&mut d, "key Left");
+    assert_eq!(run(&mut d, "js v.currentTime"), "0");
+    // A paused film costs nothing once the controls have faded.
+    run(&mut d, "move 700 590\nwatch 4");
+    let (start, mut drawn) = (Instant::now(), 0);
+    while start.elapsed() < Duration::from_millis(1500) {
+        d.browser.tick(Instant::now());
+        if d.browser.needs_draw() {
+            d.draw();
+            drawn += 1;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(drawn, 0);
+}
+
+#[test]
+fn a_film_fills_the_screen() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<div style='transform:translate(9px,9px);overflow:hidden;width:320px'><video id=v controls muted src=a.mp4 width=320 height=180></video></div>
+        <script>document.onfullscreenchange = (e) => say(e.target.id + !!document.fullscreenElement + innerHeight)</script>"));
+    until(&mut d, "v.readyState == 4");
+    // Not without the reader.
+    run(&mut d, "js tell(v.requestFullscreen()), 0\nwatch 0.05");
+    assert_eq!(run(&mut d, "js log.splice(0).join()"), "TypeError");
+    d.window.clear();
+    run(&mut d, "click 600 500\njs tell(v.requestFullscreen()), 0\nwatch 0.05");
+    assert_eq!(d.window, [Want::Fullscreen]);
+    run(&mut d, "fill\nwatch 0.05");
+    assert_eq!(run(&mut d, "js log.splice(0).join() + ' ' + JSON.stringify(v.getBoundingClientRect())"), "vtrue600,ok {\"x\":0,\"y\":0,\"width\":800,\"height\":600,\"top\":0,\"right\":800,\"bottom\":600,\"left\":0}");
+    // Black around the film.
+    assert_eq!(d.pixel((400.0, 10.0)), 0);
+    d.window.clear();
+    run(&mut d, "key Escape");
+    assert_eq!(d.window, [Want::Fullscreen]);
+    run(&mut d, "fill off\nwatch 0.05");
+    assert!(run(&mut d, "js log.join() + v.offsetWidth + document.fullscreenElement").starts_with("vfalse"));
+    assert_eq!(run(&mut d, "js v.offsetWidth"), "320");
+}

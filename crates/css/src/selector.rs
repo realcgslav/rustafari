@@ -114,6 +114,9 @@ pub enum Simple {
     Focus,
     /// Element, na który wskazuje adres.
     Target,
+    /// The element that fills the screen, or an element around it.
+    Full,
+    AroundFull,
     FocusVisible,
     FocusWithin,
     Checked,
@@ -298,6 +301,8 @@ pub struct State {
     pub scope: Option<NodeId>,
     /// Element, na który wskazuje część adresu po `#`.
     pub target: Option<NodeId>,
+    /// The element that fills the screen.
+    pub full: Option<NodeId>,
     /// The name whose `::highlight()` is asked for, as [`highlight`] writes it.
     pub highlight: u64,
 }
@@ -317,7 +322,8 @@ pub mod stir {
     /// What a form control holds.
     pub const VALUE: u8 = 8;
     pub const TARGET: u8 = 16;
-    pub const ALL: [u8; 5] = [HOVER, ACTIVE, FOCUS, VALUE, TARGET];
+    pub const FULL: u8 = 32;
+    pub const ALL: [u8; 6] = [HOVER, ACTIVE, FOCUS, VALUE, TARGET, FULL];
 }
 
 /// Nazwa, od której zależy selektor.
@@ -637,6 +643,8 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "active" => Some(Simple::Active),
             "focus" => Some(Simple::Focus),
             "target" => Some(Simple::Target),
+            "fullscreen" | "-webkit-full-screen" => Some(Simple::Full),
+            "-rf-around-fullscreen" => Some(Simple::AroundFull),
             "focus-visible" | "-moz-focusring" => Some(Simple::FocusVisible),
             "focus-within" => Some(Simple::FocusWithin),
             "checked" => Some(Simple::Checked),
@@ -659,7 +667,7 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
             "popover-open" => like("[data-rf-popover-open]"),
             "heading" => like("h1,h2,h3,h4,h5,h6"),
             // Poprawne pseudoklasy stanów, w których strona nigdy u nas nie jest.
-            "visited" | "fullscreen" | "user-invalid" | "user-valid" | "in-range" | "out-of-range" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "paused" | "playing" => {
+            "visited" | "user-invalid" | "user-valid" | "in-range" | "out-of-range" | "autofill" | "-webkit-autofill" | "picture-in-picture" | "paused" | "playing" => {
                 Some(Simple::Never)
             }
             _ => None,
@@ -980,6 +988,7 @@ impl Simple {
             Simple::Hover => stir::HOVER,
             Simple::Active => stir::ACTIVE,
             Simple::Target => stir::TARGET,
+            Simple::Full | Simple::AroundFull => stir::FULL,
             Simple::Focus | Simple::FocusVisible | Simple::FocusWithin => stir::FOCUS,
             Simple::Checked | Simple::PlaceholderShown | Simple::Valid(_) => stir::VALUE,
             Simple::Not(l) | Simple::Is(l) | Simple::Host { list: l, .. } => l.iter().fold(0, |a, s| a | s.stirs()),
@@ -1052,6 +1061,8 @@ impl Simple {
             Simple::Active => contains(doc, n, state.active),
             Simple::Focus => state.focus == Some(n),
             Simple::Target => state.target == Some(n),
+            Simple::Full => state.full == Some(n),
+            Simple::AroundFull => state.full != Some(n) && contains(doc, n, state.full),
             Simple::FocusVisible => state.focus_visible && state.focus == Some(n),
             Simple::FocusWithin => contains(doc, n, state.focus),
             Simple::Checked => is(&["input", "option"]) && doc.is_checked(n),

@@ -3,7 +3,7 @@
 use crate::{
     edit::{Edit, Step},
     form,
-    page::Page,
+    page::{Page, controls::Part},
     text::Pos,
 };
 use rf_css::{selector::stir, style::{Cursor, WritingMode}};
@@ -61,6 +61,8 @@ pub enum Act {
     Copy(String),
     /// Komunikat dla użytkownika.
     Note(&'static str),
+    /// Something on the page wants the whole screen, or gives it back. The page waits for [`Page::filled`].
+    Full(bool),
 }
 
 /// Czego potrzebuje okienko, w którym wypełnia się pole.
@@ -90,6 +92,8 @@ pub enum Drag {
     Field(NodeId),
     /// Uchwyt pola `<input type=range>` i wartość sprzed przeciągania.
     Slider(NodeId, f64),
+    /// A part of the controls of a film.
+    Film(NodeId, Part),
     /// Suwak okna albo pudełka, oś i miejsce chwytu na suwaku.
     Bar { target: Option<NodeId>, axis: usize, grab: f32 },
 }
@@ -98,7 +102,7 @@ impl Drag {
     pub(crate) fn node(&self) -> Option<NodeId> {
         match *self {
             Drag::Page => None,
-            Drag::Field(n) | Drag::Slider(n, _) => Some(n),
+            Drag::Field(n) | Drag::Slider(n, _) | Drag::Film(n, _) => Some(n),
             Drag::Bar { target, .. } => target,
         }
     }
@@ -193,6 +197,7 @@ impl Page {
         let old = self.state.hover;
         self.set_hover(at.and_then(|p| self.node_at(p)));
         self.tell_move(old, new);
+        self.film_pointed();
         self.outdated()
     }
 
@@ -236,6 +241,10 @@ impl Page {
                 let k = ((p - a - half) / (b - a - 2.0 * half).max(1.0)).clamp(0.0, 1.0) as f64;
                 let range = self.doc.range(n);
                 self.slide(n, range.min + if across.1 { 1.0 - k } else { k } * (range.max - range.min));
+                return true;
+            }
+            Drag::Film(n, part) => {
+                self.film_dragged(n, part, at);
                 return true;
             }
             Drag::Bar { target, axis: i, grab } => {
@@ -282,6 +291,10 @@ impl Page {
         }
         let n = self.node_at(at);
         self.set_hover(n);
+        // The page hears nothing about the controls, as in Chrome. Otherwise a page that plays and pauses on a click would do it twice.
+        if let Some(act) = n.and_then(|n| self.film_press(n, at)) {
+            return Some(act);
+        }
         self.set_active(n);
         self.clicks = clicks;
         if !self.tell_press(n, at, clicks, mods, false) {
@@ -339,6 +352,10 @@ impl Page {
         if let Some(act) = self.release_kid(at, mods, middle) {
             return (None, act);
         }
+        if let Some(Drag::Film(n, part)) = self.drag {
+            self.drag = None;
+            return (None, Some(self.film_released(n, part, at)));
+        }
         let up = self.node_at(at);
         self.tell_release(up, at, mods, middle);
         let pressed = self.state.active.filter(|&n| self.doc.is_connected(n));
@@ -357,7 +374,7 @@ impl Page {
         let Some(n) = chain(pressed).find(|&a| chain(up).any(|b| a == b)) else { return (None, None) };
         let clicks = std::mem::replace(&mut self.clicks, 1);
         let act = self.tell_click(n, at, clicks, mods, middle);
-        (Some(n), act.unwrap_or_else(|| self.activate(n, at, middle || mods.ctrl)))
+        (Some(n), act.unwrap_or_else(|| self.activate(n, at, middle || mods.ctrl).or_else(|| if middle { None } else { self.film_clicked(n, clicks) })))
     }
 
     /// Wciśnięcie środkowego przycisku nie przenosi fokusu ani nie zaznacza tekstu.
@@ -452,7 +469,7 @@ impl Page {
         if let Some(kind) = d.control(n) {
             return kind != Control::Hidden && !d.is_disabled(n);
         }
-        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary") || d.editing_host(n) == Some(n) || self.can_enter(n)
+        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary") || d.editing_host(n) == Some(n) || self.has_controls(n) || self.can_enter(n)
     }
 
     pub(crate) fn set_focus(&mut self, n: Option<NodeId>, visible: bool) {
@@ -751,6 +768,12 @@ impl Page {
             if !self.tell_key("keydown", key, mods) || printed && !self.tell_key("keypress", key, mods) {
                 return Some(Act::Done);
             }
+        }
+        if *key == Key::Escape && self.is_full() {
+            return Some(Act::Full(false));
+        }
+        if let Some(act) = self.film_key(key, mods) {
+            return Some(act);
         }
         if let Some(act) = self.key_in_control(key, mods) {
             return Some(act);

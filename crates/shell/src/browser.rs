@@ -20,6 +20,8 @@ use std::{
 
 /// After this long a background tab gives back its layout and pictures.
 const SLEEP: Duration = Duration::from_secs(30);
+/// How long the ready parts of a picture wait for another frame.
+const SPARE: Duration = Duration::from_secs(2);
 /// A background tab runs the timers of its scripts at most this often, and a sleeping one never.
 const REST: Duration = Duration::from_secs(1);
 /// How long results from the network may be handled before the window gets its turn.
@@ -588,7 +590,22 @@ impl Browser {
         if self.full != full {
             (self.full, self.peek) = (full, false);
             self.stale = [true; 2];
+            self.tell_full(full);
         }
+    }
+
+    /// The page learns that the screen is all its own, or not any more.
+    fn tell_full(&mut self, full: bool) {
+        if self.held(self.at) {
+            return self.put_off(move |b| b.tell_full(full));
+        }
+        let view = self.view(self.at);
+        self.busy(self.at, |p, fonts| {
+            // Scripts measure the page as soon as they hear about it.
+            p.work(view, fonts);
+            p.filled(full);
+        });
+        self.tabs[self.at].due = Some(Instant::now());
     }
 
     // --- Tabs ---
@@ -996,16 +1013,22 @@ impl Browser {
                 }
                 (t.due, t.loaded) = (None, None);
                 if let Some(old) = std::mem::replace(&mut t.page, page) {
+                    // The new page hasn't asked for the whole screen.
+                    if self.full && old.is_full() {
+                        self.wants.push(Want::Fullscreen);
+                    }
                     self.loader.cancel(old.id());
                     system::trim_memory();
                 }
                 self.keep_tabs();
             } else if t.page.is_some() {
                 // A picture decoded ahead of time needs no new frame.
+                // A film speaks many times a second, and the bar has nothing to say about it.
+                let film = matches!(e.done, Done::Media(_));
                 let loader = self.loader.clone();
                 let changed = self.busy(i, |p, _| p.accept(e, &loader)).unwrap_or(false);
                 let Some(t) = self.tabs.get_mut(i) else { continue };
-                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, true);
+                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, self.stale[1] || !film);
                 t.due = Some(Instant::now());
                 continue;
             }
@@ -1161,6 +1184,14 @@ impl Browser {
             }
             Some(Act::Pick(n)) if i == self.at => self.open_field(n),
             Some(Act::Copy(s)) => self.wants.push(Want::Copy(s)),
+            Some(Act::Full(on)) if i == self.at => {
+                if self.full == on {
+                    self.tell_full(on);
+                } else {
+                    self.wants.push(Want::Fullscreen);
+                }
+            }
+            Some(Act::Full(_)) => {}
             Some(Act::Note(s)) => self.note = Some(Note { text: s.to_owned(), field: true }),
             Some(Act::Done | Act::Pick(_)) | None => {}
         }
@@ -2325,15 +2356,21 @@ impl Browser {
         self.stale != [false; 2] || self.sliding() || self.gliding() || self.pull() != 0.0 || !self.covered && !self.in_script() && self.page().is_some_and(|p| p.wants_frame() && p.ready())
     }
 
+    /// When the pixels that only make the next frame faster go away.
+    fn spare_until(&self) -> Option<Instant> {
+        self.frames[0].heavy().then(|| self.frame + SPARE)
+    }
+
     /// When to wake the browser if nothing else happens.
     pub fn wake_at(&self) -> Option<Instant> {
         let sleep = self.tabs.iter().filter(|t| !t.loading()).filter_map(|t| t.hidden).min().map(|h| h + SLEEP);
         let refresh = self.tabs.iter().filter_map(|t| t.refresh.as_ref()).map(|r| r.0).min();
         let scripts = self.tabs.iter().enumerate().filter(|(i, t)| *i == self.at || t.hidden.is_some()).filter_map(|(_, t)| t.due).min();
         let now = Instant::now();
-        // A background tab doesn't move the picture, so only the visible one wakes us.
-        let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).map(|d| now + d);
-        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched].into_iter().flatten().min()
+        // A background tab doesn't move the picture, so only the visible one wakes us. What moves already is drawn when the screen
+        // asks for a frame, and an alarm for "now" would only spin until then.
+        let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).filter(|d| !d.is_zero()).map(|d| now + d);
+        [sleep, refresh, scripts, moves, self.flooded.then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched, self.spare_until()].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -2354,6 +2391,9 @@ impl Browser {
     pub fn tick(&mut self, now: Instant) {
         self.receive();
         self.sleep(now);
+        if self.spare_until().is_some_and(|t| now >= t) {
+            self.frames[0].rest();
+        }
         self.store.tick(now, self.loader.client());
         self.follow_files(now);
         // The finished page is already on the screen, so we give back what loading alone was using.
@@ -2619,6 +2659,12 @@ impl Browser {
     #[cfg(test)]
     pub fn shows_link(&self) -> bool {
         self.status.is_some()
+    }
+
+    /// Whether ready parts of the picture wait for another frame.
+    #[cfg(test)]
+    pub fn keeps_pixels(&self) -> bool {
+        self.frames[0].heavy()
     }
 
     /// Whether the current tab has finished loading.

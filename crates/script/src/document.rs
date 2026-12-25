@@ -4,7 +4,7 @@ use crate::{
     chunks, element, events, frames,
     iface::{self, Attr, Method},
     lists::{self, Query},
-    mutate, node, scripts,
+    media, mutate, node, scripts,
     world::{R, World, arg_node, arg_opt, arg_taken, arg_text, as_node, dom_err, part, this_node, world, wrap, wrap_as, wrap_opt},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns, Quirks};
@@ -244,7 +244,7 @@ pub(crate) const ATTRS: &[Attr] = &[
     ("charset", charset, None), ("inputEncoding", charset, None), ("contentType", content_type, None), ("compatMode", compat_mode, None), ("doctype", doctype, None), ("implementation", implementation, None),
     ("defaultView", default_view, None), ("currentScript", current_script, None), ("hidden", hidden, None), ("visibilityState", visibility, None), ("scrollingElement", scrolling_element, None),
     ("lastModified", last_modified, None), ("designMode", design_mode, Some(skip)), ("dir", dir, Some(set_dir)), ("fonts", fonts, None), ("timeline", timeline, None), ("forms", forms, None), ("images", images, None),
-    ("links", links, None), ("scripts", all_scripts, None), ("anchors", anchors, None), ("embeds", embeds, None), ("all", all, None), ("plugins", embeds, None), ("fullscreenEnabled", hidden, None),
+    ("links", links, None), ("scripts", all_scripts, None), ("anchors", anchors, None), ("embeds", embeds, None), ("all", all, None), ("plugins", embeds, None), ("fullscreenEnabled", media::full_allowed, None), ("webkitFullscreenEnabled", media::full_allowed, None), ("webkitFullscreenElement", media::full_element, None),
 ];
 
 // --- Tworzenie węzłów ---
@@ -506,7 +506,7 @@ pub(crate) const METHODS: &[Method] = &[
     ("createRange", 0, create_range), ("createTreeWalker", 1, create_walker), ("createNodeIterator", 1, create_iterator), ("importNode", 1, import_node), ("adoptNode", 1, adopt_node),
     ("getElementsByTagName", 1, element::by_tag), ("getElementsByTagNameNS", 2, element::by_tag_ns), ("getElementsByClassName", 1, element::by_class), ("getElementsByName", 1, by_name), ("hasFocus", 0, has_focus),
     ("write", 0, write), ("writeln", 0, writeln), ("open", 0, open), ("close", 0, close), ("execCommand", 1, exec_command), ("queryCommandSupported", 1, command_supported), ("queryCommandEnabled", 1, command_supported), ("caretPositionFromPoint", 2, caret_position), ("caretRangeFromPoint", 2, caret_range),
-    ("queryCommandState", 1, hidden), ("exitFullscreen", 0, skip), ("exitPointerLock", 0, skip), ("getSelection", 0, get_selection),
+    ("queryCommandState", 1, hidden), ("exitFullscreen", 0, media::exit_full), ("webkitExitFullscreen", 0, media::exit_full), ("exitPointerLock", 0, skip), ("getSelection", 0, get_selection),
 ];
 
 // --- DocumentOrShadowRoot ---
@@ -572,7 +572,7 @@ fn none(_: &mut Vm, _: Args) -> R {
 }
 
 pub(crate) const SCOPE_ATTRS: &[Attr] =
-    &[("activeElement", active_element, None), ("styleSheets", sheets, None), ("adoptedStyleSheets", adopted, Some(set_adopted)), ("fullscreenElement", none, None), ("pointerLockElement", none, None)];
+    &[("activeElement", active_element, None), ("styleSheets", sheets, None), ("adoptedStyleSheets", adopted, Some(set_adopted)), ("fullscreenElement", media::full_element, None), ("pointerLockElement", none, None)];
 pub(crate) const SCOPE_METHODS: &[Method] = &[("elementFromPoint", 2, from_point), ("elementsFromPoint", 2, all_from_point), ("getAnimations", 0, crate::motion::get_all)];
 
 // --- Osobne dokumenty ---

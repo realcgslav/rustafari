@@ -207,12 +207,21 @@ impl Page {
 
     /// Za ile strona będzie miała coś do zrobienia.
     pub(super) fn due(&self) -> Option<Duration> {
-        let l = self.live.as_ref()?;
-        if l.notes.is_empty() && l.refused.is_empty() { l.run.as_ref()?.wait() } else { Some(Duration::ZERO) }
+        let scripts = || {
+            let l = self.live.as_ref()?;
+            if l.notes.is_empty() && l.refused.is_empty() { l.run.as_ref()?.wait() } else { Some(Duration::ZERO) }
+        };
+        scripts().into_iter().chain(self.films_due()).min()
     }
 
     /// Posuwa naprzód skrypty tej strony, bez jej ramek, najwyżej do chwili `end`.
     pub(super) fn work_here(&mut self, fonts: &Fonts, end: Instant) -> Option<Duration> {
+        self.films_work();
+        let scripts = self.work_scripts(fonts, end);
+        scripts.into_iter().chain(self.films_due()).min()
+    }
+
+    fn work_scripts(&mut self, fonts: &Fonts, end: Instant) -> Option<Duration> {
         let viewport = self.port();
         let l = self.live.as_mut()?;
         let loader = l.loader.clone();
@@ -361,6 +370,7 @@ impl Page {
 
     /// Zapamiętuje działanie użytkownika, po którym strona może otworzyć kartę.
     pub(crate) fn gesture(&mut self, apart: bool) {
+        self.free_sound();
         if let Some(l) = &mut self.live {
             (l.gesture, l.apart, l.acted) = (Some(Instant::now()), apart, true);
         }
@@ -430,10 +440,11 @@ impl Page {
 
     /// Czy jakieś płótno wygląda inaczej niż w ostatniej klatce.
     pub(super) fn painted(&self) -> bool {
-        self.live.as_ref().is_some_and(|l| l.painted.get())
+        self.films_fresh() || self.live.as_ref().is_some_and(|l| l.painted.get())
     }
 
     pub(super) fn painted_now(&self) {
+        self.films_shown();
         if let Some(l) = &self.live {
             l.painted.set(false);
         }
@@ -601,13 +612,15 @@ impl Page {
             self.edit = None;
         }
         self.drag = self.drag.filter(|d| d.node().as_ref().is_none_or(alive));
+        self.films_retain(alive);
+        self.state.full = keep(self.state.full);
         let Some(l) = &mut self.live else { return };
         l.texts.retain(|n, _| alive(n));
         l.near.retain(alive);
         // Zdarzenia usuniętego węzła nikt już nie usłyszy: gdyby skrypt go trzymał, węzeł by żył.
         l.notes.retain(|n| match n {
             Note::Focus { .. } | Note::Scroll(None) | Note::Fonts | Note::Painted => true,
-            Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } => alive(n),
+            Note::Scroll(Some(n)) | Note::Changed(n) | Note::Resource { node: n, .. } | Note::Media { node: n, .. } => alive(n),
             Note::Motion(e) => alive(&e.place.0),
         });
         for n in &mut l.notes {
@@ -1246,6 +1259,29 @@ impl Host for Stage {
         self.live().pictures.get(&self.0.image_key(n)?.to_string()).copied()
     }
 
+    fn film(&self, n: NodeId) -> rf_script::Film {
+        self.0.film_state(n)
+    }
+    fn film_ask(&mut self, n: NodeId, ask: rf_script::Play) {
+        self.0.film_ask(n, ask);
+    }
+    fn can_play(&self, kind: &str) -> &'static str {
+        super::media::can_play(kind)
+    }
+    fn may_fill(&self) -> bool {
+        self.0.may_fill()
+    }
+    fn fill(&mut self, n: Option<NodeId>) -> bool {
+        // Only somebody who has just clicked or pressed a key may be shown a page without the browser around it.
+        if n.is_some() && (!self.0.may_fill() || self.live().gesture.is_none_or(|t| t.elapsed() > GESTURE)) {
+            return false;
+        }
+        if n.is_some() {
+            self.0.set_full(n);
+        }
+        self.push(Act::Full(n.is_some()));
+        true
+    }
     fn set_surface(&mut self, n: NodeId, s: Rc<Surface>) {
         let connected = self.0.doc.is_connected(n);
         let l = self.live_mut();
@@ -1552,7 +1588,7 @@ impl Host for Stage {
         self.0.styled()
     }
     fn settled(&mut self) -> bool {
-        self.0.loaded() || self.0.waiting == 0 && !self.0.behind() && self.0.kids_done()
+        self.0.loaded() || self.0.waiting == 0 && !self.0.behind() && self.0.kids_done() && !self.0.films_awaited()
     }
 }
 

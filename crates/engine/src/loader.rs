@@ -5,6 +5,8 @@ use crate::{
     lookahead::{Ahead, Lookahead},
 };
 use image::{ImageDecoder, metadata::Orientation};
+use rf_dom::NodeId;
+use rf_media::stream::{self, Part};
 use rf_net::{Cancel, Client, Rank, Request, Response, Sink, Url};
 use rf_render::{Photo, Pixels, shrink};
 use rf_script::{Fetch, Net, Reply};
@@ -46,6 +48,8 @@ pub enum Done {
     Download(Arc<Download>),
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
     FontsLate,
+    /// Something is new about a film or a sound: a picture, its length, its end.
+    Media(NodeId),
     /// A worker left mail for some page of the tab, so its scripts have something to do.
     Mail,
 }
@@ -352,6 +356,62 @@ impl Loader {
         Arc::new(Line::new(self.shared.clone(), from, within, worker))
     }
 
+    /// Sends an event at once, from any thread.
+    pub(crate) fn teller(&self, page: u64, done: impl Fn() -> Done + Send + Sync + 'static) -> impl Fn() + Send + Sync + 'static {
+        let (tx, shared) = (self.shared.tx.clone(), Arc::downgrade(&self.shared));
+        move || {
+            if tx.send(Event { page, done: done() }).is_ok()
+                && let Some(s) = shared.upgrade()
+            {
+                (s.wake)();
+            }
+        }
+    }
+
+    /// Fetches a film piece by piece. Whoever reads slowly also receives slowly, because writing to the sink waits.
+    pub(crate) fn stream(&self, request: Request) -> stream::Fetch {
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move |from, cancel, sink| {
+            let gone = || std::io::Error::other("the browser is closing");
+            let shared = shared.upgrade().ok_or_else(gone)?;
+            let client = &shared.client;
+            if request.url.scheme == "file" {
+                let file = std::fs::File::open(String::from_utf8_lossy(&rf_net::percent_decode(&request.url.path)).as_ref())?;
+                return pour(file, from, cancel, sink);
+            }
+            let mut request = request.clone();
+            // Without the start of the range some servers never tell that they know ranges.
+            request.headers = vec![("Range".into(), format!("bytes={from}-")), ("Accept-Encoding".into(), "identity".into()), ("Accept".into(), "*/*".into())];
+            // The sink has to be owned by the request, so the pieces come through a cell.
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Piece>(2);
+            std::thread::scope(|scope| {
+                let answer = std::thread::Builder::new().stack_size(512 << 10).spawn_scoped(scope, || {
+                    let tx = tx;
+                    let r = client.save(request, cancel, &mut |_, status, headers| {
+                        if status >= 400 {
+                            return None;
+                        }
+                        _ = tx.send(Piece::Head(head(status, headers, from)));
+                        Some(Sink::File(Box::new(Pipe(tx.clone()))))
+                    })?;
+                    if r.status < 400 { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("the server answered with status {}", r.status))) }
+                })?;
+                for piece in &rx {
+                    let go = match &piece {
+                        Piece::Head((from, size)) => sink(Part::Head { from: *from, size: *size }),
+                        Piece::Data(d) => sink(Part::Data(d)),
+                    };
+                    if !go {
+                        cancel.cancel();
+                        break;
+                    }
+                }
+                drop(rx);
+                answer.join().unwrap_or_else(|_| Err(std::io::Error::other("the request broke off")))
+            })
+        })
+    }
+
     /// Wysyła zdarzenie po czasie `delay`.
     pub(crate) fn later(&self, page: u64, delay: Duration, done: Done) {
         let shared = self.shared.clone();
@@ -576,6 +636,69 @@ impl Shared {
             }
         })
     }
+}
+
+/// A part of a film on its way from the thread that receives it.
+enum Piece {
+    Head((u64, Option<u64>)),
+    Data(Vec<u8>),
+}
+
+struct Pipe(std::sync::mpsc::SyncSender<Piece>);
+
+impl std::io::Write for Pipe {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.send(Piece::Data(bytes.to_vec())).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Where the answer starts and how long the whole file is. A server that knows no ranges sends everything from the start.
+fn head(status: u16, headers: &[(String, String)], wanted: u64) -> (u64, Option<u64>) {
+    let get = |name: &str| headers.iter().find(|h| h.0.eq_ignore_ascii_case(name)).map(|h| h.1.trim());
+    if status != 206 {
+        return (0, get("content-length").and_then(|l| l.parse().ok()));
+    }
+    let range = get("content-range").and_then(|r| r.strip_prefix("bytes")?.trim().split_once('/'));
+    let from = range.and_then(|r| r.0.split('-').next()?.trim().parse().ok()).unwrap_or(wanted);
+    (from, range.and_then(|r| r.1.trim().parse().ok()))
+}
+
+/// A film from the disk.
+fn pour(mut file: std::fs::File, from: u64, cancel: &Cancel, sink: &mut dyn FnMut(Part) -> bool) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    file.seek(SeekFrom::Start(from))?;
+    let mut block = vec![0; 64 << 10];
+    let mut go = sink(Part::Head { from, size: Some(meta.len()) });
+    while go && !cancel.cancelled() {
+        match file.read(&mut block)? {
+            0 => break,
+            n => go = sink(Part::Data(&block[..n])),
+        }
+    }
+    Ok(())
+}
+
+/// Film whose bytes are already here, such as one made by a script.
+pub(crate) fn kept(data: Arc<[u8]>) -> stream::Fetch {
+    Arc::new(move |from, cancel, sink| {
+        let mut go = sink(Part::Head { from, size: Some(data.len() as u64) });
+        for part in data.get(from as usize..).unwrap_or_default().chunks(64 << 10) {
+            if !go || cancel.cancelled() {
+                break;
+            }
+            go = sink(Part::Data(part));
+        }
+        Ok(())
+    })
 }
 
 /// Collects a page that is just arriving and orders the files it mentions.
