@@ -644,6 +644,8 @@ impl Page {
     /// Zapamiętuje style z ekranu, zanim zniknie układ. Skrypt mógł dopisać przejście razem ze zmianą wartości.
     pub(super) fn note_styles(&mut self) {
         let Some(l) = &mut self.live else { return };
+        // The table of boxes goes with the layout too: focus is brought into view right after the new one is made.
+        l.boxes = None;
         let mut m = self.motion.borrow_mut();
         l.asked.1.drain().for_each(|(n, s)| m.remember(n, &s, true));
         for b in self.view.iter().filter(|_| self.dirty || self.reflow).flat_map(|v| &v.0.boxes).filter(|b| !matches!(b.kind, Kind::Text(_))) {
@@ -653,9 +655,6 @@ impl Page {
 
     /// Układ jest świeży: obserwatory mają co sprawdzić, a usunięte węzły można zwolnić.
     pub(super) fn updated(&mut self) {
-        if let Some(l) = &mut self.live {
-            l.boxes = None;
-        }
         self.restyled();
     }
 
