@@ -218,7 +218,9 @@ pub enum Key {
 }
 
 impl Selector {
-    fn new(parts: Box<[Part]>, specificity: u32, pseudo: Option<Pseudo>) -> Selector {
+    fn new(mut parts: Box<[Part]>, specificity: u32, pseudo: Option<Pseudo>) -> Selector {
+        // All conditions have to hold, so the ones that are quick to tell go first: `a:not([role='button']):hover` asks for the mouse first.
+        parts.iter_mut().for_each(|p| p.simples.sort_by_key(Simple::cost));
         let mut bits = Vec::new();
         for (left, right) in parts.iter().skip(1).zip(parts.iter()) {
             // Człon po `+` i `~` to rodzeństwo, a nie przodek.
@@ -994,6 +996,17 @@ impl Simple {
             Simple::Is(l) if always => !l.is_empty() && l.iter().all(host),
             Simple::Is(l) => l.iter().any(host),
             _ => false,
+        }
+    }
+
+    /// How much work the condition is, roughly.
+    fn cost(&self) -> u8 {
+        match self {
+            Simple::Tag(_) | Simple::Id(_) | Simple::Class(_) => 0,
+            Simple::Attr { .. } => 2,
+            Simple::Not(_) | Simple::Is(_) | Simple::Nth { .. } | Simple::Host { .. } | Simple::Lang(_) | Simple::Dir(_) => 3,
+            Simple::Has(_) => 4,
+            _ => 1,
         }
     }
 
