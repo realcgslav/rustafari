@@ -121,6 +121,8 @@ pub struct Agent {
     /// Nobody can see the page, and its timers rest: they run together, once a second.
     hidden: Cell<bool>,
     slow: Cell<bool>,
+    /// Pages of frames whose elements hear of their `load` right now, and whether the next one has to be kept from them.
+    loads: RefCell<Vec<((u64, usize), bool)>>,
 }
 
 impl Agent {
@@ -137,7 +139,7 @@ impl Agent {
         vm.set_memory_limit(MEMORY);
         vm.set_clone_error(messages::clone_error);
         scripts::setup(&mut vm);
-        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default() })
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default() })
     }
 
     /// Tells the pages of a tab whether the reader can see them. The timers of a hidden one rest, unless it plays a sound.

@@ -325,6 +325,7 @@ pub(crate) fn reopen(vm: &mut Vm) -> R<()> {
     if w.scripts.borrow().parser.is_some() {
         return Ok(());
     }
+    crate::frames::opened(&w);
     mutate::replace_all(vm, NodeId::ROOT, None)?;
     events::forget(vm);
     w.ready.set("loading");
@@ -790,6 +791,8 @@ fn import(vm: &mut Vm, req: rf_js::ImportRequest) -> R<()> {
 
 /// Zdarzenie `load` albo `error` elementu, którego zasób przyszedł.
 pub(crate) fn resource(vm: &mut Vm, n: NodeId, ok: bool) -> R<()> {
-    let el = wrap(vm, n);
-    events::fire_simple(vm, el, if ok { "load" } else { "error" }, false).map(drop)
+    crate::frames::loaded(vm, n, |vm| {
+        let el = wrap(vm, n);
+        events::fire_simple(vm, el, if ok { "load" } else { "error" }, false).map(drop)
+    })
 }

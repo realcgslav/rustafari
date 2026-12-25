@@ -638,7 +638,7 @@ impl Nook {
             let heir = self.peek(Page::heir);
             self.navigate(Source::Net(Request::from(url).into()), heir, true);
         }
-        // `document.open()` zaczyna stronę od nowa.
+        // `document.open()` starts the page anew.
         if self.told.get() && self.peek(Page::scripts_loading) {
             self.told.set(false);
         }
@@ -1104,9 +1104,12 @@ impl Page {
         self.nook().is_some_and(|n| n.told.get())
     }
 
-    /// Czy ramki, na które czeka `load` strony, są gotowe.
+    /// Whether the frames that the `load` of the page waits for are done.
     pub(super) fn kids_done(&self) -> bool {
-        self.nook().is_none_or(|n| n.kids.borrow().iter().all(|(_, k)| k.told.get() || k.aside.get()))
+        // One that `document.open()` has started anew loads again, even before its turn to notice it. One whose script is
+        // running right now can't be asked, and isn't done.
+        let again = |k: &Nook| k.page.borrow().try_borrow().map_or(true, |p| p.0.scripts_loading());
+        self.nook().is_none_or(|n| n.kids.borrow().iter().all(|(_, k)| k.told.get() && !again(k) || k.aside.get()))
     }
 
     // --- Praca ---
