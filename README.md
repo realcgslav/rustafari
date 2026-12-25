@@ -237,7 +237,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 32.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 38.7 MB, of which 6.3 MB came with PDF files and about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | gazeta.pl left alone in a window for 2 minutes, consent question open | 5.1% of a core on average, Chrome 13.2% (2 rounds; in one of them Chrome ended lower than we did) |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
