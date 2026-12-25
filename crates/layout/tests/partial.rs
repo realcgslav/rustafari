@@ -121,6 +121,14 @@ fn uklad_fragmentu() {
     hover(&format!("{table} td:hover{{font-size:20px}}"), html);
 }
 
+/// The width of a box across all columns goes to their container past the boxes between them, also when those keep their size.
+#[test]
+fn boxes_across_columns_keep_their_width() {
+    let css = "b{columns:2;position:absolute;top:anchor(bottom)} q{display:block;width:70px;column-span:all} #x:hover{color:red}";
+    hover(css, "<div><b><span><q></q></span></b></div><p id=x>a");
+    hover(css, "<div><b><span><q></q></span><i id=x>a</i></b></div>");
+}
+
 /// A new `::after` isn't there yet just because a child without a box has the same one.
 #[test]
 fn generated_content_of_a_child_without_a_box() {
