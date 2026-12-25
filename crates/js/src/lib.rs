@@ -212,6 +212,7 @@ impl Vm {
             iter_places: [const { std::cell::Cell::new(((0, NONE), 0)) }; 2],
             top: 0,
             frames: Vec::new(),
+            runs: Vec::new(),
             cur: Vm::empty_frame(),
             last_dst: 0,
             realm: 0,

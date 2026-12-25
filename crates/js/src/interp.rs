@@ -62,6 +62,8 @@ impl Args {
 /// The result of the frame goes back to Rust, not to JS code.
 pub(crate) const F_ENTRY: u8 = 1;
 pub(crate) const F_CTOR: u8 = 2;
+/// The frame of a callback that the last entry of `Vm::runs` describes.
+pub(crate) const F_RUN: u8 = 4;
 
 #[derive(Clone)]
 pub(crate) struct Frame {
@@ -79,11 +81,33 @@ pub(crate) struct Frame {
     pub new_target: Value,
 }
 
+/// A loop of a native function that calls a script function for every element of an array. The fast loop takes the next
+/// turn by itself, in the same frame, as long as the native function has nothing to do between turns.
+#[derive(Clone, Copy)]
+pub(crate) struct Run {
+    pub array: ObjId,
+    /// The number of the element of the last turn.
+    pub i: u32,
+    pub n: u32,
+    pub turn: Turn,
+}
+/// What becomes of the result of a turn.
+#[derive(Clone, Copy)]
+pub(crate) enum Turn {
+    /// Nothing.
+    Ignored,
+    /// It ends the loop unless it is true or false like this.
+    While(bool),
+    /// It goes to the same place of another array.
+    Into(ObjId),
+}
+
 /// A function for `Vm::call_back`, with its `this`.
 pub(crate) struct Callback {
     f: Value,
     this: Value,
     state: Prepared,
+    flags: u8,
 }
 enum Prepared {
     /// Not called yet.
@@ -94,7 +118,7 @@ enum Prepared {
 }
 impl Callback {
     pub fn new(f: Value, this: Value) -> Callback {
-        Callback { f, this, state: Prepared::Unknown }
+        Callback { f, this, state: Prepared::Unknown, flags: F_ENTRY }
     }
 }
 
@@ -215,6 +239,8 @@ pub struct Vm {
     /// The first free place of the stack for calls from Rust.
     pub(crate) top: usize,
     pub(crate) frames: Vec<Frame>,
+    /// The loops of native functions whose callbacks are running.
+    pub(crate) runs: Vec<Run>,
     pub(crate) cur: Frame,
     /// The register of the caller for the result of the frame taken off last.
     pub(crate) last_dst: R,
@@ -337,7 +363,7 @@ impl Vm {
             env: *env,
             envs: 0,
             dst: 0,
-            flags: F_ENTRY,
+            flags: c.flags,
             realm: *realm,
             gen_obj: ObjId::NONE,
             new_target: Value::UNDEFINED,
@@ -349,6 +375,25 @@ impl Vm {
         let (Ok(v) | Err(Throw(v))) = r;
         self.heap.temp.push(v);
         r
+    }
+    /// Calls the function for element `v` of the array, and then for as many next ones as need nothing from the native
+    /// function in between. Returns the last element that got its turn and the result for it; `run.i` is its number.
+    pub(crate) fn call_run(&mut self, c: &mut Callback, v: Value, run: &mut Run) -> JsResult<(Value, Value)> {
+        // The element lies under the call, where the collector sees it.
+        let at = self.top;
+        self.reserve(at + 1)?;
+        self.stack[at] = v;
+        self.top += 1;
+        self.runs.push(*run);
+        c.flags = F_ENTRY | F_RUN;
+        let r = self.call_back(c, [v, Value::int(run.i as i32), run.array.into()]);
+        self.top = at;
+        if let Some(done) = self.runs.pop() {
+            *run = done;
+        }
+        let v = self.stack[at];
+        self.heap.temp.push(v);
+        Ok((v, r?))
     }
     fn prepare(&mut self, f: Value, this: Value) -> Prepared {
         let Some(func) = f.as_obj() else { return Prepared::Never };
@@ -1322,6 +1367,9 @@ impl Vm {
                         }
                         if code.is_async || code.is_gen {
                             v = self.frame_returned(v)?;
+                        }
+                        if self.cur.flags & F_RUN != 0 && self.next_turn(v) {
+                            continue 'frame;
                         }
                         let entry = self.pop_frame();
                         if entry {

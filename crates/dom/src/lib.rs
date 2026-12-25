@@ -491,6 +491,11 @@ impl Document {
         self.attr_slice(n).iter().find(|a| a.name == name).map(|a| self.slice(a.value))
     }
 
+    /// Whether any element may have this attribute. `true` can also come from one that is gone.
+    pub fn uses_attr(&self, name: &str) -> bool {
+        self.names.get(name).is_some_and(|name| self.attrs.iter().any(|a| a.name == name))
+    }
+
     pub fn set_attr(&mut self, n: NodeId, name: &str, value: &str) {
         if self.wasted > SPARE {
             self.tidy();

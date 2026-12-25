@@ -9,10 +9,10 @@ use crate::atoms;
 use crate::builtins::I;
 use crate::code::{Cond, Ic, Op, R};
 use crate::heap::{Heap, NONE, StrData, W, WEC};
-use crate::interp::{F_CTOR, Frame, LEX, Realm, Vm, WINDOW, lit};
+use crate::interp::{F_CTOR, F_RUN, Frame, LEX, Realm, Turn, Vm, WINDOW, lit};
 use crate::number::to_int32;
 use crate::object::{Kind, Native, Obj, Slots, Throw};
-use crate::string::{JsStr, MAX_LEN, View};
+use crate::string::{INLINE, JsStr, MAX_LEN, View};
 use crate::value::{PropKey, Value};
 use std::cell::Cell;
 
@@ -35,7 +35,8 @@ impl Realm {
 impl Realm {
     /// A method of a string or a number. The hidden class remembered at the place of the call is the one of the
     /// prototype.
-    fn recall_primitive(&self, heap: &Heap, v: Value, c: Ic) -> Value {
+    fn recall_primitive(&self, heap: &Heap, v: Value, c: &Cell<Ic>) -> Value {
+        let c = c.get();
         let p = match v {
             v if v.is_string() => I::StringProto,
             v if v.is_number() => I::NumberProto,
@@ -254,6 +255,15 @@ impl Vm {
                 if !a.is_string() && !b.is_string() {
                     return false;
                 }
+                let made = |v: Value| v.as_str().or_else(|| self.heap.int_str_made(v.as_int()?));
+                if let (Some(x), Some(y)) = (made(a), made(b))
+                    && self.heap.str_len(x) + self.heap.str_len(y) <= INLINE
+                {
+                    let v = self.heap.concat(x, y).into();
+                    self.stack[from(dst)] = v;
+                    self.heap.temp.truncate(mark);
+                    return true;
+                }
                 let Some(v) = self.quick_concat(&[a, b]) else { return false };
                 (dst, v)
             }
@@ -462,6 +472,48 @@ impl Vm {
             Err(e) => Some(Pause::Threw(e)),
         }
     }
+    /// The callback of a native loop returned `v`. `true`: its frame is ready for the next element. `false`: the native
+    /// function has to see the result, and nothing has changed for it.
+    #[inline]
+    pub(crate) fn next_turn(&mut self, v: Value) -> bool {
+        let Some(run) = self.runs.last_mut() else { return false };
+        let i = run.i + 1;
+        let Kind::Array(a) = &self.heap.objs[run.array.0].kind else { return false };
+        let Some(&x) = a.get(i as usize) else { return false };
+        if i >= run.n || x.is_empty() || self.heap.fuel <= 0 {
+            return false;
+        }
+        match run.turn {
+            Turn::Ignored => {}
+            Turn::While(want) if self.heap.truthy(v) == want => {}
+            Turn::While(_) => return false,
+            Turn::Into(out) => {
+                let known = self.heap.stored(out, v);
+                let ob = self.heap.objs.open(known);
+                let plain = ob.flags & (Obj::EXTENSIBLE | Obj::LEN_RO) == Obj::EXTENSIBLE
+                    && ob.shape == self.realms[self.realm].array_shape
+                    && self.clean_protos == self.heap.proto_epoch;
+                match &mut ob.kind {
+                    Kind::Array(to) if plain && (run.i as usize) < to.len() => to[run.i as usize] = v,
+                    _ => return false,
+                }
+            }
+        }
+        self.heap.fuel -= 1;
+        run.i = i;
+        let f = &mut self.cur;
+        // Blocks left by `return` take their environments with them.
+        f.env = self.heap.env_above(f.env, f.envs);
+        (f.pc, f.envs) = (0, 0);
+        let (base, nregs) = (f.base, f.code.nregs as usize);
+        let args = [x, Value::int(i as i32), run.array.into()];
+        self.stack[base - 3] = x;
+        self.stack[base..base + 3].copy_from_slice(&args);
+        for r in &mut self.stack[base + 3.min(f.code.nparams as usize)..base + nregs.max(3)] {
+            *r = Value::UNDEFINED;
+        }
+        true
+    }
     /// Runs the current frame. `None`: the same frame goes on, but its environment may have changed.
     #[inline(always)]
     fn sprint_frame(&mut self) -> Option<Pause> {
@@ -473,7 +525,8 @@ impl Vm {
         let this = self.stack[base - 1];
         let regs: &mut [Value; WINDOW] =
             self.stack[base..].first_chunk_mut().expect("the stack ends with a spare window");
-        let ops = &code.ops[..];
+        let (ops, ics) = (&code.ops[..], &code.ics[..]);
+        let realm = &mut self.realms[self.realm];
         macro_rules! stop {
             () => {{
                 self.cur.pc = pc as u32;
@@ -578,11 +631,27 @@ impl Vm {
                     }
                 }
                 Op::LoadGlobal { dst, ic } => {
-                    let v = self.realms[self.realm].recall(heap, code.ics[ic as usize].get());
+                    let v = realm.recall(heap, ics[ic as usize].get());
                     if v.is_empty() {
                         stop!();
                     }
                     r!(dst) = v;
+                }
+                Op::StoreGlobal { src, ic } => {
+                    let c = ics[ic as usize].get();
+                    if c.shape == LEX {
+                        let x = &mut realm.lex_vals[c.slot as usize];
+                        if x.value.is_empty() || x.is_const {
+                            stop!();
+                        }
+                        x.value = r!(src);
+                    } else {
+                        let g = realm.global;
+                        if heap.objs[g.0].shape != c.shape {
+                            stop!();
+                        }
+                        heap.objs[g.0].slots[c.slot as usize] = r!(src);
+                    }
                 }
                 Op::LoadEnv { dst, depth, slot } => {
                     let v = heap.envs[heap.env_above(env, depth)].vars[slot as usize];
@@ -597,19 +666,18 @@ impl Vm {
                 }
                 Op::GetProp { dst, obj, ic } => {
                     let o = r!(obj);
-                    let v = heap.recall(o, &code.ics[ic as usize]);
-                    if v.is_empty() {
-                        if o.is_object() {
-                            stop!();
-                        }
-                        let ic = &code.ics[ic as usize];
-                        let v = self.realms[self.realm].recall_primitive(heap, o, ic.get());
+                    if !o.is_object() {
+                        let v = realm.recall_primitive(heap, o, &ics[ic as usize]);
                         if v.is_empty() || v.is_accessor() {
                             stop!();
                         }
                         r!(dst) = v;
                         pc += 1;
                         continue;
+                    }
+                    let v = heap.recall(o, &ics[ic as usize]);
+                    if v.is_empty() {
+                        stop!();
                     }
                     if v.is_accessor() {
                         burn!();
@@ -620,7 +688,7 @@ impl Vm {
                 }
                 Op::SetProp { obj, val, ic } => {
                     let Some(o) = r!(obj).as_obj() else { stop!() };
-                    let (c, v) = (code.ics[ic as usize].get(), r!(val));
+                    let (c, v) = (ics[ic as usize].get(), r!(val));
                     let known = heap.stored(o, v);
                     let ob = heap.objs.open(known);
                     if ob.shape != c.shape {
@@ -672,7 +740,7 @@ impl Vm {
                             Some(x) if !x.is_empty() => *x = v,
                             None if i == n
                                 && ob.flags & (Obj::EXTENSIBLE | Obj::LEN_RO) == Obj::EXTENSIBLE
-                                && ob.shape == self.realms[self.realm].array_shape
+                                && ob.shape == realm.array_shape
                                 && self.clean_protos == heap.proto_epoch =>
                             {
                                 heap.array_push(o, v)
@@ -684,14 +752,19 @@ impl Vm {
                     }
                 }
                 op @ Op::Add { dst, a, b } => {
-                    if let (Some(x), Some(y)) = (r!(a).as_str(), r!(b).as_str())
-                        && heap.str_len(x) + heap.str_len(y) <= MAX_LEN
-                    {
-                        let mark = heap.temp.len();
-                        r!(dst) = heap.concat(x, y).into();
-                        heap.temp.truncate(mark);
-                        pc += 1;
-                        continue;
+                    if let (Some(x), Some(y)) = (r!(a).as_str(), r!(b).as_str()) {
+                        if let Some(s) = heap.joined(x, y) {
+                            r!(dst) = s.into();
+                            pc += 1;
+                            continue;
+                        }
+                        if heap.str_len(x) + heap.str_len(y) <= MAX_LEN {
+                            let mark = heap.temp.len();
+                            r!(dst) = heap.concat(x, y).into();
+                            heap.temp.truncate(mark);
+                            pc += 1;
+                            continue;
+                        }
                     }
                     arith!(dst, r!(a), r!(b), i32::checked_add, +, quick!(op))
                 }
@@ -800,7 +873,7 @@ impl Vm {
                 }
                 Op::DefField { obj, val, ic } => {
                     let Some(o) = r!(obj).as_obj() else { stop!() };
-                    let (c, ob) = (code.ics[ic as usize].get(), &mut heap.objs[o.0]);
+                    let (c, ob) = (ics[ic as usize].get(), &mut heap.objs[o.0]);
                     if ob.shape != c.shape || ob.flags & (Obj::IS_PROTO | Obj::LAZY) != 0 {
                         stop!();
                     }
@@ -888,6 +961,9 @@ impl Vm {
                         }
                         v = this;
                     }
+                    if self.cur.flags & F_RUN != 0 && self.next_turn(v) {
+                        return None;
+                    }
                     if self.pop_frame() {
                         return Some(Pause::Done(v));
                     }
@@ -902,7 +978,6 @@ impl Vm {
                 | Op::WithCheck { .. }
                 | Op::HideVarObj { .. }
                 | Op::LoadGlobalTypeof { .. }
-                | Op::StoreGlobal { .. }
                 | Op::LoadGlobalK { .. }
                 | Op::StoreGlobalK { .. }
                 | Op::HasGlobal { .. }

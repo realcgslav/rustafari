@@ -1218,14 +1218,17 @@ fn set_label(vm: &mut Vm, a: Args) -> R {
 
 // --- form ---
 
-/// Pola widoczne w `form.elements`: wszystkie oprócz obrazków, razem z `<fieldset>`, `<output>` i `<object>`.
+/// The controls listed in `form.elements`: all but images, together with `<fieldset>`, `<output>` and `<object>`.
 fn listed(d: &Document, form: NodeId) -> Vec<NodeId> {
     let fits = |n: NodeId| d.control(n).is_some_and(|c| c != Control::Image) || d.is_html(n, "fieldset") || d.is_html(n, "output") || d.is_html(n, "object");
     let own = |n: NodeId| match d.attr(n, "form") {
         Some(id) => d.attr(form, "id") == Some(id),
         None => d.ancestors(n).find(|&p| d.is_html(p, "form")) == Some(form),
     };
-    d.descendants(d.root(form)).filter(|&n| fits(n) && own(n)).collect()
+    // Only an attribute can tie a control from outside to the form. Pages ask for a field by name with every typed
+    // letter, so the whole document isn't walked for nothing.
+    let outside = d.attr(form, "id").is_some() && d.uses_attr("form");
+    d.descendants(if outside { d.root(form) } else { form }).filter(|&n| fits(n) && own(n)).collect()
 }
 fn elements(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
