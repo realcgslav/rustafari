@@ -81,6 +81,13 @@ pub enum Draw {
     Layer { end: usize, matrix: Plane, origin: (f32, f32), fixed: bool, owner: Option<Id>, fx: Box<Effects> },
 }
 
+impl Draw {
+    /// Whether what it shows changes without any change of the list.
+    fn is_fluid(&self) -> bool {
+        matches!(self, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_) | Picture::Film(_) | Picture::Controls(_), .. })
+    }
+}
+
 /// The picture of a replaced element in its content `area`, as `object-fit` and its relatives say.
 fn fitted(style: &Style, area: Rect, mut shape: Shape, picture: Picture) -> Draw {
     if matches!(picture, Picture::Wait(_)) {
@@ -170,7 +177,7 @@ pub struct List {
     pub background: Color,
     /// Czy strona używa `mix-blend-mode`, a sama nie ma koloru tła.
     pub(crate) bare: bool,
-    /// Czy są tu płótna albo ramki, których zawartość zmienia się bez zmiany listy.
+    /// Whether there are frames, canvases or films, which change without a change of the list.
     pub(crate) fluid: bool,
     /// Czy kolor tła podała sama strona.
     pub(crate) backed: bool,
@@ -672,6 +679,11 @@ impl List {
     /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.
     pub(crate) fn touched_in(&self, items: &Range<usize>, stamp: u64) -> bool {
         self.touched.iter().any(|t| t.1 > stamp && items.contains(&t.0))
+    }
+
+    /// Whether one of these items changes without anybody marking it: a frame, a canvas or a film.
+    pub(crate) fn lives(&self, items: &Range<usize>) -> bool {
+        self.fluid && self.items[items.clone()].iter().any(|i| i.draw.is_fluid())
     }
 
     /// Whether the item has been touched by one of the last few changes, as in every frame of an animation.
@@ -1221,7 +1233,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
-        self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_) | Picture::Film(_) | Picture::Controls(_), .. });
+        self.list.fluid |= draw.is_fluid();
         self.list.items.push(Item { clip, ink: NONE, draw });
     }
 

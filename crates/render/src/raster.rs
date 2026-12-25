@@ -2298,10 +2298,12 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             // A drawing replaced by `List::redraw` belongs to nobody but this memory.
             glyphs.scenes.retain(|d| Rc::strong_count(&d.scene) > 1);
             let mut lower = Lower { list, tree, fonts, glyphs, seen: Vec::new(), screen, view, area, frame: 0, part: Part::All, room: room(area), probe: false, old, made: vec![], held: true };
-            let mut shift = 0;
+            let (mut shift, mut frames) = (0, false);
             for (items, range) in &mut last.groups {
                 *range = range.start.strict_add_signed(shift)..range.end.strict_add_signed(shift);
-                if list.touched_in(items, last.stamp) {
+                let lives = list.lives(items);
+                frames |= lives;
+                if lives || list.touched_in(items, last.stamp) {
                     let mut new = lower.lower(items.clone(), &page, &zones);
                     lower.keep(&last.ops[range.clone()], &mut new);
                     damage::changed(&last.ops[range.clone()], &new, &visible, found.as_mut().unwrap());
@@ -2312,7 +2314,8 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
                 }
             }
             let same = |a: &Seen, b: &Seen| Arc::ptr_eq(&a.photo, &b.photo) && (a.level, a.zone) == (b.level, b.zone);
-            last.seen.retain(|s| !lower.seen.iter().any(|n| same(s, n)));
+            // All the frames have just told what they show now.
+            last.seen.retain(|s| !(frames && s.frame != 0) && !lower.seen.iter().any(|n| same(s, n)));
             last.seen.extend(lower.seen);
             frame.filtered.1 = lower.old.into_iter().filter(|f| Arc::strong_count(f) > 1).chain(lower.made).collect();
             last
