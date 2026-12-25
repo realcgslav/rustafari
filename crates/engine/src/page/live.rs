@@ -1030,10 +1030,15 @@ impl Host for Stage {
                         p.cascade.iter_mut().for_each(|c| c.moved(parent));
                     }
                     let connected = p.doc.is_connected(node);
-                    if connected && HIDDEN.iter().any(|t| p.doc.is_html(node, t)) {
+                    let hidden = connected && HIDDEN.iter().any(|t| p.doc.is_html(node, t));
+                    if hidden {
                         p.soft.0.push(node);
-                    } else if !connected || !p.trails(parent, node) {
+                    }
+                    if !hidden && (!connected || !p.trails(parent, node)) {
                         p.refill(parent);
+                    } else if p.cascade.as_mut().is_some_and(|c| c.empty_reach().is_some()) {
+                        // Nothing to lay out, but the parent is no longer `:empty`.
+                        p.redo(parent);
                     }
                 }
             }
