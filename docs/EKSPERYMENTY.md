@@ -2573,7 +2573,7 @@ A frame can also be led by the window it opened, if both are of one origin. That
 - Cookies of a foreign site in a frame are not sent, so signing in silently in a hidden frame answers "login required", as in Safari. Sites then use a redirect.
 - A window can't lead its opener to another address, unless they are of one origin. Chrome allows it, and it is used for phishing.
 
-**What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic, which routers use, only shows the page of the refusal. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
+**What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic came later, see section 120. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
 
 ## 117. Keys, areas inside the page and letters while the page is busy
 
@@ -2685,7 +2685,71 @@ Worth another look when 4K films or a laptop on battery matter. Power was not me
 - *A jump to a place that hadn't come yet lost a picture.* Moving a silent film before playing it could hang for ever at "seeking", or show a later key picture: a jump to 3 s led to the picture of 4 s. The sign that tells a waiting reader to give up also hit the first read at the new place, and that read was the picture all others build on. With sound it was often a packet of sound that got lost, so nobody noticed.
 - *A looping film in a covered window sometimes woke its decoder for a second*, about 16 pictures nobody saw. The jump back to the start came while the clock was telling the page of the end, and the clock took it for a need of the decoder. Two tests had failed once on a busy computer. One was caught at it, and for the other it is the likely reason. They now ask whether the decoder rests instead of waiting a fixed time.
 
-## 119. At rest, and in a real window
+## 119. Synchronous requests, frames that keep their page, and `arguments` without an object
+
+**The long tasks of gazeta.pl.** The goal of 500 ms is still missed. Processor time of the two longest tasks, the previous build and this one in turns, `--profile pomiar`, a shared computer with a load of 5 to 9:
+
+| ms | before | after |
+|---|---|---|
+| gazeta.pl | 727 + 662, 1045 + 727, 823 + 704 | 617 + 427, 753 + 606, 1031 + 539 |
+| wp.pl | 382 + 288, 551 + 451, 379 + 328 | 216 + 180, 412 + 288, 259 + 193 |
+
+On gazeta.pl the two together went from 1,563 to 1,324 ms on average, but the longest one of the third round was worse than before, so three rounds don't settle how much was gained. The release build doesn't help: with the code of section 115 and a load of 14 to 17 it needed 1031 + 749, 1052 + 813 and 1090 + 737 ms. Nothing was measured on a computer at rest.
+
+- *`arguments` that is only read by index or asked for its length makes no object.* The helpers that compilers write for object spread do just that.
+- *`Object.getOwnPropertySymbols` of a plain object answers at once.*
+- Cloning the vendor list: 224 → 183 million instructions for each (node `--jitless`: 88). The helper for spread of an empty object: 3,160 → 1,027 (779), with one source 15,048 → 12,191 (5,811).
+- *Copying shape and fields at once doesn't apply here.* The engine does it for real spread syntax. These helpers are compiled to `Object.keys`, `forEach` and `defineProperty` with a callback for each key, and what is left is spread over all those calls.
+
+**Synchronous `XMLHttpRequest`.** Firefox ran a nested event loop during such a request, and for years `load` handlers, timers and promises of the page ran in the middle of a script that thought it was alone (Bugzilla 521894, 749145, 1168781). We have no such loop. The script's thread waits for its own answer on a line of its own, and the page can't run anything because its engine is still busy. The browser goes on as in any long script: the reader scrolls what is painted, closes the tab or leaves, and leaving ends the wait.
+
+- One task waits at most 30 s for all its requests together. Then the request fails with an error. Chrome once had a limit of 10 s for each request by mistake (crbug.com/844268), and WPT has a test against it, which took 12 s, so our first limit of 10 s was wrong too.
+- *A page that nobody looks at gets 1 s.* All tabs share one thread for scripts, so its wait holds up the tab being read. That goes for a hidden tab and a covered window, with their frames of any origin. All hidden pages together get no more than that 1 s either, and what was used comes back ten times slower, so they can take a tenth of the time at most. A page that used up its own second is refused, before anything is sent, until it has asked for nothing for 10 s. A refusal is a plain `NetworkError`.
+- *The page counts as hidden the moment the reader goes away*, also in the middle of a request. A server that never answers, and the reader goes to another tab, opens a new one, or covers the window: the wait went on for 0.99 s each time, from the page itself and from a frame of another origin. Two hidden tabs that ask in a loop, and a timer of 10 ms in the tab in front: it stood still for 1.02 s at most, and for 1.5 s of 8 s altogether.
+- What it costs: the page in front can still hold up everything for 30 s while the reader stays with it. A page that loads in a background tab and needs more than 1 s of synchronous requests for that loads broken, where Chrome would wait.
+
+WPT `xhr`, with the server of WPT: 194 → 273 of 416 files pass whole, 1,465 of 2,123 subtests.
+
+**Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
+
+It is still not right. The map of Poland itself stays white: the page reads the descriptions of its layers and then never asks for one of their pictures. The cause is not known. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
+
+## 120. Everyday pages once more, and signing in to a router
+
+**The pages.** One of each kind that people open every day: a recipe, local news, a city timetable, a school, trains, a parcel service, an online pharmacy, football results, a shop with filters, a forum, a clinic, a school register. Each was opened in ours and in Chrome 159 in a window of the same size, the computed styles and places of its elements were compared, and then the same clicks and letters went to both. No consent was given: the dialogs were hidden with a local script. No form was sent.
+
+**What was wrong,** all of it general:
+
+| Seen as | Cause | Now |
+|---|---|---|
+| The header of the clinic scrolled away | `<app-root><header>`: an inline element broken up by a block was taken for the area in which `sticky` holds | sticks like in Chrome |
+| Advertising tiles of the results page lay on top of each other | `getComputedStyle().top`, `right`, `bottom`, `left` gave `auto` or a percentage, where scripts expect the used pixels | the same numbers as Chrome's on the test page |
+| A shop's grid had no columns | `grid-template: … var(--x) / …` was dropped whole, because the `/` of a comment was counted as the divider | tokens are counted, not letters |
+| No worker started on any `http` page | the worker's globals copied `navigator.locks` and `storage`, which such pages don't have | workers start |
+| Text in the fields of the train search about 6 px too low | Bootstrap gives a field a line as tall as its box and padding on top, and the text was centred only when there was room to spare | in the middle, as Chrome does it, also when the line is taller than the field |
+| Found by the script tests | the root element could be `inline` (`<foo/>` in XML), and the fix of the sticky header made its `width` `auto` | the root is always a block, as the specification says |
+| The caret as tall as the field | it had the height of the line | it has the height of the font |
+| Placeholders darker than intended | the old name `::-webkit-input-placeholder` was ignored | works |
+
+Suggestions, calendars, menus and filters answered to the mouse and the keyboard as in Chrome on every page where both could be tried (trains, pharmacy, local news, forum). The filters of the shop and the timetable were checked in ours alone, because Chrome got an error page there.
+
+**What is left.**
+
+- The clinic runs Angular's change detection and some fifteen advertising scripts in every frame: 95% of a core at 2–24 frames/s, where Chrome needs about 10%. One pass takes about 40 ms against 1.7 ms. The profile is flat, 44% of it is the interpreter's main loop. This is the distance between an interpreter and a JIT, and no small change will close it.
+- There the row "Dla pacjentów" stands elsewhere than in Chrome, and the shop reports one `undefined (reading 'prototype')` in an experiment script. Neither cause is known.
+- The pharmacy once scrolled at 13 frames/s. Repeated on a quieter computer it gave 48–60, so that was the load of the other work and not a fault.
+- Refused to us by protection against robots, and left alone: forum.purepc.pl, morele.net, 4programmers.net. przepisy.pl refused both browsers.
+
+**HTTP Basic.** Until now a router showed only its "401". Now the reader is asked, by our own interface.
+
+- The question comes only for the page of a tab, after the server's answer has taken its place there, so it never stands over somebody else's page. Pictures, frames and scripts can't cause it. Frames of the same origin can't either, which Chrome allows.
+- It shows the whole address with the port, broken into lines if it is long, because the end says whose it is. The `realm` is not shown: it is text of the server, and has been used to ask for other passwords. On an unencrypted connection it says that the password can be read.
+- The login belongs to one origin: scheme, host and port. It lives in memory only, and goes away with the program, with a refusal, and with deleting cookies.
+- **Stricter than Chrome.** Chrome's rule lets a page from the internet use a login it doesn't know, for example with `<img src="http://192.168.1.1/reboot">`. Ours goes only with requests of the origin's own pages, in frames only if everything around them is of the same origin, and with links that the reader follows. A form of a foreign page doesn't get it. What still works for an attacker is a plain link, as with `SameSite=Lax` cookies.
+
+A login refused after a sent form asks again with GET, so the form has to be sent once more. A server with two different realms asks again when the reader moves between them. `Digest` is not supported. Tested with two local servers and made-up values. Taking out any of five parts of it (who may ask, which origin, only Basic, waiting for the reader in another tab, the words after a refusal) makes the test fail.
+
+## 121. At rest, and in a real window
 
 **The question.** Section 117 said that gazeta.pl at rest takes us 35% of a core and Chrome 12%, and that letters there got slower. All numbers on scrolling came from `--drive`, which has no screen. `tools/window.py` opens browsers in a real window on a hidden screen, measures them at rest, and moves two fingers on a touchpad. It runs on a bus of its own, so it can't touch the reader's windows.
 

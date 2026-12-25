@@ -254,6 +254,13 @@ impl Vm {
                 let Some(o) = r!(obj).as_obj() else { return false };
                 return self.quick_put(o, r!(key), r!(val));
             }
+            Op::GetArg { dst, args, key } => {
+                let (Some(n), Some(i)) = (r!(args).as_int(), r!(key).as_int()) else { return false };
+                if i as u32 >= n as u32 {
+                    return false;
+                }
+                (dst, self.loose_arg(n as usize, i as usize))
+            }
             Op::MapArgs { args } => {
                 if let Some(o) = r!(args).as_obj()
                     && let Kind::Arguments(a) = &mut self.heap.objs[o.0].kind
@@ -590,9 +597,10 @@ impl Vm {
         let mut pc = self.cur.pc as usize;
         let heap = &mut self.heap;
         // `this` sits right before the registers.
-        let this = self.stack[base - 1];
+        let (below, regs) = self.stack.split_at_mut(base);
+        let this = below[base - 1];
         let regs: &mut [Value; WINDOW] =
-            self.stack[base..].first_chunk_mut().expect("the stack ends with a spare window");
+            regs.first_chunk_mut().expect("the stack ends with a spare window");
         let (ops, ics) = (&code.ops[..], &code.ics[..]);
         let realm = &mut self.realms[self.realm];
         macro_rules! stop {
@@ -787,6 +795,13 @@ impl Vm {
                     } else {
                         stop!();
                     }
+                }
+                op @ Op::GetArg { dst, args, key } => {
+                    let (Some(n), Some(i)) = (r!(args).as_int(), r!(key).as_int()) else { stop!() };
+                    if i as u32 >= n as u32 || !code.strict && i < i32::from(code.nparams) {
+                        quick!(op);
+                    }
+                    r!(dst) = below[base - 2 - n as usize + i as usize];
                 }
                 op @ Op::GetElem { dst, obj, key } => {
                     let (Some(o), Some(i)) = (r!(obj).as_obj(), r!(key).as_int()) else { quick!(op) };

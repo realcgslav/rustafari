@@ -24,6 +24,7 @@ use std::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 /// The network as a worker sees it. When the last copy is gone, its requests are cancelled.
@@ -297,22 +298,24 @@ fn run(s: Start) -> usize {
     agent.heap_bytes()
 }
 
-/// Waits for an answer from the network, while other mail is put aside.
-fn block(w: &World, id: u64) -> Reply {
+/// Waits for an answer from the network, while other mail is put aside. `None`: it took longer than `limit`.
+pub(crate) fn wait(w: &World, id: u64, limit: Option<Duration>) -> Option<Reply> {
+    let end = limit.map(|l| Instant::now() + l);
     let control = &w.worker.get().expect("only a worker can wait").control;
     let mut aside = Vec::new();
     loop {
         let mut found = None;
-        control.inbox.wait(None, || control.stopped());
+        control.inbox.wait(end.map(|e| e.saturating_duration_since(Instant::now())), || control.stopped());
         for m in control.inbox.take() {
             match m {
                 Mail::Reply(n, r) if n == id => found = Some(r),
                 m => aside.push(m),
             }
         }
-        if found.is_some() || control.stopped() {
+        let stopped = control.stopped();
+        if found.is_some() || stopped || end.is_some_and(|e| Instant::now() >= e) {
             control.inbox.put_back(aside);
-            return found.unwrap_or_else(|| Err("The worker was stopped".into()));
+            return found.or_else(|| stopped.then(|| Err("The worker was stopped".into())));
         }
     }
 }
@@ -321,7 +324,7 @@ fn block(w: &World, id: u64) -> Reply {
 fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
     w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, credentials: Credentials::Include, asks: false, redirects: if stay { Redirects::Near } else { Redirects::Follow }, urgent: false, flow: None });
-    block(w, id).ok()
+    wait(w, id, None)?.ok()
 }
 
 /// Whether the answer is a script. Data of a server must not run as one.
@@ -331,19 +334,6 @@ pub(crate) fn good(r: &Response) -> bool {
 pub(crate) fn scripty(r: &Response) -> bool {
     let kind = r.header("content-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
     kind.split_once('/').is_some_and(|(a, b)| matches!(a, "text" | "application") && (b.starts_with("javascript") || matches!(b, "x-javascript" | "ecmascript" | "x-ecmascript" | "jscript" | "livescript")))
-}
-
-/// `$.wait(id)`: stops until the request with this number is answered.
-pub(crate) fn wait(vm: &mut Vm, a: Args) -> R {
-    let v = a.at(vm, 0);
-    let id = vm.to_number(v)? as u64;
-    let w = world(vm);
-    // The server may first be asked whether it allows the request, and both go under one number.
-    while w.waiting.borrow().contains_key(&id) {
-        let reply = block(&w, id);
-        net::deliver(vm, id, reply)?;
-    }
-    Ok(Value::UNDEFINED)
 }
 
 /// `$.workerReady()`: the script is done, so messages can come.

@@ -521,7 +521,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                             Some(Pseudo::After) => Pseudo::AfterMarker,
                             _ => Pseudo::Marker,
                         },
-                        "placeholder" => Pseudo::Placeholder,
+                        "placeholder" | "-webkit-input-placeholder" => Pseudo::Placeholder,
                         "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
                         "-webkit-slider-runnable-track" => Pseudo::SliderTrack,
                         "-webkit-slider-thumb" => Pseudo::SliderThumb,

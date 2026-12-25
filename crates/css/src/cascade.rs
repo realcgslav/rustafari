@@ -1317,6 +1317,10 @@ impl Cascade {
         if s.display == Display::Inline && s.writing_mode != parent.writing_mode {
             s.display = Display::InlineBlock;
         }
+        // Around the root element there is no line and no box that it could be a part of.
+        if top {
+            s.display = if s.display == Display::Contents { Display::Block } else { blockify(s.display) };
+        }
         finish(&mut s);
         s
     }

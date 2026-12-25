@@ -209,15 +209,19 @@ pub(crate) fn embed(vm: &mut Vm, n: NodeId, attr: Option<&str>) -> R<()> {
     if let Some(url) = w.doc(|d| own_source(d, n))
         && (ready || matches!(attr, Some("src" | "srcdoc")))
     {
-        let f = vm.native_fn("", 3, |vm, a| {
+        let f = vm.native_fn("", 4, |vm, a| {
             let (Some(n), url, first) = (as_node(vm, a.at(vm, 0)), a.at(vm, 1), a.at(vm, 2)) else { return Ok(Value::UNDEFINED) };
+            // The page has written into the frame meanwhile, as every application made with GWT does after `javascript:""`.
+            if a.at(vm, 3) != stays(vm, n) {
+                return Ok(Value::UNDEFINED);
+            }
             let url = vm.to_text(url)?;
             if !fill(vm, n, &url)? && first == Value::TRUE {
                 crate::scripts::resource(vm, n, true)?;
             }
             Ok(Value::UNDEFINED)
         });
-        let args = vec![wrap(vm, n), vm.string(url), ready.into()];
+        let args = vec![wrap(vm, n), vm.string(url), ready.into(), stays(vm, n)];
         w.timers.borrow_mut().queue(f.into(), args);
         return Ok(());
     }
@@ -228,6 +232,11 @@ pub(crate) fn embed(vm: &mut Vm, n: NodeId, attr: Option<&str>) -> R<()> {
 pub fn own_source(d: &Document, n: NodeId) -> Option<String> {
     let src = d.attr(n, "src").filter(|_| (d.is_html(n, "iframe") || d.is_html(n, "frame")) && d.attr(n, "srcdoc").is_none())?.trim();
     ["javascript:", "blob:"].iter().any(|p| src.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p))).then(|| src.to_owned())
+}
+
+/// How many times a script has opened the document of the frame.
+fn stays(vm: &Vm, n: NodeId) -> Value {
+    Value::int(world(vm).host.borrow().child(n).map_or(0, |f| f.stays()) as i32)
 }
 
 /// Wstawia do ramki treść z adresu `javascript:` albo `blob:`. Zwraca, czy ramka dostała nową stronę.
@@ -309,6 +318,7 @@ pub(crate) fn opened(w: &World) {
     if let (Some(f), Some(agent)) = (frame(w), w.agent.upgrade()) {
         let page = showing(&f);
         agent.loads.borrow_mut().iter_mut().filter(|l| l.0 == page).for_each(|l| l.1 = true);
+        f.stay();
     }
 }
 

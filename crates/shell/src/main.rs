@@ -4,6 +4,7 @@ mod app;
 mod browser;
 mod clipboard;
 mod drive;
+mod login;
 mod meanwhile;
 mod menu;
 mod pick;

@@ -11,6 +11,7 @@ use crate::{
     cors::{Credentials, Permits, REFUSED, Redirects, allows, is_question, names_user},
     date,
     h2::{Again, Connection},
+    login::Logins,
     site::site,
     trace,
 };
@@ -123,7 +124,7 @@ impl Request {
         }
     }
 
-    fn crosses(&self) -> bool {
+    pub(crate) fn crosses(&self) -> bool {
         self.from.as_ref().is_some_and(|f| f.origin() != self.url.origin())
     }
 
@@ -308,6 +309,7 @@ pub struct Client {
     /// Zwolniło się połączenie HTTP/1.1.
     freed: Condvar,
     cookies: Mutex<Jar>,
+    pub(crate) logins: Logins,
     cache: Mutex<Cache>,
     pub(crate) permits: Permits,
     budget: Arc<Budget>,
@@ -363,7 +365,7 @@ impl Client {
             .with_no_client_auth();
         let plain = Arc::new(tls.clone());
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default(), permits: Permits::default(), budget: Arc::default(), ahead: Mutex::default(), landed: Condvar::new(), opened: OnceLock::new() }
+        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), logins: Logins::default(), cache: Mutex::default(), permits: Permits::default(), budget: Arc::default(), ahead: Mutex::default(), landed: Condvar::new(), opened: OnceLock::new() }
     }
 
     pub fn get(&self, url: &Url) -> io::Result<Response> {
@@ -519,9 +521,10 @@ impl Client {
         self.jar().sites()
     }
 
-    /// Deletes all cookies, and the cached answers that could have depended on them.
+    /// Deletes all cookies and logins, and the cached answers that could have depended on them.
     pub fn wipe_cookies(&self) {
         self.jar().wipe();
+        self.logins.lock().unwrap().clear();
         *self.cache.lock().unwrap() = Cache::default();
         self.permits.forget();
     }
@@ -550,6 +553,9 @@ impl Client {
         if let Some(c) = self.cookies_for(req) {
             add("Cookie", c);
         }
+        if let Some(l) = self.login_for(req) {
+            add("Authorization", l);
+        }
         out
     }
 
@@ -565,6 +571,7 @@ impl Client {
             let clears = |v: &str| v.split(',').any(|t| matches!(t.trim(), "\"cookies\"" | "\"*\""));
             if headers.iter().any(|h| h.0.eq_ignore_ascii_case("clear-site-data") && clears(&h.1)) {
                 jar.forget(&req.url);
+                self.logins.lock().unwrap().remove(&req.url.origin());
             }
             for (_, v) in headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
                 jar.store(&req.url, v, false, date::now());
@@ -598,6 +605,7 @@ impl Client {
         let mut raw = self.request(req, &headers, cancel, share, out)?;
         trace(Some(start), || format!("net {} {} B {}", raw.status, raw.body.len(), req.url));
         self.keep(req, &raw.headers);
+        self.refused(req, raw.status);
         let whole = match out.sink {
             Some(Sink::Page(_)) => out.packed.take().map(|p| raw.body = p.into()).is_some(),
             Some(Sink::File(_)) => return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: raw.body }),

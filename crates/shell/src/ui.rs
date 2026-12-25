@@ -336,7 +336,7 @@ const POPUP: &str = "
 html { border: 1px solid var(--line); border-radius: 14px }
 button { display: flex; align-items: center; gap: 6px; font: 13px system-ui; border: 0; border-radius: 8px; background: none; color: var(--ink); height: 32px; padding: 0 12px }
 button:hover { background: var(--fill) } button:active { background: var(--press) } button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px }
-#query, #hex { height: 32px; border: 1px solid transparent; border-radius: 8px; padding: 0 11px; font: 13px system-ui; background: var(--fill) } #hex:focus { border-color: var(--ring) }
+#query, #hex, #name, #password { height: 32px; border: 1px solid transparent; border-radius: 8px; padding: 0 11px; font: 13px system-ui; background: var(--fill) } :is(#hex, #name, #password):focus { border-color: var(--ring) }
 .c { flex: none; display: flex; align-items: center; padding: 2px; border-radius: 8px; background: var(--fill) } .c button { height: 28px; border-radius: 6px; justify-content: center; color: var(--dim) }
 .c button:hover { background: none; color: var(--ink) } .c .on, .c .on:hover { background: var(--on); color: var(--ink) }
 .plain { background: var(--fill) } .plain:hover { background: var(--press) } .sure, .sure:hover { background: var(--fill); color: var(--alert); font-weight: 500 }
@@ -580,6 +580,22 @@ pub fn question(host: &str, text: &str, q: &Question, again: bool) -> String {
             _ => "<button id=no>Cancel</button>",
         },
         if *q == Question::Leave { "Leave" } else { "OK" },
+    )
+}
+
+/// The question for a name and a password. The whole address of the server is shown, because its end says whose it is.
+pub fn login(host: &str, private: bool, refused: bool) -> String {
+    let line = |show: bool, class: &str, text: &str| if show { format!("<div class={class}>{text}</div>") } else { String::new() };
+    format!(
+        "{BASE}{POPUP}
+        #all {{ padding: 15px 19px 15px }} #who {{ line-height: 20px; overflow-wrap: anywhere }} #who b {{ font-weight: 600 }}
+        .u {{ margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--dim) }} .bad {{ color: var(--alert) }}
+        input {{ display: block; box-sizing: border-box; width: 100%; margin-top: 8px }} .u + input, #who + input {{ margin-top: 14px }}
+        #foot {{ display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px }}
+        </style><body><div id=all><div id=who>Sign in to <b>{}</b></div>{}{}<input id=name placeholder=Name><input id=password type=password placeholder=Password><div id=foot><button id=no>Cancel</button><button class=plain id=ok>Sign in</button></div></div>",
+        escape(host),
+        line(refused, "'u bad'", "The server didn't accept that name or password."),
+        line(!private, "u", "The connection isn't encrypted: others on the network can read the password."),
     )
 }
 

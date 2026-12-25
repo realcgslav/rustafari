@@ -157,7 +157,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Video and sound:** MP4, WebM, MP3, Ogg, FLAC and WAV files play, with quiet controls of our own. Players that put a film together by scripts (Media Source Extensions) work too, checked on arte.tv and Dailymotion. Decoding uses the system's FFmpeg in a separate process that can't open files or reach the network; without that sandbox films don't play. A silent film out of sight, in a hidden tab or in a covered window plays on without a decoder. Pages in hidden tabs and covered windows know it, draw nothing and wake the processor once a second; those that play sound keep going. Sound goes through PipeWire or PulseAudio. A 720p film takes 112 MB against Chromium's 473 MB, but 45% of a core against 20%
 - **Window:** one 44 px line in which the active tab is also the address: it shows the site, and a click opens the full address. The field searches, suggests, completes known sites and has "Paste and go". There are bookmarks (Ctrl+D, Ctrl+Shift+O), history (Ctrl+H), downloads straight to disk (Ctrl+J) that open with a click if their type is harmless, find in page, zoom, full screen (F11). A new tab is the logo with the address field under it. Tabs have site icons and follow the hand when dragged. Among many tabs, switching doesn't move the others, and a closed tab comes back with its history and place on the page. The whole bar works from the keyboard. Right-click menus show the shortcuts. On a touchpad, two fingers sideways go back and forward, and Ctrl with two fingers zooms, sharp at every step. Settings (Ctrl+,) hold the search engine, what opens at the start (the last tabs too), colours, default zoom, the downloads folder and deleting history or site data. The interface and pages that support it follow the system's dark mode. There is no separate title bar: the browser's own bar moves the window and a double click maximizes it. The interface is an HTML page drawn by the same engine.
 - **Your data** stays in `~/.local/share/rustafari`, unencrypted but readable only by you. The environment variables `RUSTAFARI_DATA` and `RUSTAFARI_DOWNLOADS` change the folders.
-- **Signing in:** forms, tokens, sign-in through another site by redirect or in a small window, compared with Chrome step by step on a local server. No real account has been tried yet.
+- **Signing in:** forms, tokens, sign-in through another site by redirect or in a small window, compared with Chrome step by step on a local server. No real account has been tried yet. Routers and other servers with HTTP Basic get a question of our own; the login stays in memory and no page of another site can use it.
 - **A busy page still moves:** the wheel, arrow keys and areas inside the page scroll while its scripts run and while it is laid out.
 - **Crashes:** a bug in the engine closes only the page that caused it. Running out of stack is the exception and still ends the whole program.
 
@@ -167,13 +167,13 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 
 - rounded window corners
 - calm news portals: wp.pl, gazeta.pl and onet.pl, their consent windows included, scroll at a median of about 17 ms between frames while their scripts run, but some frames take over 20 ms: 4% on wp.pl, 9% on gazeta.pl and 7% on onet.pl (five rides each on a computer busy with other work, 25 December 2026). A scrolled page is shown before its scripts hear about it, so what they change on scroll comes one frame later. The longest stop in 15 rides over five portals was 94 ms, where it had been 388. Onet.pl sometimes loads for over 15 s, and its pictures come late then. At rest wp.pl uses about a quarter of a core for its snow (Chrome without a GPU: two thirds)
-- short script tasks: the consent window of gazeta.pl runs two of them of 0.7 to 1 s each (1.7 to 2.6 s for the longest before 25 December 2026), and clicks on the page wait until they are done
+- short script tasks: the consent window of gazeta.pl runs two of them of 0.4 to 1 s each (1.7 to 2.6 s for the longest before 25 December 2026), and clicks on the page wait until they are done
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
 - YouTube plays only the first minute of a film: then its server asks for a proof that we are a browser it knows, and we don't work around that. Films under DRM don't play at all. Films aren't decoded on the graphics card: a 1080p film at 60 frames a second takes about one processor core and a 720p one at 30 about a quarter, decoder included
-- saved passwords, passkeys, HTTP Basic (the password box of routers), and calling functions of the window that opened this one
+- saved passwords, passkeys, `Digest` sign-in, and calling functions of the window that opened this one
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
-- in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, synchronous `XMLHttpRequest` and context menus
+- in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
@@ -233,7 +233,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 32.1 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 32.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
