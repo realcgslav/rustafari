@@ -522,7 +522,8 @@ struct Counter {
 pub struct Changes {
     /// Elements to look at again. The ones inside them come out as before.
     pub nodes: HashSet<NodeId>,
-    /// Elements to look at again with everything inside.
+    /// Elements to look at again with everything inside. Among them have to be those that came from another place, because
+    /// other rules can reach into them there.
     pub deep: HashSet<NodeId>,
     /// Whether only their styles could have changed, and not what is in them.
     pub looks: bool,

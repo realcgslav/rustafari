@@ -91,7 +91,7 @@ fn run(seeds: std::ops::Range<u64>, rounds: usize, sort: Sort) {
         }
     }
     println!("{laid} of {boxes} laid out, {inside} changes stayed inside an element");
-    assert!(sort != Sort::Closed || inside > 50, "{inside}");
+    assert!(sort != Sort::Closed || given("SEEDS").is_some() || inside > 50, "{inside}");
     assert!(sort != Sort::Usual || given("SEEDS").is_some() || laid * 2 < boxes, "{laid} of {boxes}");
 }
 

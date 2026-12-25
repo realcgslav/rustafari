@@ -165,6 +165,7 @@ fn change(doc: &mut Document, r: &mut Random, sort: Sort, seen: &mut Changes) {
         8 if !body && !doc.contains(n, m) => {
             note(doc.parent(n).unwrap(), false);
             note(m, false);
+            note(n, true);
             doc.detach(n);
             doc.append(m, n);
         }

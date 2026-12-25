@@ -121,6 +121,18 @@ fn uklad_fragmentu() {
     hover(&format!("{table} td:hover{{font-size:20px}}"), html);
 }
 
+/// One change stays in its element and another turns out to need the whole page, where it makes no difference.
+/// The whole page is then equal to the tree at hand, but not to what was painted.
+#[test]
+fn half_done_changes_are_not_only_colours() {
+    let css = ".t{text-box:trim-both cap alphabetic} b{position:absolute;top:50px;left:0} section{width:80px;height:60px;overflow:hidden} .r:hover section{color:black}";
+    let html = "<div class=r><i id=x>x</i> <b>one <u>u</u></b><div class=t><section>two</section></div></div>";
+    assert_eq!(hover(css, html), Some(0));
+    for one in ["u{letter-spacing:9px}", "i{color:red}", "b{color:red}"] {
+        assert_eq!(hover(&format!("{css} .r:hover {one}"), html), None, "{one}");
+    }
+}
+
 /// Zwykły blok, który nie zmienia rozmiaru, też układa się sam. Marginesy i elementy pływające sięgają poza niego.
 #[test]
 fn uklad_zwyklego_bloku() {

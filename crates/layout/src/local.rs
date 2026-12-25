@@ -123,7 +123,13 @@ pub(crate) fn patch(tree: &mut Tree, ask: &mut crate::Ask, changes: &Changes) ->
     let mut anew = Vec::new();
     for p in parts {
         match relay(tree, ask, &p) {
-            None => return false,
+            None => {
+                if !painted.is_empty() || !anew.is_empty() {
+                    // Part of the changes is already in the tree, so equal to the new one it is still not what was painted.
+                    tree.torn = tree.torn.or(Some(tree.root));
+                }
+                return false;
+            }
             // Only colours can be changed in the finished commands.
             Some(Some(list)) if list.iter().all(|(id, old)| old.same_but_ink(&tree.boxes[*id].style)) => painted.extend(list),
             Some(Some(_)) => anew.push(p.id),
@@ -138,8 +144,9 @@ pub(crate) fn patch(tree: &mut Tree, ask: &mut crate::Ask, changes: &Changes) ->
 fn divide(tree: &Tree, ask: &mut crate::Ask, changes: &Changes) -> Option<(Vec<Part>, Changes)> {
     let doc = ask.doc;
     let mut open: FastMap<NodeId, Id> = FastMap::default();
-    // For what has left the document, the place it left is among the changes.
-    let paths: Vec<(NodeId, bool, Vec<NodeId>)> = changes.nodes.iter().map(|&n| (n, false)).chain(changes.deep.iter().map(|&n| (n, true))).filter(|c| doc.is_connected(c.0)).map(|(n, deep)| (n, deep, std::iter::once(n).chain(doc.flat_ancestors(n)).collect())).collect();
+    // For what has left the document, the place it left is among the changes. In the same order every time, or a fault would come and go.
+    let mut paths: Vec<(NodeId, bool, Vec<NodeId>)> = changes.nodes.iter().map(|&n| (n, false)).chain(changes.deep.iter().map(|&n| (n, true))).filter(|c| doc.is_connected(c.0)).map(|(n, deep)| (n, deep, std::iter::once(n).chain(doc.flat_ancestors(n)).collect())).collect();
+    paths.sort_unstable_by_key(|p| p.0.index());
     let wanted: HashSet<NodeId> = paths.iter().flat_map(|p| &p.2).copied().collect();
     for (i, b) in tree.boxes.iter().enumerate() {
         if let Some(n) = b.node.filter(|n| !matches!(b.kind, Kind::Text(_)) && wanted.contains(n)) {
