@@ -29,7 +29,7 @@ static CHUNKS: &[Chunk] = &[
         "rectList layoutTick"
     ),
     chunk!("svg.js", "SVGAnimatedString SVGLength SVGAnimatedLength SVGAnimatedRect SVGTransform SVGTransformList SVGAnimatedTransformList", "svgValue svgCall"),
-    chunk!("location.js", "URL URLSearchParams Location history History", "location hyperlink navigate historyStep importMap importResolve"),
+    chunk!("location.js", "URL URLSearchParams Location history History", "uuid location hyperlink navigate historyStep importMap importResolve"),
     chunk!("console.js", "", "inspect"),
     chunk!(
         "window.js",
@@ -52,6 +52,7 @@ Lock LockManager Scheduler scheduler",
     ),
     chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports"),
     chunk!("socket.js", "WebSocket", ""),
+    chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
     chunk!("idb.js", "indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory", ""),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),

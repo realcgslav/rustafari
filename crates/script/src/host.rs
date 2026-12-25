@@ -5,7 +5,7 @@ use rf_css::Style;
 use rf_net::{Response, Url};
 use rf_render::{Picture, Surface};
 use rf_text::Fonts;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// Zmiana drzewa, po której strona może wymagać przeliczenia.
 #[derive(Clone, Debug)]
@@ -98,6 +98,8 @@ pub struct Fetch {
     pub body: Vec<u8>,
     /// Czy odpowiedź z innego serwera wymaga jego zgody (CORS).
     pub cors: bool,
+    /// Whether only the server asked may answer, so that a redirect to another one is an error.
+    pub stay: bool,
     /// Skrypt blokujący parser jest ważniejszy niż reszta.
     pub urgent: bool,
 }
@@ -208,6 +210,14 @@ pub trait Host {
     /// Nazwa miejsca na `localStorage`. `None`, gdy strona nie może nic zapisywać.
     fn place(&self) -> Option<String> {
         self.url().is_http().then(|| self.url().origin())
+    }
+    /// The network for a worker that the page starts at this address. `None` when it can't have workers.
+    fn net(&self, _worker: &Url) -> Option<Arc<dyn crate::Net>> {
+        None
+    }
+    /// Wakes the loop that calls [`crate::Runtime::work`], from any thread.
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(|| {})
     }
     /// Środowisko skryptów strony, jeśli już powstało.
     fn runtime(&self) -> Option<crate::Runtime> {

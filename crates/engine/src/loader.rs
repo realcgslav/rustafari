@@ -7,6 +7,7 @@ use crate::{
 use image::{ImageDecoder, metadata::Orientation};
 use rf_net::{Cancel, Client, Rank, Request, Response, Sink, Url};
 use rf_render::{Photo, Pixels, shrink};
+use rf_script::{Fetch, Net, Reply};
 use std::{
     collections::{HashMap, VecDeque},
     io::Cursor,
@@ -45,6 +46,8 @@ pub enum Done {
     Download(Arc<Download>),
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
     FontsLate,
+    /// A worker left mail for some page of the tab, so its scripts have something to do.
+    Mail,
 }
 
 /// Obraz tuż po pobraniu, jeszcze bez pikseli. Scena z SVG powstaje na głównym wątku, bo potrzebuje fontów.
@@ -93,6 +96,8 @@ pub enum Job {
     Font(Url, String),
     /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
     Fetch { id: u64, request: Request, urgent: bool },
+    /// The same for a worker, which takes the answer by itself.
+    Direct { id: u64, request: Request, done: Box<dyn FnOnce(Reply) + Send> },
     /// Something the page will need in a moment.
     Ahead(Ahead),
     /// Obraz i zmniejszenie, jak w `Photo::level`.
@@ -302,18 +307,11 @@ impl Loader {
         Some(d)
     }
 
-    /// Porzuca prace strony: czekające znikają, a trwające pobrania się przerywają. Ich wyniki już nie przyjdą.
     pub fn cancel(&self, page: u64) {
-        let mut q = self.shared.queue.lock().unwrap();
-        q.forget(page);
-        let cancel = q.pages.remove(&page);
-        drop(q);
-        cancel.iter().for_each(|c| c.cancel());
+        self.shared.cancel(page);
     }
-
-    /// Porzuca żądanie skryptu, o ile jeszcze nie wyszło.
     pub(crate) fn abort(&self, page: u64, fetch: u64) {
-        self.shared.queue.lock().unwrap().urgent.retain(|t| t.page != page || !matches!(t.job, Job::Fetch { id, .. } if id == fetch));
+        self.shared.abort(page, fetch);
     }
 
     /// Opens a line for messages. It has a thread of its own, because it lasts as long as the page.
@@ -335,12 +333,23 @@ impl Loader {
         &self.shared.client
     }
 
-    /// `from` to adres strony, która zamawia, a `within` stron, w których jest osadzona.
     pub(crate) fn push(&self, page: u64, from: &Url, within: &Arc<[Url]>, job: Job) {
-        let mut q = self.shared.queue.lock().unwrap();
-        let cancel = q.pages.entry(page).or_default().clone();
-        q.put(Task { page, from: from.clone(), within: within.clone(), job, cancel });
-        self.shared.staff(&mut q);
+        self.shared.push(page, from, within, job);
+    }
+
+    /// What a worker calls when it has something for the pages of the tab.
+    pub(crate) fn waker(&self, page: u64) -> Arc<dyn Fn() + Send + Sync> {
+        let shared = self.shared.clone();
+        Arc::new(move || {
+            if shared.tx.send(Event { page, done: Done::Mail }).is_ok() {
+                (shared.wake)();
+            }
+        })
+    }
+
+    /// The network for a worker started by the page at `from`.
+    pub(crate) fn net(&self, from: &Url, within: &Arc<[Url]>, worker: &Url) -> Arc<dyn Net> {
+        Arc::new(Line::new(self.shared.clone(), from, within, worker))
     }
 
     /// Wysyła zdarzenie po czasie `delay`.
@@ -355,7 +364,67 @@ impl Loader {
     }
 }
 
+/// The network of one worker. Its requests have a page number of their own, so they end with it and not with the page.
+struct Line {
+    shared: Arc<Shared>,
+    page: u64,
+    from: Url,
+    within: Arc<[Url]>,
+}
+
+impl Line {
+    fn new(shared: Arc<Shared>, from: &Url, within: &Arc<[Url]>, worker: &Url) -> Line {
+        // A script from `blob:` speaks for the page that made it.
+        let from = if worker.is_http() { worker } else { from };
+        Line { shared, page: crate::page::number(), from: from.clone(), within: within.clone() }
+    }
+}
+
+impl Net for Line {
+    fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>) {
+        if !(f.url.is_http() || f.url.scheme == "data" || f.url.scheme == "file" && self.from.scheme == "file") {
+            return done(Err("Failed to fetch".into()));
+        }
+        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: self.within.clone(), ..Request::part(f.url, &self.from) };
+        self.shared.push(self.page, &self.from, &self.within, Job::Direct { id: f.id, request, done });
+    }
+    fn abort(&self, id: u64) {
+        self.shared.abort(self.page, id);
+    }
+    fn fork(&self, worker: &Url) -> Arc<dyn Net> {
+        Arc::new(Line::new(self.shared.clone(), &self.from, &self.within, worker))
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.shared.cancel(self.page);
+    }
+}
+
 impl Shared {
+    /// Drops the work of a page: what waits disappears and running downloads are interrupted. Their results won't come.
+    fn cancel(&self, page: u64) {
+        let mut q = self.queue.lock().unwrap();
+        q.forget(page);
+        let cancel = q.pages.remove(&page);
+        drop(q);
+        cancel.iter().for_each(|c| c.cancel());
+    }
+
+    /// Drops a request of a script, unless it has gone out.
+    fn abort(&self, page: u64, fetch: u64) {
+        self.queue.lock().unwrap().urgent.retain(|t| t.page != page || !matches!(t.job, Job::Fetch { id, .. } | Job::Direct { id, .. } if id == fetch));
+    }
+
+    /// `from` is the address of the page that asks, and `within` those of the pages it is embedded in.
+    fn push(self: &Arc<Self>, page: u64, from: &Url, within: &Arc<[Url]>, job: Job) {
+        let mut q = self.queue.lock().unwrap();
+        let cancel = q.pages.entry(page).or_default().clone();
+        q.put(Task { page, from: from.clone(), within: within.clone(), job, cancel });
+        self.staff(&mut q);
+    }
+
     fn pick(&self, q: &Queue) -> Option<Pick> {
         q.pick(|url| self.client.many(url))
     }
@@ -480,6 +549,13 @@ impl Shared {
                 Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
             Job::Fetch { id, request, .. } => Done::Fetch { id, reply: self.client.send(request, &cancel).map_err(|e| e.to_string()) },
+            Job::Direct { request, done, .. } => {
+                let reply = self.client.send(request, &cancel).map_err(|e| e.to_string());
+                if !cancel.cancelled() {
+                    done(reply);
+                }
+                return None;
+            }
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, cors) => {
                 let r = send(Request { rank: Rank::Late, cors, ..part(url.clone()) });

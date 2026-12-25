@@ -1849,6 +1849,42 @@ bbc.com got no better in its rare long stops: 605 ms in one round, and in an ear
 
 **What is left.** Layout, a step of the garbage collector, parsing and long native calls such as `querySelectorAll` can't be interrupted, and they make up the worst waits. While a script runs, the keyboard doesn't scroll and the page isn't told about the wheel. A canvas that covers the window behind everything, like the snow on wp.pl, still repaints the whole window in every frame.
 
+## 100. Web Workers: a thread with its own engine for a quarter of a megabyte
+
+**The question.** Pages that move their work to a worker didn't work at all: the Prettier playground stayed at "Loading…". The usual way costs a lot: an idle worker takes 2.5 MB in Chromium and 1.4 MB in Firefox.
+
+**What was done.**
+
+- *A worker is a thread with its own script engine and loop.* Its environment is the one of a page with other names and an empty document, so there is one implementation of timers, `fetch`, `Blob` and events. What a worker doesn't use isn't loaded into it, as in a page.
+- *A message is taken apart into plain data* that belongs to no engine, and put together by the receiver. `structuredClone`, ports, windows and workers use the same code.
+- *A port knows where its other end is.* Within one tab a message goes straight to the queue of the receiver, and between threads through a box with a lock. Only the first message in an empty box wakes the receiver, which then takes all of them.
+- *The network goes past the page.* A worker asks the loader directly, so a page busy with a script doesn't hold up the requests of its workers.
+- *A page without workers pays nothing:* 44.4 million instructions for a small page before and now, and 25.2 to 25.9 MB in both builds.
+
+**Measured** on the same computer, with other work running on it. Chromium 159 and Firefox ran without a window, ours through `--drive`.
+
+| | Rustafari | Chromium | Firefox |
+|---|---|---|---|
+| Memory for each of 100 idle workers | 0.24 MB | 2.5 MB | 1.4 MB |
+| 100 workers started and answering | 46, 51 ms | 572, 675 ms | 535, 504 ms |
+| One worker started and answering | 8, 11 ms | 61 ms | 330 ms |
+| A short message there and back | 78, 81 µs | 183 µs | 326 µs |
+| 50,000 small objects there and back | 235, 236 ms | 323 ms | 372 ms |
+| `structuredClone` of the same, median of 20 | 148 to 152 ms | 147 ms | 194 ms |
+
+The times of the other two come from single runs, and the load of the computer changed between runs, so only the large differences mean something. The memory was measured twice for each browser, with the same result within 15 MB for the whole browser.
+
+**Tests.** WPT `workers`: 792 of 1105 subtests, `webmessaging`: 280 of 308. Most of the missing ones in `workers` need `SharedWorker`. Among live pages the Prettier playground now formats code, and the Ace and Monaco editors run their workers.
+
+**Found on the way.**
+
+- Arrays that came out of `structuredClone` kept their elements as named properties, so every later use of them was slow. Now they are ordinary dense arrays. The copying itself got little quicker: the whole test page takes 9% fewer instructions, and its time is the same.
+- `watch` of the window driver slept through everything that came from the background. The first measurements gave 2 ms for a message there and back, and one start of 20 workers took over a second. Both were errors of the tool, not of the browser.
+
+**What doesn't work.** `SharedWorker`, `OffscreenCanvas` and `ImageBitmap` in a worker (sending one throws `DataCloneError`), and `requestAnimationFrame` there. The PDF.js viewer starts, but needs `ReadableStream`, which comes next.
+
+**What got worse:** the program grew by 210 KB.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

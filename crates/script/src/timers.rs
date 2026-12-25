@@ -1,12 +1,14 @@
 //! Zegary, klatki i kolejka zadań.
 
 use crate::{
-    frames::{self, Letter},
+    host::Reply,
+    messages::{self, Letter, Load},
     world::{R, world},
 };
 use rf_js::{Args, Value, Vm};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
+    sync::Arc,
     time::Duration,
 };
 
@@ -36,7 +38,14 @@ pub(crate) struct Timers {
 
 enum Task {
     Call(Value, Vec<Value>),
+    /// A message to the window.
     Mail(Letter),
+    /// Something waits for the port with this number.
+    Parcel(u32),
+    /// A message to a channel, with the origin of the sender.
+    Cast(u32, Load, Arc<str>),
+    /// An answer to a request that needed no network.
+    Reply(u64, Reply),
 }
 
 /// Więcej zegarów naraz nie potrzebuje żadna strona.
@@ -66,18 +75,18 @@ impl Timers {
     pub fn mail(&mut self, l: Letter) {
         self.tasks.push_back(Task::Mail(l));
     }
-    /// Zaległe wiadomości wracają przed resztę.
-    pub fn mail_first(&mut self, list: Vec<Letter>) {
-        list.into_iter().rev().for_each(|l| self.tasks.push_front(Task::Mail(l)));
+    pub fn parcel(&mut self, port: u32) {
+        self.tasks.push_back(Task::Parcel(port));
     }
-    /// Zabiera wiadomości do portu, który przechodzi na inną stronę.
-    pub fn take_mail(&mut self, port: Value) -> Vec<Letter> {
-        let (mine, rest): (Vec<Task>, Vec<Task>) = std::mem::take(&mut self.tasks).into_iter().partition(|t| matches!(t, Task::Mail(l) if l.to == Some(port)));
-        self.tasks = rest.into();
-        mine.into_iter().filter_map(|t| if let Task::Mail(l) = t { Some(l) } else { None }).collect()
+    /// Parcels that waited for a port go ahead of the rest.
+    pub fn parcels_first(&mut self, port: u32, n: usize) {
+        (0..n).for_each(|_| self.tasks.push_front(Task::Parcel(port)));
     }
-    pub fn letters(&self) -> impl Iterator<Item = &Letter> {
-        self.tasks.iter().filter_map(|t| if let Task::Mail(l) = t { Some(l) } else { None })
+    pub fn reply(&mut self, id: u64, r: Reply) {
+        self.tasks.push_back(Task::Reply(id, r));
+    }
+    pub fn cast(&mut self, channel: u32, load: Load, origin: Arc<str>) {
+        self.tasks.push_back(Task::Cast(channel, load, origin));
     }
     /// Za ile trzeba tu wrócić.
     pub fn wait(&self, now: f64) -> Option<Duration> {
@@ -158,7 +167,10 @@ pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
     let next = w.timers.borrow_mut().tasks.pop_front();
     match next {
         Some(Task::Call(f, args)) => return crate::enter(vm, |vm| vm.call(f, Value::UNDEFINED, &args).map(drop)).map(|_| true),
-        Some(Task::Mail(l)) => return frames::deliver(vm, l).map(|_| true),
+        Some(Task::Mail(l)) => return messages::deliver(vm, l).map(|_| true),
+        Some(Task::Parcel(port)) => return messages::receive(vm, port).map(|_| true),
+        Some(Task::Cast(channel, load, origin)) => return messages::heard(vm, channel, load, &origin).map(|_| true),
+        Some(Task::Reply(id, r)) => return crate::net::deliver(vm, id, r).map(|_| true),
         None => {}
     }
     let now = w.now();

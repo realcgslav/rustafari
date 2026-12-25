@@ -94,10 +94,11 @@
   delete URL.write;
   parts.forEach((k, i) => Object.defineProperty(URL.prototype, k, { get() { return read(this, i); }, set: i === ORIGIN ? undefined : function (v) { write(this, i, `${v}`); }, enumerable: true, configurable: true }));
   const blobs = $.blobs = new Map();
-  let blobCount = 0;
+  // Workers make addresses too, and all of them have to differ.
+  const uuid = () => Array.from($.random(16), (x, i) => (i === 4 || i === 6 || i === 8 || i === 10 ? '-' : '') + (i === 6 ? x & 15 | 64 : i === 8 ? x & 63 | 128 : x).toString(16).padStart(2, '0')).join('');
   Object.defineProperties(URL, {
-    createObjectURL: { value: function createObjectURL(b) { const u = `blob:${window.origin}/${(++blobCount).toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`; blobs.set(u, b); return u; }, writable: true, enumerable: true, configurable: true },
-    revokeObjectURL: { value: function revokeObjectURL(u) { blobs.delete(`${u}`); }, writable: true, enumerable: true, configurable: true }
+    createObjectURL: { value: function createObjectURL(b) { const u = `blob:${window.origin}/${uuid()}`; blobs.set(u, b); $.shareBlobs?.(u, b); return u; }, writable: true, enumerable: true, configurable: true },
+    revokeObjectURL: { value: function revokeObjectURL(u) { blobs.delete(`${u}`); $.shareBlobs?.(`${u}`); }, writable: true, enumerable: true, configurable: true }
   });
 
   // Części adresu odnośnika. Zły adres daje puste napisy.
@@ -218,5 +219,5 @@
   };
 
   $.brand(URL, URLSearchParams, Location, History);
-  return { URL, URLSearchParams, Location, History, location: new Location($), history: new History($), hyperlink, navigate, historyStep, importMap, importResolve };
+  return { uuid, URL, URLSearchParams, Location, History, location: new Location($), history: new History($), hyperlink, navigate, historyStep, importMap, importResolve };
 })

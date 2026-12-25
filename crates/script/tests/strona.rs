@@ -3,13 +3,55 @@
 use rf_css::State;
 use rf_dom::{Document, NodeId};
 use rf_net::{Response, Url};
-use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Note, Runtime, Shared, Travel};
+use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Net, Note, Reply, Runtime, Shared, Travel};
 use std::{
     cell::RefCell,
     collections::HashMap,
     rc::{Rc, Weak},
+    sync::Arc,
     time::Duration,
 };
+
+/// Files of the server by their paths. The rest is 404.
+#[derive(Clone, Default)]
+struct Files(Arc<HashMap<String, String>>);
+
+impl Files {
+    /// A file `-> address` sends elsewhere. Unlike the real client, this one doesn't stop at another server.
+    fn answer(&self, mut f: Fetch) -> Reply {
+        if let Some(to) = self.0.get(&f.url.path).and_then(|b| b.strip_prefix("-> ")) {
+            f.url = Url::parse(to).unwrap();
+        }
+        let path = f.url.path.split('?').next().unwrap();
+        match self.0.get(path) {
+            _ if f.url.host == "down.example" => Err("no connection".into()),
+            // The HTTP client asks another server for permission.
+            _ if f.url.host == "closed.example" && f.cors => Err("no permission".into()),
+            Some(body) => {
+                let kind = if path.ends_with("js") { "text/javascript" } else { "text/plain" };
+                let headers = vec![("Content-Type".into(), kind.into()), ("Access-Control-Allow-Origin".into(), "*".into())];
+                let body = body.replace("$BODY", &format!("{} {}", f.method, String::from_utf8_lossy(&f.body)));
+                Ok(Response { url: f.url, status: 200, headers, body: body.into_bytes().into() })
+            }
+            None => Ok(Response { url: f.url, status: 404, headers: vec![], body: Vec::new().into() }),
+        }
+    }
+}
+
+impl Net for Files {
+    fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>) {
+        if f.url.path == "/bug.js" {
+            // Like a panic, but it prints nothing.
+            std::panic::resume_unwind(Box::new("on purpose"));
+        }
+        let me = self.clone();
+        std::thread::spawn(move || done(me.answer(f)));
+    }
+    fn abort(&self, _: u64) {}
+    fn fork(&self, _: &Url) -> Arc<dyn Net> {
+        Arc::new(self.clone())
+    }
+}
 
 /// Strona w pamięci: dokument, fokus i odpowiedzi serwera.
 struct Page {
@@ -26,6 +68,7 @@ struct Page {
     run: Option<Runtime>,
     /// Whether the user has just done something.
     user: bool,
+    files: Files,
 }
 
 /// Okno karty bez ramek.
@@ -63,13 +106,16 @@ impl Frame for Window {
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None, user: true }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None, user: true, files: Files::default() }
     }
 }
 
 impl Host for Page {
     fn frame(&self) -> Option<Rc<dyn Frame>> {
         Some(self.window.upgrade()?)
+    }
+    fn net(&self, _: &Url) -> Option<Arc<dyn Net>> {
+        Some(Arc::new(self.files.clone()))
     }
     fn runtime(&self) -> Option<Runtime> {
         self.run.clone()
@@ -241,6 +287,8 @@ fn load_into(page: Page, html: &str, files: &HashMap<&str, String>) -> Tab {
     let page = Rc::new(RefCell::new(page));
     let window = Rc::new(Window(Rc::downgrade(&page)));
     page.borrow_mut().window = Rc::downgrade(&window);
+    let files = Files(Arc::new(files.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()));
+    page.borrow_mut().files = files.clone();
     let agent = Agent::new(false);
     agent.attach(page.clone());
     let run = page.borrow().run.clone().unwrap();
@@ -257,21 +305,12 @@ fn load_into(page: Page, html: &str, files: &HashMap<&str, String>) -> Tab {
         let quiet = all.is_empty() && steps.is_empty();
         // Odpowiedzi przychodzą w odwrotnej kolejności, żeby wykryć błędy szeregowania.
         for f in all.into_iter().rev() {
-            let reply = match files.get(&*f.url.path) {
-                _ if f.url.host == "down.example" => Err("brak połączenia".into()),
-                // Zgodę obcego serwera sprawdza klient HTTP.
-                _ if f.url.host == "closed.example" && f.cors => Err("brak zgody serwera".into()),
-                Some(body) => {
-                    let mut headers = vec![("Content-Type".to_owned(), if f.url.path.ends_with("js") { "text/javascript" } else { "text/plain" }.to_owned())];
-                    headers.push(("Access-Control-Allow-Origin".into(), "*".into()));
-                    Ok(Response { url: f.url, status: 200, headers, body: body.replace("$BODY", &format!("{} {}", f.method, String::from_utf8_lossy(&f.body))).into_bytes().into() })
-                }
-                None => Ok(Response { url: f.url, status: 404, headers: vec![], body: Vec::new().into() }),
-            };
-            run.deliver(f.id, reply);
+            let id = f.id;
+            run.deliver(id, files.answer(f));
         }
         match wait {
-            None if quiet && !run.wants_frame() => break,
+            None if quiet && !run.wants_frame() && !run.has_workers() && run.wait().is_none() => break,
+            None if quiet => std::thread::sleep(Duration::from_millis(1)),
             Some(t) => std::thread::sleep(t.min(Duration::from_millis(20))),
             None => {}
         }
@@ -301,7 +340,7 @@ fn strony() {
         let files = parts.filter_map(|p| p.split_once('\n')).map(|(k, v)| (k, v.trim_end().to_owned())).collect();
         let t = load(&html, &files);
         let name = path.file_name().unwrap().to_string_lossy();
-        let log: Vec<_> = t.run.take_log().into_iter().filter(|l| !(l.contains("celowy") || l.contains("brak"))).collect();
+        let log: Vec<_> = t.run.take_log().into_iter().filter(|l| !(l.contains("celowy") || l.contains("brak") || l.contains("no connection") || l.contains("no permission"))).collect();
         if !log.is_empty() {
             bad += &format!("{name}: konsola\n  {}\n", log.join("\n  "));
         }
@@ -359,6 +398,79 @@ fn answers_of_observers_survive_a_collection() {
     t.run.frame(t.run.clock());
     t.agent.set_gc_stress(false);
     assert_eq!(t.run.eval("[seen, bad].join()"), Ok("2000,0".into()), "{:?}", t.run.take_log());
+}
+
+/// A page that goes away takes its workers with it, also one that never stops.
+#[test]
+fn workers_end_with_the_page() {
+    let t = load("", &HashMap::new());
+    let made = "w = new Worker(URL.createObjectURL(new Blob(['postMessage(1); for (;;);']))); w.onmessage = () => { w.came = true; }; ''";
+    t.run.eval(made).unwrap();
+    while t.run.eval("!!w.came").unwrap() == "false" {
+        t.run.work(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // Every worker holds a copy of the network of its page.
+    let files = t.page.borrow().files.0.clone();
+    assert_eq!(Arc::strong_count(&files), 3);
+    t.run.leave();
+    let start = std::time::Instant::now();
+    while Arc::strong_count(&files) > 2 {
+        assert!(start.elapsed() < Duration::from_secs(5), "the worker still runs");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// More workers fall over than may live at once, and each of them says so and leaves its place free.
+#[test]
+fn workers_that_fall_over() {
+    let code = "said = 0; left = 300; (function next() {
+        if (left-- === 0) { const w = new Worker('/good.js'); w.onmessage = (e) => { said += ' ' + e.data; w.terminate(); }; return; }
+        const w = new Worker('/bug.js');
+        w.onerror = (e) => { e.preventDefault(); if (/browser/.test(e.message)) said++; next(); };
+    })()";
+    let t = load(&format!("<script>{code}</script>"), &HashMap::from([("/good.js", "postMessage('works')".into())]));
+    assert_eq!(t.run.eval("said"), Ok("300 works".into()), "{:?}", t.run.take_log());
+}
+
+/// The stack of a worker is smaller than that of a page, and running out of it would end the whole program.
+#[test]
+fn deep_recursion_in_a_worker() {
+    let code = r#"
+        const nest = (n) => { let a = []; for (let i = 0; i < n; i++) a = [a]; return a; };
+        const deep = 200000, tries = {
+            call() { (function f() { f(); })(); },
+            method() { const o = { toString() { return `${o}`; } }; `${o}`; },
+            getter() { const o = { get a() { return this.a; } }; o.a; },
+            proxy() { let p = {}; for (let i = 0; i < deep; i++) p = new Proxy(p, {}); p.a; },
+            bound() { let f = () => 1; for (let i = 0; i < deep; i++) f = f.bind(); f(); },
+            sort() { (function f() { [2, 1].sort(f); })(); },
+            replace() { (function f() { 'a'.replace(/a/, f); })(); },
+            construct() { class A { constructor() { new this.constructor(); } } new A(); },
+            generator() { (function* f() { yield* f(); })().next(); },
+            evals() { (function f() { eval('f()'); })(); },
+            reflect() { (function f() { Reflect.apply(f, null, []); })(); },
+            join() { nest(deep).join(); },
+            flat() { nest(deep).flat(Infinity); },
+            stringify() { JSON.stringify(nest(deep)); },
+            parse() { JSON.parse('['.repeat(deep) + ']'.repeat(deep)); },
+            revive() { JSON.parse('['.repeat(1500) + ']'.repeat(1500), function f(k, v) { return JSON.parse('[1]', f); }); },
+            clone() { structuredClone(nest(deep)); },
+            post() { postMessage(nest(deep)); },
+            source() { (0, eval)('('.repeat(deep)); },
+            operators() { (0, eval)('1' + '+1'.repeat(deep)); },
+            arrows() { (0, eval)('a=>'.repeat(deep) + '1'); },
+            regexp() { new RegExp('('.repeat(deep) + ')'.repeat(deep)); },
+            match() { /^(?:(a)|b)*$/.test('ab'.repeat(deep)); },
+            event() { const t = new EventTarget(); t.addEventListener('a', () => t.dispatchEvent(new Event('a'))); t.dispatchEvent(new Event('a')); },
+            abort() { (function f() { const c = new AbortController(); c.signal.onabort = f; c.abort(); })(); },
+        };
+        const out = [];
+        for (const k in tries) { try { tries[k](); out.push(k); } catch (e) { out.push(e.name === 'RangeError' || e.name === 'SyntaxError' ? 'ok' : `${k} ${e}`); } }
+        postMessage([Object.keys(tries).length, ...out].join());"#;
+    let t = load("<script>const w = new Worker('/deep.js'); w.onmessage = (e) => { said = e.data; w.terminate(); }; w.onerror = (e) => { said = e.message; }</script>", &HashMap::from([("/deep.js", code.into())]));
+    // The last four need no deep stack, or their errors go to the console.
+    assert_eq!(t.run.eval("said.replaceAll('ok,', '')"), Ok("25,operators,match,event,abort".into()));
 }
 
 #[test]

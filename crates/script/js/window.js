@@ -82,7 +82,7 @@
     toJSON() { return Object.fromEntries([...Object.keys(this), 'duration', ...STAGES].map((k) => [k, this[k]])); }
   }
   STAGES.forEach((k, i) => Object.defineProperty(PerformanceNavigationTiming.prototype, k, { get: () => $.stages()[i], enumerable: true, configurable: true }));
-  let entries = [new PerformanceNavigationTiming($, { name: $.pageURL(), entryType: 'navigation', initiatorType: 'navigation', type: 'navigate', startTime: 0, ...Object.fromEntries([...BEFORE, ...SIZES].map((k) => [k, 0])) })];
+  let entries = !window.document ? [] : [new PerformanceNavigationTiming($, { name: $.pageURL(), entryType: 'navigation', initiatorType: 'navigation', type: 'navigate', startTime: 0, ...Object.fromEntries([...BEFORE, ...SIZES].map((k) => [k, 0])) })];
   const chosen = (f) => entries.filter(f).sort((a, b) => a.startTime - b.startTime);
   const observers = new Set();
   const push = (e) => {
@@ -200,7 +200,7 @@
       this.start();
     }
   }
-  const newPort = () => { const p = new MessagePort($); $.joinPorts(p); return p; };
+  const newPort = () => new MessagePort($);
   $.handlers(MessagePort.prototype, 'messageerror close');
   class MessageChannel {
     #a = new MessagePort($); #b = new MessagePort($);
@@ -253,8 +253,9 @@
     static requestPermission(f) { f?.('denied'); return Promise.resolve('denied'); }
     close() {}
   }
-  // Konstruktory elementów o innych nazwach niż ich interfejsy.
+  // Constructors of elements with names other than their interfaces. A worker has none.
   const factory = (name, tag, init) => {
+    if (!window.document) return;
     const F = { [name]: function (...a) { if (!new.target) throw new TypeError(`Failed to construct '${name}': Please use the 'new' operator`); const el = document.createElement(tag); init(el, a); return el; } }[name];
     F.prototype = window[{ img: 'HTMLImageElement', audio: 'HTMLAudioElement', option: 'HTMLOptionElement' }[tag]].prototype;
     return F;
@@ -273,6 +274,7 @@
   };
   const bar = { visible: true };
 
+  if (!window.document) { delete Performance.prototype.timing; delete Performance.prototype.navigation; }
   $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
   const navigator = new Navigator($);
   return {

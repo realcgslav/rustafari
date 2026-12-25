@@ -1,7 +1,7 @@
 //! `localStorage` and `sessionStorage`, and the records under `IndexedDB`.
 
 use crate::{
-    frames,
+    messages,
     iface::{self, Attr, Method},
     shelf::{self, Place},
     world::{R, arg_text, dom_err, world},
@@ -156,13 +156,13 @@ fn key_string(vm: &mut Vm, b: &[u8]) -> Value {
 fn db_get(vm: &mut Vm, a: Args) -> R {
     let k = key_bytes(vm, &a, 0)?;
     let b = records(vm)?.borrow().get(&k).map(<[u8]>::to_vec);
-    b.map_or(Ok(Value::UNDEFINED), |b| frames::thaw(vm, &b))
+    b.map_or(Ok(Value::UNDEFINED), |b| messages::thaw(vm, &b))
 }
 
 /// `$.dbPut(key, value, undo)`: without a value it removes the key. The old state goes to the end of the list `undo`.
 fn db_put(vm: &mut Vm, a: Args) -> R {
     let k = key_bytes(vm, &a, 0)?;
-    let v = if a.len() > 1 && !a.at(vm, 1).is_undefined() { Some(frames::freeze(vm, a.at(vm, 1))?) } else { None };
+    let v = if a.len() > 1 && !a.at(vm, 1).is_undefined() { Some(messages::freeze(vm, a.at(vm, 1))?) } else { None };
     let place = records(vm)?;
     if place.borrow().used() + v.as_ref().map_or(0, Vec::len) > DB_QUOTA {
         return Err(dom_err(vm, "QuotaExceededError", "The database takes too much space."));

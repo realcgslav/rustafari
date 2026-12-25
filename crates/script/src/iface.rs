@@ -133,6 +133,8 @@ plaintext rb rp rt rtc ruby s samp search section small strike strong sub summar
     Iface { name: "CSSStyleDeclaration", attrs: &[crate::style::ATTRS], methods: &[crate::style::METHODS], setup: Some(crate::style::setup), ..BASE },
     Iface { name: "Event", ctor: (1, events::new_event), attrs: &[events::ATTRS], methods: &[events::METHODS], consts: "NONE=0 CAPTURING_PHASE=1 AT_TARGET=2 BUBBLING_PHASE=3", ..BASE },
     Iface { name: "Window", parent: "EventTarget", ..BASE },
+    Iface { name: "WorkerGlobalScope", parent: "EventTarget", ..BASE },
+    Iface { name: "DedicatedWorkerGlobalScope", parent: "WorkerGlobalScope", ..BASE },
     Iface { name: "Storage", attrs: &[storage::ATTRS], methods: &[storage::METHODS], ..BASE },
 ];
 

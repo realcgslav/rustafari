@@ -319,10 +319,7 @@
       return a;
     }
     randomUUID() {
-      const b = $.random(16);
-      b[6] = b[6] & 15 | 64;
-      b[8] = b[8] & 63 | 128;
-      return b.toHex().replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+      return $.use('uuid')();
     }
   }
   if (!window.isSecureContext) { delete Crypto.prototype.subtle; delete Crypto.prototype.randomUUID; }

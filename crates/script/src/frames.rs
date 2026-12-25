@@ -5,13 +5,13 @@
 //! na co pozwala specyfikacja, więc nie trzeba niczego sprawdzać przy zwykłym dostępie do właściwości.
 
 use crate::{
-    canvas, Agent, Runtime, call_export, chunks, events,
+    Agent, Runtime, call_export, chunks, messages,
     host::{Frame, Host},
     window,
     world::{R, World, as_node, dom_err, part, world, wrap},
 };
 use rf_dom::{Document, NodeId};
-use rf_js::{Args, HostClass, Marker, ObjId, Packed, PropKey, Value, Vm};
+use rf_js::{Args, HostClass, ObjId, PropKey, Value, Vm};
 use rf_net::Url;
 use std::{cell::RefCell, rc::Rc};
 
@@ -21,6 +21,11 @@ pub(crate) type Page = Rc<RefCell<dyn Host>>;
 
 /// Zakłada środowisko skryptów strony. Jej okno zastępuje poprzednie okno tej samej ramki, o ile pochodzenie jest to samo.
 pub(crate) fn attach(vm: &mut Vm, agent: &Rc<Agent>, page: Page) -> Rc<World> {
+    attach_as(vm, agent, page, window::setup)
+}
+
+/// The same with another global object, which `setup` makes.
+pub(crate) fn attach_as(vm: &mut Vm, agent: &Rc<Agent>, page: Page, setup: fn(&mut Vm)) -> Rc<World> {
     let key = {
         let p = page.borrow();
         p.frame().map(|f| (f.id(), p.origin()))
@@ -34,7 +39,7 @@ pub(crate) fn attach(vm: &mut Vm, agent: &Rc<Agent>, page: Page) -> Rc<World> {
     let w = vm.in_realm(realm, |vm| {
         let w = Rc::new(World::new(vm, page.clone(), agent, realm));
         vm.set_host(w.clone());
-        vm.scope(window::setup);
+        vm.scope(setup);
         if let Some(k) = key {
             let h = vm.handle(vm.global());
             agent.windows.borrow_mut().insert(k, h);
@@ -109,7 +114,7 @@ pub(crate) fn switched(vm: &mut Vm, agent: &Rc<Agent>, f: &Rc<dyn Frame>) {
 }
 
 /// Ramka strony, o ile strona nadal w niej jest.
-fn frame(w: &World) -> Option<Rc<dyn Frame>> {
+pub(crate) fn frame(w: &World) -> Option<Rc<dyn Frame>> {
     w.host.borrow().frame()
 }
 
@@ -355,7 +360,7 @@ impl HostClass for Remote {
                 vm.replace_window(o, Rc::new(Place), Box::new(f));
                 Ok(o.into())
             })?,
-            "postMessage" => part(vm, this.into(), "postMessage", |vm| Ok(vm.native_fn("postMessage", 1, post_message).into()))?,
+            "postMessage" => part(vm, this.into(), "postMessage", |vm| Ok(vm.native_fn("postMessage", 1, messages::post_message).into()))?,
             "focus" => part(vm, this.into(), "focus", |vm| {
                 let g = vm.native_fn("focus", 0, |vm, a| {
                     remote(vm, a.this)?.focus();
@@ -449,503 +454,7 @@ pub(crate) fn embedded(w: &World) -> bool {
     frame(w).is_some_and(|f| f.parent().is_some())
 }
 
-// --- Wiadomości ---
-
-/// Obiekt przeglądarki rozłożony na czas drogi do innej strony.
-pub(crate) enum Thing {
-    Blob { bytes: Vec<u8>, kind: String, file: Option<(String, f64)> },
-    /// A `CryptoKey` as text.
-    Key(String),
-    /// Klasa i liczby do konstruktora.
-    Numbers(&'static str, Vec<f64>),
-    Exception(String, String),
-    Port(Value),
-    Pixels(u32, u32, Vec<u8>),
-    /// `ImageBitmap` albo `OffscreenCanvas`.
-    Canvas(&'static str, canvas::Moved),
-}
-
-/// Wiadomość w kolejce zadań strony.
-pub(crate) struct Letter {
-    /// Port albo kanał. Bez niego wiadomość dostaje okno.
-    pub to: Option<Value>,
-    data: Packed,
-    things: Vec<Thing>,
-    /// Przeniesione porty w kolejności z listy.
-    ports: Vec<Value>,
-    origin: String,
-    source: Option<Rc<dyn Frame>>,
-    /// Pochodzenie, które musi mieć odbiorca.
-    only: Option<String>,
-}
-
-impl Letter {
-    pub fn trace(&self, m: &mut Marker) {
-        self.to.iter().chain(&self.ports).for_each(|&v| m.value(v));
-        self.things.iter().for_each(|t| if let Thing::Port(v) = t { m.value(*v) });
-        self.data.trace(m);
-    }
-}
-
-pub(crate) fn clone_error(vm: &mut Vm) -> rf_js::Throw {
-    dom_err(vm, "DataCloneError", "The object could not be cloned.")
-}
-
-/// Rozkłada obiekt napisany w plikach JS. `None` oznacza zwykły obiekt strony.
-fn thing(vm: &mut Vm, o: ObjId, moved: &[Value], out: &mut Vec<Thing>) -> R<Option<usize>> {
-    const CLASSES: &[&str] = &["MessagePort", "CryptoKey", "File", "Blob", "FileList", "DOMRect", "DOMRectReadOnly", "DOMPoint", "DOMPointReadOnly", "DOMException", "ImageData", "ImageBitmap", "OffscreenCanvas"];
-    let w = world(vm);
-    let chain: Vec<ObjId> = std::iter::successors(vm.prototype(o), |&p| vm.prototype(p)).take(8).collect();
-    // Obiekt z samym `Object.prototype` należy do strony.
-    if chain.len() < 2 {
-        return Ok(None);
-    }
-    let ctors: Vec<(String, ObjId)> = w.exports.borrow().iter().filter_map(|(k, v)| Some((k.clone(), v.as_obj()?))).collect();
-    let known: Vec<String> = ctors.into_iter().filter(|c| vm.is_ctor(c.1.into()) && vm.get(c.1, w.keys.prototype).ok().and_then(Value::as_obj).is_some_and(|p| chain.contains(&p))).map(|c| c.0).collect();
-    let Some(&class) = CLASSES.iter().find(|c| known.iter().any(|k| k == *c)) else {
-        // Zdarzenia, `Headers` i inne obiekty przeglądarki nie dają się kopiować.
-        let ours = !known.is_empty() || w.ifaces.borrow().iter().flatten().any(|i| chain.contains(&i.1));
-        return if ours { Err(clone_error(vm)) } else { Ok(None) };
-    };
-    let num = |vm: &mut Vm, k: &str| -> R<f64> {
-        let k = vm.key(k);
-        let v = vm.get(o, k)?;
-        vm.to_number(v)
-    };
-    let t = match class {
-        "MessagePort" if moved.contains(&o.into()) => Thing::Port(o.into()),
-        "Blob" | "File" => {
-            let b = call_export(vm, "blobBytes", &[o.into()])?;
-            let bytes = b.as_obj().and_then(|b| vm.bytes(b)).unwrap_or_default().to_vec();
-            let mut text = |k: &str| -> R<String> {
-                let k = vm.key(k);
-                let v = vm.get(o, k)?;
-                vm.to_text(v)
-            };
-            let (kind, name) = (text("type")?, if class == "File" { Some(text("name")?) } else { None });
-            let file = name.map(|n| num(vm, "lastModified").map(|t| (n, t))).transpose()?;
-            Thing::Blob { bytes, kind, file }
-        }
-        "CryptoKey" => {
-            let t = call_export(vm, "keyData", &[o.into()])?;
-            Thing::Key(vm.to_text(t)?)
-        }
-        "DOMRect" | "DOMRectReadOnly" => Thing::Numbers(class, vec![num(vm, "x")?, num(vm, "y")?, num(vm, "width")?, num(vm, "height")?]),
-        "DOMPoint" | "DOMPointReadOnly" => Thing::Numbers(class, vec![num(vm, "x")?, num(vm, "y")?, num(vm, "z")?, num(vm, "w")?]),
-        "FileList" => Thing::Numbers(class, vec![]),
-        "DOMException" => {
-            let mut text = |k: &str| -> R<String> {
-                let k = vm.key(k);
-                let v = vm.get(o, k)?;
-                vm.to_text(v)
-            };
-            Thing::Exception(text("message")?, text("name")?)
-        }
-        "ImageBitmap" | "OffscreenCanvas" => {
-            let gone = moved.contains(&o.into());
-            if class == "OffscreenCanvas" && !gone {
-                return Err(clone_error(vm));
-            }
-            let Some(m) = canvas::lift(vm, o.into()).filter(|m| m.size != (0, 0) || class == "OffscreenCanvas") else { return Err(clone_error(vm)) };
-            if gone {
-                call_export(vm, "detach", &[o.into()])?;
-            }
-            Thing::Canvas(class, m)
-        }
-        "ImageData" => {
-            let k = vm.key("data");
-            let data = vm.get(o, k)?.as_obj().and_then(|d| vm.bytes(d)).unwrap_or_default().to_vec();
-            Thing::Pixels(num(vm, "width")? as u32, num(vm, "height")? as u32, data)
-        }
-        _ => return Err(clone_error(vm)),
-    };
-    out.push(t);
-    Ok(Some(out.len() - 1))
-}
-
-/// Składa obiekt przeglądarki z klas bieżącej strony.
-fn build(vm: &mut Vm, t: Thing, ports: &[(Value, Value)]) -> R {
-    let make = |vm: &mut Vm, class: &str, args: &[Value]| -> R {
-        let c = chunks::export(vm, class)?.as_obj().unwrap();
-        vm.construct(c, args, c).map(Value::from)
-    };
-    match t {
-        Thing::Port(p) => Ok(ports.iter().find(|x| x.0 == p).map_or(Value::NULL, |x| x.1)),
-        Thing::Numbers(class, list) => {
-            let args: Vec<Value> = list.into_iter().map(Value::num).collect();
-            make(vm, class, &args)
-        }
-        Thing::Exception(message, name) => {
-            let args = [vm.string(message), vm.string(name)];
-            make(vm, "DOMException", &args)
-        }
-        Thing::Pixels(w, h, data) => {
-            let data = vm.array_buffer(data);
-            call_export(vm, "imageData", &[data.into(), Value::num(w as f64), Value::num(h as f64)])
-        }
-        Thing::Canvas(class, m) => {
-            let size = [Value::num(m.size.0 as f64), Value::num(m.size.1 as f64)];
-            let o = call_export(vm, if class == "ImageBitmap" { "bitmap" } else { "offscreen" }, &size)?;
-            canvas::drop_in(vm, o, m);
-            Ok(o)
-        }
-        Thing::Key(text) => {
-            let text = vm.string(text);
-            call_export(vm, "keyOf", &[text])
-        }
-        Thing::Blob { bytes, kind, file } => {
-            let (bytes, kind) = (vm.uint8_array(bytes), vm.string(kind));
-            let (name, time) = file.map_or((Value::NULL, Value::ZERO), |(n, t)| (vm.string(n), Value::num(t)));
-            call_export(vm, "blobOf", &[bytes.into(), kind, name, time])
-        }
-    }
-}
-
-/// Przenoszone obiekty: tablica albo, gdzie wolno (`options`), także `{ transfer }`.
-fn transfer(vm: &mut Vm, v: Value, options: bool) -> R<Vec<Value>> {
-    let k = vm.well_known("iterator");
-    let list = match v.as_obj().filter(|_| options) {
-        Some(o) if vm.get(o, k)?.is_undefined() => {
-            let k = vm.key("transfer");
-            vm.get(o, k)?
-        }
-        None if options => return Ok(vec![]),
-        _ => v,
-    };
-    if list.is_undefined() {
-        return Ok(vec![]);
-    }
-    let list = vm.iterate(list)?;
-    let keys = Ports::of(vm);
-    for (i, &v) in list.iter().enumerate() {
-        if !v.is_object() {
-            return Err(vm.type_error("The transfer list contains a value that is not an object."));
-        }
-        let fits = canvas::loose(vm, v) || v.as_obj().is_some_and(|o| vm.is_buffer(o) || !vm.hidden(o, keys.home).is_undefined() && vm.hidden(o, keys.gone).is_undefined());
-        if !fits || list[..i].contains(&v) {
-            return Err(clone_error(vm));
-        }
-    }
-    Ok(list)
-}
-
-struct Load {
-    data: Packed,
-    things: Vec<Thing>,
-    ports: Vec<Value>,
-}
-
-/// Rozkłada wartość w realmie nadawcy.
-fn pack(vm: &mut Vm, data: Value, list: Vec<Value>) -> R<Load> {
-    if data.as_obj().is_none() && !data.is_symbol() && list.is_empty() {
-        return Ok(Load { data: Packed::plain(data), things: vec![], ports: vec![] });
-    }
-    let (buffers, ports): (Vec<Value>, Vec<Value>) = list.into_iter().partition(|v| v.as_obj().is_some_and(|o| vm.is_buffer(o)));
-    let buffers: Vec<ObjId> = buffers.into_iter().filter_map(Value::as_obj).collect();
-    let mut things = Vec::new();
-    let data = vm.pack(data, &buffers, &mut |vm, o| thing(vm, o, &ports, &mut things))?;
-    let ports: Vec<Value> = ports.into_iter().filter(|&p| !canvas::loose(vm, p)).collect();
-    let keys = Ports::of(vm);
-    ports.iter().filter_map(|p| p.as_obj()).for_each(|p| vm.set_hidden(p, keys.gone, true.into()));
-    Ok(Load { data, things, ports })
-}
-
-/// Składa wartość w realmie odbiorcy. Oddaje ją i nowe porty.
-fn unpack(vm: &mut Vm, load: Load) -> R<(Value, Vec<Value>)> {
-    let mut ports = Vec::new();
-    for p in load.ports {
-        ports.push((p, move_port(vm, p.as_obj().unwrap())?));
-    }
-    let mut things: Vec<Option<Thing>> = load.things.into_iter().map(Some).collect();
-    let v = vm.unpack(load.data, &mut |vm, i| build(vm, things[i].take().unwrap(), &ports))?;
-    Ok((v, ports.into_iter().map(|p| p.1).collect()))
-}
-
-const KEY: &[u8] = b"key";
-
-/// The bytes of a value for `IndexedDB`. Besides plain data only files and keys can be kept.
-pub(crate) fn freeze(vm: &mut Vm, v: Value) -> R<Vec<u8>> {
-    let load = pack(vm, v, vec![])?;
-    let mut out = Vec::new();
-    let mut put = |b: &[u8]| {
-        out.extend((b.len() as u32).to_le_bytes());
-        out.extend(b);
-    };
-    put(&load.data.bytes(vm));
-    for t in &load.things {
-        // Four fields each. The last one is the time of a file, nothing for other data, `KEY` for a key.
-        let four: [&[u8]; 4] = match t {
-            Thing::Blob { bytes, kind, file: None } => [bytes, kind.as_bytes(), b"", b""],
-            Thing::Blob { bytes, kind, file: Some((name, time)) } => [bytes, kind.as_bytes(), name.as_bytes(), &time.to_le_bytes()],
-            Thing::Key(text) => [text.as_bytes(), b"", b"", KEY],
-            _ => return Err(clone_error(vm)),
-        };
-        four.into_iter().for_each(&mut put);
-    }
-    Ok(out)
-}
-
-/// The value from [`freeze`], or `undefined` when the file it was in is damaged.
-pub(crate) fn thaw(vm: &mut Vm, bytes: &[u8]) -> R {
-    let mut rest = bytes;
-    let fields: Vec<&[u8]> = std::iter::from_fn(|| {
-        let (n, b) = rest.split_first_chunk::<4>()?;
-        let (field, b) = b.split_at_checked(u32::from_le_bytes(*n) as usize)?;
-        rest = b;
-        Some(field)
-    })
-    .collect();
-    let Some((data, files)) = fields.split_first() else { return Ok(Value::UNDEFINED) };
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    let mut things: Vec<Option<Thing>> = files.as_chunks().0.iter().map(|&[bytes, kind, name, time]| {
-        Some(if time == KEY { Thing::Key(text(bytes)) } else { Thing::Blob { bytes: bytes.to_vec(), kind: text(kind), file: time.try_into().ok().map(|t| (text(name), f64::from_le_bytes(t))) } })
-    }).collect();
-    let Some(data) = vm.packed(data) else { return Ok(Value::UNDEFINED) };
-    vm.unpack(data, &mut |vm, i| things.get_mut(i).and_then(Option::take).map_or(Ok(Value::NULL), |t| build(vm, t, &[])))
-}
-
-/// `structuredClone(wartość, { transfer })`.
-pub(crate) fn structured_clone(vm: &mut Vm, a: Args) -> R {
-    vm.need_args(&a, 1, "structuredClone' on 'Window")?;
-    let list = {
-        let o = a.at(vm, 1);
-        transfer(vm, o, true)?
-    };
-    let load = pack(vm, a.at(vm, 0), list)?;
-    unpack(vm, load).map(|x| x.0)
-}
-
-/// `okno.postMessage(dane, pochodzenie, transfer)` albo `postMessage(dane, { targetOrigin, transfer })`.
-pub(crate) fn post_message(vm: &mut Vm, a: Args) -> R {
-    // Nadawcą jest strona, której kod woła tę funkcję, a nie ta, do której funkcja należy.
-    let from = vm.caller_realm();
-    let to = vm.host_data::<Rc<dyn Frame>>(a.this).cloned();
-    let home = world(vm);
-    vm.in_realm(from, |vm| {
-        vm.need_args(&a, 1, "postMessage' on 'Window")?;
-        let me = world(vm);
-        let (second, third) = (a.at(vm, 1), a.at(vm, 2));
-        let options = second.as_obj().is_some();
-        let target = match second.as_obj() {
-            Some(o) => {
-                let k = vm.key("targetOrigin");
-                vm.get(o, k)?
-            }
-            None => second,
-        };
-        let target = if target.is_undefined() || target.is_null() && options { "/".to_owned() } else { vm.to_text(target)? };
-        let mine = me.host.borrow().origin();
-        let only = match &*target {
-            "*" => None,
-            "/" => Some(mine.to_string()),
-            t => match Url::parse(t) {
-                Some(u) => Some(u.origin()),
-                None => return Err(dom_err(vm, "SyntaxError", &format!("Failed to execute 'postMessage' on 'Window': Invalid target origin '{t}' in a call to 'postMessage'."))),
-            },
-        };
-        let list = if options {
-            let k = vm.key("transfer");
-            let v = vm.get(second.as_obj().unwrap(), k)?;
-            transfer(vm, v, false)?
-        } else {
-            transfer(vm, third, false)?
-        };
-        let load = pack(vm, a.at(vm, 0), list)?;
-        let target = match &to {
-            Some(f) => {
-                let page = f.page();
-                // Obca strona bez skryptów nie ma komu oddać wiadomości.
-                let r = page.borrow().runtime().and_then(|r| r.world());
-                r
-            }
-            None => Some(home),
-        };
-        if let Some(t) = target {
-            let letter = Letter { to: None, data: load.data, things: load.things, ports: load.ports, origin: shown(&mine).to_owned(), source: frame(&me), only };
-            t.timers.borrow_mut().mail(letter);
-        }
-        Ok(Value::UNDEFINED)
-    })
-}
-
-/// Oddaje wiadomość: okno albo port dostaje zdarzenie `message`.
-pub(crate) fn deliver(vm: &mut Vm, l: Letter) -> R<()> {
-    let w = world(vm);
-    if l.only.as_ref().is_some_and(|o| **o != *w.host.borrow().origin()) {
-        return Ok(());
-    }
-    let port = l.to.and_then(Value::as_obj);
-    if let Some(p) = port {
-        let keys = Ports::of(vm);
-        // Port mógł w międzyczasie wyjechać do innej strony albo jeszcze nie zacząć odbierać.
-        let channel = w.channels.borrow().iter().any(|c| c.1 == p.into());
-        if !vm.hidden(p, keys.gone).is_undefined() || vm.hidden(p, keys.home).is_undefined() && !channel {
-            w.parked.borrow_mut().push(l);
-            return Ok(());
-        }
-        if !vm.hidden(p, keys.waits).is_undefined() {
-            w.parked.borrow_mut().push(l);
-            return Ok(());
-        }
-    }
-    let Letter { data, things, ports, origin, source, .. } = l;
-    let source = match source {
-        Some(f) => window_of(vm, &f),
-        None if port.is_none() => vm.global().into(),
-        None => Value::NULL,
-    };
-    let target = port.map_or(vm.global().into(), Value::from);
-    let origin = vm.string(origin);
-    let (kind, data, ports) = match unpack(vm, Load { data, things, ports }) {
-        Ok((d, p)) => ("message", d, p),
-        Err(t) if t.is_termination() => return Err(t),
-        Err(_) => ("messageerror", Value::NULL, vec![]),
-    };
-    let ports = vm.array(ports);
-    events::fire(vm, target, "MessageEvent", kind, (false, false, true), &[("data", data), ("origin", origin), ("source", source), ("ports", ports.into())]).map(drop)
-}
-
-// --- Porty i kanały ---
-
-/// Ukryte pola portu. Porty jednej pary trzymają się nawzajem, więc żyją i znikają razem.
-struct Ports {
-    other: PropKey,
-    /// Numer strony, do której port należy.
-    home: PropKey,
-    /// Port wyjechał do innej strony.
-    gone: PropKey,
-    /// Port nie zaczął jeszcze odbierać.
-    waits: PropKey,
-}
-
-impl Ports {
-    fn of(vm: &mut Vm) -> Ports {
-        Ports { other: vm.private_key("port.other"), home: vm.private_key("port.home"), gone: vm.private_key("port.gone"), waits: vm.private_key("port.waits") }
-    }
-}
-
-fn home_of(vm: &mut Vm, port: ObjId) -> Option<Rc<World>> {
-    let k = Ports::of(vm);
-    let id = vm.hidden(port, k.home).as_int()?;
-    let agent = world(vm).agent.upgrade()?;
-    agent.each().find(|w| w.serial == id as u32)
-}
-
-/// `$.joinPorts(a, b)` albo `$.joinPorts(a)` dla portu, który dopiero przejmie miejsce innego.
-pub(crate) fn join_ports(vm: &mut Vm, a: Args) -> R {
-    let (Some(x), y) = (a.at(vm, 0).as_obj(), a.at(vm, 1).as_obj()) else { return Ok(Value::UNDEFINED) };
-    let (k, home) = (Ports::of(vm), Value::int(world(vm).serial as i32));
-    for (p, other) in [(Some(x), y), (y, Some(x))] {
-        let Some(p) = p else { continue };
-        vm.set_hidden(p, k.other, other.map_or(Value::UNDEFINED, Value::from));
-        vm.set_hidden(p, k.home, home);
-        vm.set_hidden(p, k.waits, true.into());
-    }
-    Ok(Value::UNDEFINED)
-}
-
-/// Nowy port bieżącej strony przejmuje miejsce portu, który przyjechał z innej.
-fn move_port(vm: &mut Vm, old: ObjId) -> R {
-    let k = Ports::of(vm);
-    let from = home_of(vm, old);
-    let new = call_export(vm, "newPort", &[])?;
-    let n = new.as_obj().unwrap();
-    let other = vm.hidden(old, k.other);
-    vm.set_hidden(n, k.other, other);
-    if let Some(o) = other.as_obj() {
-        vm.set_hidden(o, k.other, new);
-    }
-    vm.set_hidden(old, k.other, Value::UNDEFINED);
-    // Wiadomości, które przyszły przed przeprowadzką, jadą za portem.
-    if let Some(w) = from {
-        let mut parked = w.parked.borrow_mut();
-        let (mine, rest): (Vec<Letter>, Vec<Letter>) = std::mem::take(&mut *parked).into_iter().partition(|l| l.to == Some(old.into()));
-        *parked = rest;
-        drop(parked);
-        let late = w.timers.borrow_mut().take_mail(old.into());
-        world(vm).parked.borrow_mut().extend(mine.into_iter().chain(late).map(|l| Letter { to: Some(new), ..l }));
-    }
-    Ok(new)
-}
-
-/// `$.portPost(port, dane, transfer)`.
-pub(crate) fn port_post(vm: &mut Vm, a: Args) -> R {
-    let Some(p) = a.at(vm, 0).as_obj() else { return Ok(Value::UNDEFINED) };
-    let list = {
-        let v = a.at(vm, 2);
-        transfer(vm, v, true)?
-    };
-    let k = Ports::of(vm);
-    if list.contains(&p.into()) {
-        return Err(dom_err(vm, "DataCloneError", "Port at index 0 contains the source port."));
-    }
-    let load = pack(vm, a.at(vm, 1), list)?;
-    let to = if vm.hidden(p, k.gone).is_undefined() { vm.hidden(p, k.other) } else { Value::UNDEFINED };
-    if let Some(w) = to.as_obj().and_then(|o| home_of(vm, o)) {
-        let l = Letter { to: Some(to), data: load.data, things: load.things, ports: load.ports, origin: String::new(), source: None, only: None };
-        w.timers.borrow_mut().mail(l);
-    }
-    Ok(Value::UNDEFINED)
-}
-/// `$.portStart(port)`: odtąd wiadomości zamieniają się w zdarzenia.
-pub(crate) fn port_start(vm: &mut Vm, a: Args) -> R {
-    let v = a.at(vm, 0);
-    let Some(p) = v.as_obj() else { return Ok(Value::UNDEFINED) };
-    let k = Ports::of(vm);
-    if vm.hidden(p, k.waits).is_undefined() {
-        return Ok(Value::UNDEFINED);
-    }
-    vm.set_hidden(p, k.waits, Value::UNDEFINED);
-    let w = world(vm);
-    let (mine, rest): (Vec<Letter>, Vec<Letter>) = w.parked.take().into_iter().partition(|l| l.to == Some(v));
-    *w.parked.borrow_mut() = rest;
-    w.timers.borrow_mut().mail_first(mine);
-    Ok(Value::UNDEFINED)
-}
-pub(crate) fn port_close(vm: &mut Vm, a: Args) -> R {
-    let k = Ports::of(vm);
-    if let Some(p) = a.at(vm, 0).as_obj()
-        && let Some(o) = vm.hidden(p, k.other).as_obj()
-    {
-        vm.set_hidden(o, k.other, Value::UNDEFINED);
-        vm.set_hidden(p, k.other, Value::UNDEFINED);
-    }
-    Ok(Value::UNDEFINED)
-}
-
-/// `$.channel(kanał, nazwa)` zapisuje kanał, a bez nazwy go zamyka. Zwraca, czy kanał był otwarty.
-pub(crate) fn channel(vm: &mut Vm, a: Args) -> R {
-    let (me, name) = (a.at(vm, 0), a.at(vm, 1));
-    let w = world(vm);
-    if !name.is_undefined() {
-        let name = vm.to_text(name)?;
-        w.channels.borrow_mut().push((name, me));
-        return Ok(true.into());
-    }
-    let mut list = w.channels.borrow_mut();
-    let n = list.len();
-    list.retain(|c| c.1 != me);
-    Ok((list.len() < n).into())
-}
-/// `$.broadcast(kanał, dane)` do wszystkich kanałów tej nazwy na stronach tego samego pochodzenia.
-pub(crate) fn broadcast(vm: &mut Vm, a: Args) -> R {
-    let me = a.at(vm, 0);
-    let w = world(vm);
-    let Some(name) = w.channels.borrow().iter().find(|c| c.1 == me).map(|c| c.0.clone()) else { return Ok(false.into()) };
-    let origin = w.host.borrow().origin();
-    let agent = w.agent.upgrade().expect("silnik działa");
-    let same: Vec<Rc<World>> = agent.each().filter(|x| x.host.borrow().origin() == origin).collect();
-    // Bez odbiorców dane i tak muszą dać się skopiować.
-    pack(vm, a.at(vm, 1), vec![])?;
-    for x in same {
-        let to: Vec<Value> = x.channels.borrow().iter().filter(|c| c.0 == name && c.1 != me).map(|c| c.1).collect();
-        for t in to {
-            let load = pack(vm, a.at(vm, 1), vec![])?;
-            x.timers.borrow_mut().mail(Letter { to: Some(t), data: load.data, things: load.things, ports: vec![], origin: shown(&origin).to_owned(), source: None, only: None });
-        }
-    }
-    Ok(true.into())
-}
+// --- Reszta okna ---
 
 /// `location = adres` na oknie innej strony: adres liczy się względem strony, która to pisze.
 pub(crate) fn set_location(vm: &mut Vm, a: Args) -> R {
