@@ -2095,6 +2095,41 @@ Small chunks are slower than in Chromium: each needs many promises, and promises
 
 **What got worse:** a small page takes 45.0 million instructions instead of 44.6 and 28.8 MB instead of 28.1. This build also has the video and sound of section 101, and the two were not measured apart.
 
+## 106. Connections that stay silent, and who gets cookies
+
+**The problem.** An answer with no new bytes for 20 seconds was broken off. Chats, notifications and `EventSource` are silent for minutes. `EventSource` and `WebSocket` were missing. And the `credentials` of a request never reached the network: a request to another server of the same site went without cookies, even when both sides wanted them.
+
+**Silence.**
+
+- *A limit of time only where silence means trouble:* 20 s for connecting and for data that the server should take, 5 minutes for the head of an answer. After the head there is none.
+- *Dead connections are found by asking.* The system asks a silent connection after 45 s and then every 10 s, and gives up 30 s after something it sent was not confirmed. HTTP/2 also sends a ping along with a new request on a connection that has been silent. Time asleep counts, because the clock on the wall is read too. Measured once with a network taken away in the middle of an answer: 58 s over HTTP/1.1, and 30 s over HTTP/2, where something was still waiting to be confirmed. On Windows the system isn't told to ask yet, so there a silent answer can hang on a dead connection.
+- *A request given up closes its connection at once*, so the server knows. Leaving a page does the same with everything it had open.
+- *Silent answers don't take the threads that load pages.* Test: 84 silent streams on one page, and the next request is still answered.
+
+`EventSource` comes back by itself with `Last-Event-ID`, listens to `retry`, and gives up for good when the server refuses. `WebSocket` answers pings, holds back a page that sends faster than the network takes, and has no compression.
+
+**Cookies.** Now `fetch`, `XMLHttpRequest`, `EventSource`, workers and `crossorigin` say whether cookies may go along. Cookies of other sites stay blocked in every case. When cookies may go along, the consent must name the page and say `Access-Control-Allow-Credentials: true`, and `*` is only a name.
+
+- *The question before an unusual request* (`OPTIONS`) moved from the scripts to the network. Now a redirect to another server asks there too, a consent is remembered for as long as the server says (at most 2 hours), and the question reuses an open connection.
+- *After a redirect through another server* the last one hears `Origin: null`, and a redirect with a name or password in the address is refused.
+- *The cache keeps answers with and without cookies apart.*
+
+**Measured.** WPT with its own server, passed subtests. "Before" has the new connections and the old handling of cookies. The first two had nothing before.
+
+| | before | after |
+|---|---|---|
+| `eventsource` | | 142 of 153 |
+| `websockets` | | 638 of 672 |
+| `fetch/api/cors` | 190 | 642 of 690 |
+| `fetch/api/credentials` | 17 | 23 of 30 |
+| `cors` | 215 | 313 of 459 |
+
+In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` a `SharedWorker`. Tests with `https` fail because the certificate of the test server is not trusted here. WebSocket cookies for another site are refused on purpose.
+
+**What doesn't work.** Synchronous `XMLHttpRequest`, `redirect: 'manual'`, `window.stop()`, passwords of HTTP, compression in WebSocket and WebSocket over HTTP/2.
+
+**What got worse:** a server that takes the connection and never answers holds a script in the page for up to 5 minutes, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
