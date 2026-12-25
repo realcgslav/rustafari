@@ -2993,7 +2993,7 @@ What remains are 50 ms at the beginning of a layout with new sheets, before it b
 
 **What a page can nest.** 40 pages that call themselves through the browser's own code: clicks, events, focus, custom elements, frames, `document.write`, getters, sorting with a function that sorts, and so on. Scripts stop at the engine's own limit everywhere. Four things ended the whole program with a stack overflow: about 400 frames made by a function that calls itself for each of them, and 20,000 nested rules, `calc()` or `:not()` in CSS. Frames now go 64 deep, brackets in CSS 200. Conditions of `@supports` have the same limit. The page's scripts no longer run in the middle of drawing either: at the end of a glide, while a selection pulls the page, and when the window changes its size. A script that measured something there led back to the window that was being drawn, and that is a panic.
 
-Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s.
+Two slow cases are left: thousands of `div` in one another take 10 s and more to lay out (`top_strut` and `flat` start again at every depth), and 20,000 nested `var()` take 19 s. (The first is mended in section 127.)
 
 **Ten minutes in a hidden window** on each page: fingers, held arrows, letters in the address bar and Home, 25 rounds. No crash and no panic in any of them.
 
