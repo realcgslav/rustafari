@@ -1106,7 +1106,8 @@ impl Page {
     /// Makes the paint commands, unless they are there. Every frame and every search under the mouse starts here, while scripts
     /// that only ask for positions never pay for it.
     pub(crate) fn complete(&mut self, fonts: &Fonts, loader: Option<&Loader>) {
-        if self.view.as_ref().is_none_or(|v| v.1.is_filled()) {
+        let window = Rect::new(self.scroll.0, self.scroll.1, self.size.0, self.size.1);
+        if self.view.as_ref().is_none_or(|v| v.1.covers(&window)) {
             return;
         }
         let (Some((tree, mut list)), Some(mut cascade)) = (self.view.take(), self.cascade.take()) else { return };
@@ -1124,7 +1125,7 @@ impl Page {
             self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
         };
         let known = cascade.known.take();
-        list.fill(&tree, &own, &ground, &replaced, &mut rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground));
+        list.fill(&tree, &window, &own, &ground, &replaced, &mut rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground));
         cascade.known = known;
         trace(Some(start), || format!("commands for {} boxes", tree.boxes.len()));
         (self.view, self.cascade) = (Some((tree, list)), Some(cascade));
