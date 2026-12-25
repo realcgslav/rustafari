@@ -409,7 +409,7 @@ impl Screen {
                     b.quit = true;
                 }
             }
-            WindowEvent::Occluded(on) => b.covered = on,
+            WindowEvent::Occluded(on) => b.cover(on),
             // The system's settings can only change while the user is somewhere else.
             WindowEvent::Focused(true) => b.recolor(system::dark()),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => me.borrow_mut().resized(b),

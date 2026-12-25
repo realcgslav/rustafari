@@ -81,6 +81,13 @@ pub enum Draw {
     Layer { end: usize, matrix: Plane, origin: (f32, f32), fixed: bool, owner: Option<Id>, fx: Box<Effects> },
 }
 
+impl Draw {
+    /// Whether what it shows changes without any change of the list.
+    fn is_fluid(&self) -> bool {
+        matches!(self, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_) | Picture::Film(_) | Picture::Controls(_), .. })
+    }
+}
+
 /// The picture of a replaced element in its content `area`, as `object-fit` and its relatives say.
 fn fitted(style: &Style, area: Rect, mut shape: Shape, picture: Picture) -> Draw {
     if matches!(picture, Picture::Wait(_)) {
@@ -170,7 +177,7 @@ pub struct List {
     pub background: Color,
     /// Czy strona używa `mix-blend-mode`, a sama nie ma koloru tła.
     pub(crate) bare: bool,
-    /// Czy są tu płótna albo ramki, których zawartość zmienia się bez zmiany listy.
+    /// Whether there are frames, canvases or films, which change without a change of the list.
     pub(crate) fluid: bool,
     /// Czy kolor tła podała sama strona.
     pub(crate) backed: bool,
@@ -826,6 +833,11 @@ impl List {
         self.touched.iter().any(|t| t.1 > stamp && items.contains(&t.0))
     }
 
+    /// Whether one of these items changes without anybody marking it: a frame, a canvas or a film.
+    pub(crate) fn lives(&self, items: &Range<usize>) -> bool {
+        self.fluid && self.items[items.clone()].iter().any(|i| i.draw.is_fluid())
+    }
+
     /// The end of the part that starts at `from`: one group, or up to 64 items outside groups.
     /// After a change only the parts it touched are prepared for painting again.
     pub(crate) fn part_end(&self, from: usize) -> usize {
@@ -1442,7 +1454,7 @@ impl<'a> Builder<'a> {
     }
 
     pub(crate) fn push(&mut self, clip: u32, draw: Draw) {
-        self.list.fluid |= matches!(draw, Draw::Image { picture: Picture::Frame(_) | Picture::Canvas(_) | Picture::Film(_) | Picture::Controls(_), .. });
+        self.list.fluid |= draw.is_fluid();
         self.list.items.push(Item { clip, ink: NONE, draw });
     }
 
@@ -1917,7 +1929,7 @@ impl<'a> Builder<'a> {
 
     /// Efekty ze stylu elementu, którego pudełko zajmuje `area`.
     fn effects(&mut self, s: &Style, area: &Rect, reach: &Rect) -> Effects {
-        Effects { filter: self.filters(&s.rare.filter, s.color, area, reach), opacity: s.opacity, blend: s.rare.blend, bounded: s.rare.will.1 || s.rare.lifted.0 && !s.rare.lifted.1, ..Effects::default() }
+        Effects { filter: self.filters(&s.rare.filter, s.color, area, reach), opacity: s.opacity, blend: s.rare.blend, bounded: s.rare.filter.is_some() || s.rare.backdrop.is_some() || s.rare.will.1 || s.rare.lifted.0 && !s.rare.lifted.1, ..Effects::default() }
     }
 
     /// Kończy grupę zaczętą w `start`.

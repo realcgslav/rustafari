@@ -207,3 +207,39 @@ fn the_decoder_gets_no_files_of_the_browser() {
     let sockets: std::collections::HashSet<_> = files.iter().filter(|f| f.starts_with("socket:")).collect();
     assert_eq!(sockets.len(), 1, "{files:?}");
 }
+
+#[test]
+fn a_film_for_nobody_needs_no_decoder() {
+    if !able() {
+        return;
+    }
+    let (p, seen) = player(file("a.mp4"));
+    until(&p, |s| s.ready == Ready::Enough);
+    p.set_size((0, 0));
+    p.set_volume(0.0);
+    p.set_speed(0.25);
+    p.play();
+    let frames = until(&p, |s| s.position > 400_000).shown;
+    std::thread::sleep(Duration::from_millis(400));
+    // The clock goes on alone.
+    let s = until(&p, |s| s.position > 700_000);
+    assert!(s.shown <= frames + 3 && s.ready == Ready::Enough && !s.seeking, "{s:?}");
+    // A jump needs no decoder either.
+    p.seek(1_000_000);
+    let s = until(&p, |s| !s.seeking);
+    assert!((1_000_000..1_100_000).contains(&s.position) && s.shown <= frames + 3, "{s:?}");
+    // A script that waits for a picture gets it, and only then is there quiet again.
+    p.watch();
+    let frames = until(&p, |x| x.shown > s.shown).shown;
+    // Somebody looks: the picture of this moment comes, and soon.
+    let (before, start) = (seen.0.lock().unwrap().0, Instant::now());
+    p.set_size((64, 48));
+    let s = until(&p, |s| s.shown > frames + 5);
+    assert!(s.drawn >= 950_000 && start.elapsed() < Duration::from_secs(3), "{s:?}");
+    assert!(seen.0.lock().unwrap().0 > before);
+    // And to the end with nobody around once more.
+    p.set_size((0, 0));
+    p.set_speed(0.5);
+    let s = until(&p, |s| s.ended);
+    assert_eq!(Some(s.position), s.content.unwrap().duration);
+}

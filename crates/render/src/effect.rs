@@ -101,7 +101,16 @@ pub fn effects(list: &List<Filter>, current: Color, mut find: impl FnMut(&str, b
             f => Effect::Plain(f.clone()),
         })
     };
-    list.iter().flat_map(|l| l.iter()).map(one).collect::<Option<_>>().unwrap_or_default()
+    list.iter().flat_map(|l| l.iter()).filter(|f| !idle(f)).map(one).collect::<Option<_>>().unwrap_or_default()
+}
+
+/// Whether a filter leaves every picture as it is. Players write `opacity(1)` on their films, and transitions start and end like this.
+fn idle(f: &Filter) -> bool {
+    match f {
+        Filter::Tint(t, v) => t.matrix(*v).iter().enumerate().all(|(i, row)| row.iter().enumerate().all(|(j, k)| (k - (i == j) as u8 as f32).abs() < 1e-5)),
+        Filter::Blur(s) => *s == 0.0,
+        _ => false,
+    }
 }
 
 /// Co leży poza krawędzią rozmywanego obrazu.
@@ -133,6 +142,23 @@ pub fn spread(filters: &[Ready]) -> Option<f32> {
         Ready::Graph(..) => None,
     };
     filters.iter().map(one).sum::<Option<f32>>().map(f32::ceil)
+}
+
+/// The scale at which a picture under these filters is so smooth that it may be read at any other place and size. It depends only
+/// on the filters, so it stays the same while the group moves. `None` when `m` is not much larger than that.
+pub fn soft(filters: &[Effect], m: &Matrix) -> Option<f32> {
+    /// Between its pixels a picture blurred this much differs from the exact one by less than one level of 255.
+    const SMOOTH: f32 = 6.0;
+    let mut sigma: f32 = 0.0;
+    for f in filters {
+        match f {
+            Effect::Graph(_) => return None,
+            Effect::Plain(Filter::Blur(s)) => sigma = sigma.max(*s),
+            Effect::Plain(_) => {}
+        }
+    }
+    let scale = (SMOOTH / sigma).log2().ceil().exp2();
+    (sigma > 0.0 && scale * 1.5 <= (m[0] * m[3] - m[1] * m[2]).abs().sqrt()).then_some(scale)
 }
 
 /// Makes a picture for each of the places, on as many threads as pay off.

@@ -97,6 +97,9 @@ impl Driver {
 
     /// One frame as a window would show it, in the middle of whatever moves.
     fn show(&mut self) {
+        if self.browser.is_covered() {
+            return;
+        }
         self.browser.animate();
         let (w, h) = self.browser.pixels();
         self.px.resize(w * h, 0);
@@ -362,6 +365,8 @@ impl Driver {
                 self.browser.resize((w, h), 1.0);
             }
             "sleep" => self.browser.sleep_now(),
+            // Another window lies on top of this one.
+            "cover" => self.browser.cover(rest != "off"),
             "crash" => _ = self.browser.crashed(),
             "state" => out = self.browser.state(),
             "js" => out = self.browser.eval(rest)?,

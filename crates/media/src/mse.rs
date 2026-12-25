@@ -541,6 +541,11 @@ impl Feed {
         (common(lists, ended), ended)
     }
 
+    /// Tells the time to a film whose decoder rests, so that it knows which frames it still needs.
+    pub(crate) fn pass(&self, now: Micros) {
+        self.lock().now = now;
+    }
+
     /// How far playing can go on from `now` without a break.
     pub(crate) fn reach(&self, now: Micros) -> Micros {
         let (ranges, ended) = self.ranges();
