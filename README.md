@@ -164,7 +164,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 ## What is still missing
 
 - rounded window corners
-- calm news portals: wp.pl, gazeta.pl and onet.pl, their consent windows included, scroll at a median of about 17 ms between frames while their scripts run, but one frame in five or ten takes over 20 ms. The longest stop in 15 rides over five portals was 94 ms, where it had been 388. Onet.pl sometimes loads for over 15 s, and its pictures come late then. At rest wp.pl uses about a quarter of a core for its snow (Chrome without a GPU: two thirds)
+- calm news portals: wp.pl, gazeta.pl and onet.pl, their consent windows included, scroll at a median of about 17 ms between frames while their scripts run, but one frame in seven to four takes over 20 ms. The latest change made gazeta.pl better here (25% down to 14% of frames) and wp.pl worse (19% up to 25%); we are looking for the reason. The longest stop in 15 rides over five portals was 94 ms, where it had been 388. Onet.pl sometimes loads for over 15 s, and its pictures come late then. At rest wp.pl uses about a quarter of a core for its snow (Chrome without a GPU: two thirds)
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
 - YouTube plays only the first minute of a film: then its server asks for a proof that we are a browser it knows, and we don't work around that. Films under DRM don't play at all. Films aren't decoded on the graphics card yet, and take about twice Chromium's processor time
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
@@ -209,7 +209,7 @@ What a person waits for is a different question from a finished screenshot, so t
 | Hacker News | **833** | 1004 | **1016** | 1129 |
 | BBC | 285 | **280** | 1059 | **800** |
 
-**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** On Wikipedia most of that was laying out the whole article again seven or eight times. Since then, parts of a page that did not change keep their finished layout: on a second, busy computer the article went from 5.6 s to 4.3 s, with 38% fewer instructions for the whole visit. A sheet or an element added by a script now restyles only what its rules concern, which took the article down to about 3.2 s and halved the layout time of wp.pl and gazeta.pl. Chromium takes 1.3 to 1.7 s there, so it still finishes first.
+**The first picture comes about as soon as in Chromium, sometimes sooner. Finishing the page takes us up to 2.6 times longer.** Later the same day a long page began to show its start before the rest of it is laid out: on Wikipedia the first content came after 518 ms, where Chromium took 724 (medians of 5 on the second, busy computer). On Wikipedia most of that was laying out the whole article again seven or eight times. Since then, parts of a page that did not change keep their finished layout: on a second, busy computer the article went from 5.6 s to 4.3 s, with 38% fewer instructions for the whole visit. A sheet or an element added by a script now restyles only what its rules concern, which took the article down to about 3.2 s and halved the layout time of wp.pl and gazeta.pl. Chromium takes 1.3 to 1.7 s there, so it still finishes first.
 
 *24 December 2026, medians of 5 alternating runs on live sites, [`tools/milestones.py`](tools/milestones.py). Other work was running on the computer, so differences under about 15% mean nothing.*
 
@@ -229,7 +229,7 @@ One computer, a 1280×800 window, unless noted:
 
 | What | Result |
 |---|---|
-| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 31.5 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
+| Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 31.6 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
