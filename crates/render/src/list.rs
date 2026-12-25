@@ -911,10 +911,12 @@ impl<'a> Builder<'a> {
             self.nest.push(Nest { clip, turned: s.transformed(), plane: moved_by(self.tree, id, &Rect::new(b.x, b.y, b.w, b.h)), fixed, shut: fixed || !plain && s.rare.contain.layout });
         }
         let field = matches!(b.widget, Widget::Field { .. }) && b.node.is_some();
-        if !plain && (s.overflow_hidden() || field || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
+        // The chosen option doesn't leave its list either, but nothing scrolls there.
+        let list = b.widget == Widget::Select;
+        if !plain && (s.overflow_hidden() || field || list || s.rare.contain.paint) && id != self.page && b.kind != Kind::Replaced {
             let mut shape = self.shape(id, BgBox::Padding);
             let (end, back) = ((shape.rect.x1 - b.padding.right, shape.rect.y1 - b.padding.bottom), scrolls_back(s));
-            if field {
+            if field || list {
                 // Tekst pola nie wchodzi na jego boczne dopełnienie, bo tam bywają ikony.
                 (shape.rect.x0, shape.rect.x1) = (shape.rect.x0 + b.padding.left, end.0);
             }
@@ -931,7 +933,7 @@ impl<'a> Builder<'a> {
             };
             let parent = inner;
             let fixed = matches!(motion, Motion::None);
-            if fixed {
+            if fixed && !list {
                 shape = clip_shape(s, |which| self.shape(id, which));
             }
             inner = self.list.clip(shape, self.slice(parent, port), motion);
@@ -2001,7 +2003,7 @@ impl<'a> Builder<'a> {
             let (x, y, _, h) = turn.inverse().rect((shape.rect.x0, shape.rect.y0, shape.rect.w(), shape.rect.h()));
             self.symbol(k, (x, y + h), turn, h, clip, &style);
         } else if b.node.is_some() {
-            self.paint_widget(b.widget, shape, clip, &style);
+            self.paint_widget(id, b.widget, shape, clip, &style);
         }
         let picture = if b.kind == Kind::Replaced && !style.rare.contain.skip { Some((self.replaced)(id)) } else { None };
         if let Some(picture) = picture {

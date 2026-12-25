@@ -10,6 +10,12 @@ fn is_text(b: &Box) -> bool {
 }
 
 impl Tree {
+    /// The handle of a slider that the page has styled: slider, row, track, handle.
+    pub fn slider_thumb(&self, id: Id) -> Option<Id> {
+        let inside = |id: Id| self.boxes[id].children.first().copied();
+        matches!(self.boxes[id].widget, crate::Widget::Range { .. }).then(|| inside(id).and_then(inside).and_then(inside)).flatten()
+    }
+
     /// Pudełko elementu. Tekst w polu formularza ma ten sam węzeł, ale jest treścią, a nie pudełkiem elementu.
     /// Szukamy od końca, bo tam trafiają pudełka przeliczone później niż reszta.
     pub fn box_of(&self, n: NodeId) -> Option<Id> {

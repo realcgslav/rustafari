@@ -819,3 +819,37 @@ fn a_field_in_percent_shrinks_in_a_flex_row() {
     row(&format!("<img {full}>"), 200.);
     row("<input style='box-sizing:border-box;width:170px;margin:0'>", 170.);
 }
+
+/// Measured in Chromium: the parts of a slider that the page styles are boxes, the handle stays in the middle of the row.
+#[test]
+fn a_styled_slider_has_a_track_and_a_handle() {
+    let parts = |html: &str| {
+        let (_, tree) = page(html);
+        let id = tree.boxes.iter().position(|b| matches!(b.widget, rf_layout::Widget::Range { .. })).unwrap();
+        let of = |i: usize| { let b = &tree.boxes[i]; [b.x, b.y, b.w, b.h] };
+        (of(id), tree.slider_thumb(id).map(of))
+    };
+    let css = "<style>input{appearance:none;margin:0;width:200px;display:block}input::-webkit-slider-thumb{appearance:none;width:20px;height:20px;border:2px solid}</style>";
+    assert_eq!(parts(&format!("{css}<input type=range value=25>")), ([0., 0., 200., 20.], Some([45., 0., 20., 20.])));
+    assert_eq!(parts(&format!("{css}<input type=range value=100 style='height:4px;margin-top:20px'>")), ([0., 20., 200., 4.], Some([180., 12., 20., 20.])));
+    assert_eq!(parts(&format!("{css}<input type=range value=25 dir=rtl>")).1, Some([135., 0., 20., 20.]));
+    let track = "<style>input::-webkit-slider-runnable-track{height:6px;padding:0 10px}input::-webkit-slider-thumb{margin-top:-7px}</style>";
+    assert_eq!(parts(&format!("{css}{track}<input type=range value=50 style='height:30px'>")), ([0., 0., 200., 30.], Some([90., 5., 20., 20.])));
+    // Without `appearance: none` on the handle, or on the slider itself, the browser draws it.
+    assert_eq!(parts("<style>input::-webkit-slider-thumb{appearance:none;width:50px}</style><input type=range>").1, None);
+    assert_eq!(parts("<style>input::-webkit-slider-thumb{width:50px}</style><input type=range>").1, None);
+}
+
+/// Measured in Chromium: the inner margins of a list go away with its native look, and the padding of the page adds to them.
+#[test]
+fn inner_margins_of_a_list() {
+    let width = |style: &str| {
+        let (_, tree) = page(&format!("<select style='font:10px/20px Arial;border:0;{style}'><option>x</select>"));
+        let b = tree.boxes.iter().find(|b| b.widget == rf_layout::Widget::Select).unwrap();
+        (b.w - 5.0, [b.padding.top, b.padding.right, b.padding.bottom, b.padding.left])
+    };
+    assert_eq!(width(""), (20.0, [1., 16., 1., 4.]));
+    assert_eq!(width("padding:3px 8px"), (36.0, [4., 24., 4., 12.]));
+    assert_eq!(width("direction:rtl"), (20.0, [1., 4., 1., 16.]));
+    assert_eq!(width("appearance:none"), (0.0, [0.; 4]));
+}

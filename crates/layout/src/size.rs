@@ -63,7 +63,14 @@ impl Layout<'_> {
         // Tabela ze scalonymi krawędziami nie ma dopełnienia.
         let merged = b.kind == Kind::Table && s.border_collapse || part;
         let p = |l: &Len| if merged { 0.0 } else { l.resolve(base).max(0.0) };
-        let padding = Edges { top: p(&s.padding_top), right: p(&s.padding_right), bottom: p(&s.padding_bottom), left: p(&s.padding_left) };
+        let mut padding = Edges { top: p(&s.padding_top), right: p(&s.padding_right), bottom: p(&s.padding_bottom), left: p(&s.padding_left) };
+        if b.widget == Widget::Select && s.native {
+            // A native list keeps its text away from the edges and the arrow, whatever the padding. Measured in Chrome.
+            let ([line, start, end], back) = ([1.0, 4.0, 16.0].map(|v| v * s.rare.zoomed), s.rtl);
+            let (first, last) = if back { (end, start) } else { (start, end) };
+            let add = if s.writing_mode.vertical() { [first, line, last, line] } else { [line, last, line, first] };
+            (padding.top, padding.right, padding.bottom, padding.left) = (padding.top + add[0], padding.right + add[1], padding.bottom + add[2], padding.left + add[3]);
+        }
         let m = |l: &Size| if let Size::Len(l) = l { l.resolve(base) } else { 0.0 };
         let margin = Edges { top: m(&s.margin_top), right: m(&s.margin_right), bottom: m(&s.margin_bottom), left: m(&s.margin_left) };
         (border, padding, if part || matches!(b.kind, Kind::Cell { .. }) { Edges::default() } else { margin })

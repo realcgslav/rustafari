@@ -18,6 +18,9 @@ pub enum Pseudo {
     Placeholder,
     /// Przycisk w polu wyboru pliku.
     FileButton,
+    /// The track of `<input type=range>` and the handle that moves on it.
+    SliderTrack,
+    SliderThumb,
     Backdrop,
     FirstLetter,
     FirstLine,
@@ -504,6 +507,8 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         },
                         "placeholder" => Pseudo::Placeholder,
                         "file-selector-button" | "-webkit-file-upload-button" => Pseudo::FileButton,
+                        "-webkit-slider-runnable-track" => Pseudo::SliderTrack,
+                        "-webkit-slider-thumb" => Pseudo::SliderThumb,
                         "first-letter" => Pseudo::FirstLetter,
                         "first-line" => Pseudo::FirstLine,
                         "backdrop" => Pseudo::Backdrop,
