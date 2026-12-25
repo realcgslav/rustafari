@@ -632,7 +632,9 @@ impl Layout<'_> {
     /// Notuje podział w gorszym miejscu. Wyższa kolumna może go uniknąć.
     fn broken(&mut self, port: usize, appeal: Appeal) {
         let f = &mut self.flows.list[self.flows.cx.flow];
-        f.violated |= appeal < Appeal::Perfect && f.ports[port].row == f.decided.len();
+        let row = f.ports[port].row;
+        f.violated |= appeal < Appeal::Perfect && row == f.decided.len();
+        f.starved |= appeal < Appeal::Perfect && f.rows[row].bound;
     }
 
     // --- Układanie ---
@@ -1143,7 +1145,8 @@ impl Layout<'_> {
             at = self.next_port(at)?;
         }
         let end = self.place(p.id, at, x + left, (p.corner.0 + shift.0, p.corner.1 + shift.1), 0.0)?;
-        if self.tree.boxes[job.id].style.transformed() {
+        // An inline box isn't transformed, and has no place of its own in the columns.
+        if self.tree.boxes[job.id].style.transformed() && self.tree.boxes[job.id].kind != Kind::Inline {
             let from = self.point(job.flow, At { y: start.y - self.tree.boxes[job.id].border.top, ..start });
             for port in at.port..=end.port {
                 let to = self.point(job.flow, At { port, y: 0.0 });
@@ -1500,6 +1503,7 @@ impl Layout<'_> {
         // Linie wspólnych krawędzi tabela podała dla wierszy ułożonych jeden pod drugim.
         let cut = |e: &&Entry| e.split.as_ref().is_some_and(|s| s.pieces.len() > 1) && self.tree.boxes[e.id].kind == Kind::Table && self.tree.rules.contains_key(&e.id);
         let tables: Vec<(Id, Vec<(Id, Rect)>)> = plan.iter().filter(cut).map(|e| (e.id, self.table_rows(e.id))).collect();
+        self.struts.get_mut().age += 1;
         for e in plan {
             self.tree.ports.insert(e.id, number(e.port.0, e.port.1));
             // A positioned box whose containing block lies outside the columns is not laid out yet.

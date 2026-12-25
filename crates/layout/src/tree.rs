@@ -154,8 +154,8 @@ pub struct Box {
     pub natural: Option<Natural>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
-    /// Whether they were counted inside a box that hugs its content.
-    pub(crate) packed: bool,
+    /// Whether they were counted inside a box that hugs its content, and inside columns.
+    pub(crate) packed: (bool, bool),
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
     /// An inline element with a block inside. It is no containing block for its content, and its style is that of an
@@ -214,7 +214,7 @@ impl Box {
             widget: Widget::None,
             natural: None,
             intrinsic: None,
-            packed: false,
+            packed: (false, false),
             item: false,
             opened: false,
             merged: false,
@@ -254,6 +254,8 @@ pub(crate) struct Notes {
     pub leans: HashMap<Id, crate::block::Lean>,
     /// First and last baselines of flex containers, grids and columns.
     pub bases: HashMap<Id, (Option<f32>, Option<f32>)>,
+    /// How far down `position: relative` moved a box by a percentage. What it was a percentage of can't be told later.
+    pub shifts: HashMap<Id, f32>,
     /// Grid areas of further descendants with `position: absolute`: the grid and the area from the inner corner of its border.
     pub areas: HashMap<Id, (Id, (crate::block::Side, crate::block::Side))>,
     /// Where a box out of flow would stand in the flow, relative to its parent.
@@ -271,7 +273,6 @@ pub(crate) struct Notes {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Odd {
     pub elusive: bool,
-    pub spans: bool,
 }
 
 pub type Leads = HashMap<Id, Vec<(Id, Rc<Style>)>>;
@@ -309,6 +310,8 @@ pub struct Tree {
     pub(crate) wasted: usize,
     /// How many times the last layout had to lay out a box.
     pub laid: usize,
+    /// How many boxes it looked at to find out which margins meet.
+    pub margins: usize,
     /// Set when the last change didn't touch the layout: the boxes that only got a new look, with their previous styles.
     pub painted: Option<Vec<(Id, Rc<Style>)>>,
     /// What the next layout of the page may use again.
@@ -591,7 +594,6 @@ impl Builder<'_> {
     fn push(&mut self, node: Option<NodeId>, style: Rc<Style>, kind: Kind, children: Vec<Id>) -> Id {
         self.vertical |= style.writing_mode.vertical();
         self.odd.elusive |= crate::reuse::elusive(&style);
-        self.odd.spans |= style.rare.column_span_all;
         self.annotated |= kind == Kind::Ruby || style.display == Display::Ruby || style.rare.emphasis != Emphasis::None;
         if self.boxes.len() == self.boxes.capacity() {
             // The old tree is in front, so doubling would take the place of three more.

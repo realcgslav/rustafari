@@ -292,3 +292,12 @@ fn a_turned_box_in_a_small_clip() {
         div { position: absolute; left: -900px; width: 10px; height: 10px; background: #f00; transform: translateX(900px) rotate(45deg) }";
     assert_eq!(pixels("<section><div>", css, 0.0, &[(85, 85), (75, 85)]), [0xFF0000, 0xFFFFFF]);
 }
+
+/// The shared borders lie over the cells, also positioned ones, but under a box out of the flow that only stands in a row.
+#[test]
+fn shared_borders_and_a_box_out_of_the_flow() {
+    let css = "div { display: table; border-collapse: collapse } p { display: table-row } b { display: table-cell; border: 8px solid #00f; width: 30px; height: 30px } i { position: absolute; left: 0; top: 0; width: 90px; height: 20px; background: #0f0 }";
+    let at = [(4, 10), (42, 10), (4, 30), (25, 30)];
+    assert_eq!(pixels("<div><p><b></b><b></b><i></i></div>", css, 0.0, &at), [0x00FF00, 0x00FF00, 0x0000FF, 0xFFFFFF]);
+    assert_eq!(pixels("<div><p><b style='position: relative; background: #0f0'></b><b></b></div>", css, 0.0, &at), [0x0000FF, 0x0000FF, 0x0000FF, 0x00FF00]);
+}

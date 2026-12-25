@@ -17,7 +17,7 @@ use rf_css::{
 use std::cell::Cell;
 
 /// Czy rozmiar zależy od kontenera.
-fn percent(z: &Size) -> bool {
+pub(crate) fn percent(z: &Size) -> bool {
     *z == Size::Stretch || matches!(z, Size::Len(l) if l.has_percent())
 }
 
@@ -376,7 +376,7 @@ impl Layout<'_> {
         let base = self.inner_base(id);
         let own = self.heights.asked.replace(asked || self.heights.asked.get());
         if let Some(i) = self.tree.boxes[id].intrinsic
-            && self.tree.boxes[id].packed == self.packed
+            && self.tree.boxes[id].packed == (self.packed, self.flows.spanning.is_some())
             && self.tree.notes.measured.get(&id).is_none_or(|b| *b == base)
         {
             return i;
@@ -386,14 +386,20 @@ impl Layout<'_> {
         let asked = self.heights.asked.replace(false);
         let packed = self.packed;
         self.packed |= crate::block::packs(&self.tree.boxes[id].kind);
+        let above = self.flows.spanning;
+        self.flows.spanning = above.map(|_| (0.0, 0.0));
         let r = self.within_height(base, |l| l.measure_contents(id));
+        // The width of a box that spans columns goes past this one, to the container of the columns.
+        let passed = self.flows.spanning.unwrap_or_default();
+        self.flows.spanning = above.map(|a| (a.0.max(passed.0), a.1.max(passed.1)));
         self.packed = packed;
         if own || self.heights.asked.get() {
             // Obraz odnosi się do kontenera, a nie do siebie.
             self.tree.notes.measured.insert(id, base);
         }
         self.heights.asked.set(asked || self.heights.asked.get());
-        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some(r), packed);
+        // Whoever asks again has to get that width too, and it isn't in the result.
+        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some(r).filter(|_| passed == (0.0, 0.0)), (packed, above.is_some()));
         r
     }
 
