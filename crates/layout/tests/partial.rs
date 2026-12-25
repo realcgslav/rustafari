@@ -2,7 +2,7 @@
 
 use rf_css::{Cascade, Sheet, State, selector::stir::HOVER};
 use rf_dom::{Document, NodeId};
-use rf_layout::{Changes, difference, layout};
+use rf_layout::{Changes, Old, difference, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -35,7 +35,7 @@ fn hover(css: &str, body: &str) -> Option<usize> {
             let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.2).collect();
             let mut look = |c: &mut Cascade, old| layout(&doc, c, &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0), old).unwrap();
             let changes = Changes { nodes: nodes.into_iter().collect(), ..Changes::default() };
-            tree = look(&mut c, Some((tree, Some(&changes))));
+            tree = look(&mut c, Some(Old { tree, changes: Some(&changes), void: false, rest: None }));
             if let Some(d) = difference(&tree, &look(&mut cascade(), None)) {
                 panic!("{:?}\n{css}\n{body}\n{d}", changes.nodes);
             }

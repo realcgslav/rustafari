@@ -7,7 +7,7 @@ use crate::{
     system::{self, Dirs},
     ui,
 };
-use rf_engine::{Key, Loader, Mods};
+use rf_engine::{Key, Loader, Mods, Page};
 use std::{
     cell::RefCell,
     io::BufRead,
@@ -32,6 +32,8 @@ pub struct Driver {
 /// What `ride` measures, in milliseconds.
 struct Ride {
     px: Vec<u32>,
+    /// Movements that came during a layout, over something that has to wait for its end.
+    late: Vec<Instant>,
     /// Movements that no frame has shown yet.
     moved: Vec<Instant>,
     waits: Vec<f32>,
@@ -97,6 +99,9 @@ impl Driver {
 
     /// One frame as a window would show it, in the middle of whatever moves.
     fn show(&mut self) {
+        if self.browser.is_covered() {
+            return;
+        }
         self.browser.animate();
         let (w, h) = self.browser.pixels();
         self.px.resize(w * h, 0);
@@ -176,16 +181,28 @@ impl Driver {
                 waiting.store(true, Ordering::Relaxed);
             }
         });
-        let ride = Rc::new(RefCell::new(Ride { px: std::mem::take(&mut self.px), moved: vec![], waits: vec![], gaps: vec![], last: start }));
+        rf_net::trace(None, || "ride".into());
+        let ride = Rc::new(RefCell::new(Ride { px: std::mem::take(&mut self.px), late: vec![], moved: vec![], waits: vec![], gaps: vec![], last: start }));
         let mine = ride.clone();
         let serve = move |b: &mut Browser, moves: Vec<Instant>| {
-            moves.iter().for_each(|_| b.wheel(0.0, dy, true));
-            // Whichever frame comes first shows them, also one in the middle of the scripts below.
-            ride.borrow_mut().moved.extend(moves);
-            if !b.needs_draw() {
+            ride.borrow_mut().late.extend(moves);
+            if b.glancing() && !b.can_glance() {
+                b.meanwhile.waiting.store(true, Ordering::Relaxed);
                 return;
             }
-            rf_net::trace(None, || if b.in_script() { "frame in a script" } else { "frame" }.into());
+            let moves = std::mem::take(&mut ride.borrow_mut().late);
+            moves.iter().for_each(|_| b.wheel(0.0, dy, true));
+            if !b.needs_draw() {
+                // The page has come to its end, and nobody waits for a picture that is the same.
+                if !moves.is_empty() {
+                    rf_net::trace(None, || "shown".into());
+                    ride.borrow_mut().last = Instant::now();
+                }
+                return;
+            }
+            // Whichever frame comes first shows them, also one in the middle of the scripts below.
+            ride.borrow_mut().moved.extend(moves);
+            rf_net::trace(None, || if b.glancing() { "frame in a layout" } else if b.in_script() { "frame in a script" } else { "frame" }.into());
             b.animate();
             let ride = &mut *ride.borrow_mut();
             let (w, h) = b.pixels();
@@ -224,6 +241,7 @@ impl Driver {
             serve(&mut self.browser, list);
             self.browser.tick(Instant::now());
         }
+        rf_net::trace(None, || "ride over".into());
         self.browser.meanwhile.desk = None;
         let spent = system::cpu().zip(before).map_or(0.0, |(a, b)| a - b) / start.elapsed().as_secs_f32();
         let ride = &mut *mine.borrow_mut();
@@ -362,6 +380,8 @@ impl Driver {
                 self.browser.resize((w, h), 1.0);
             }
             "sleep" => self.browser.sleep_now(),
+            // Another window lies on top of this one.
+            "cover" => self.browser.cover(rest != "off"),
             "crash" => _ = self.browser.crashed(),
             "state" => out = self.browser.state(),
             "js" => out = self.browser.eval(rest)?,
@@ -386,6 +406,13 @@ impl Driver {
             }
             "shot" => {
                 self.draw();
+                // The first look at a big picture only orders it.
+                let start = Instant::now();
+                while self.browser.page().is_some_and(Page::decoding) && start.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(2));
+                    self.browser.tick(Instant::now());
+                    self.draw();
+                }
                 self.save(rest)?;
             }
             _ => return Err(HELP.into()),

@@ -228,7 +228,6 @@ impl Vm {
             deadline: None,
             stopped: Vec::new(),
             interrupt: Arc::new(AtomicBool::new(false)),
-            pause: None,
             handles: slab(),
             weak: slab(),
             rejections: Vec::new(),
@@ -395,10 +394,10 @@ impl Vm {
     pub fn interrupter(&self) -> Arc<AtomicBool> {
         self.interrupt.clone()
     }
-    /// A function called every few thousand instructions of a script with a deadline. In it the host can do something that must
+    /// A function called every few thousand instructions of a script with a deadline, and while its text is parsed. In it the host can do something that must
     /// not wait for the end of the script. It says whether it did anything.
     pub fn set_pause(&mut self, f: Option<fn() -> bool>) {
-        self.pause = f;
+        self.heap.pause = f;
     }
     /// Does something outside of the script, whose limit of time stands still meanwhile.
     pub fn apart<T>(&mut self, f: impl FnOnce() -> T) -> T {

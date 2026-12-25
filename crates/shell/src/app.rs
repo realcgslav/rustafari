@@ -42,6 +42,8 @@ enum Msg {
 /// The window as the browser has it. Input reaches it also in the middle of a page's script, see `meanwhile`.
 struct Screen {
     events: Receiver<Msg>,
+    /// Came during a layout and has to wait for its end.
+    next: Option<Msg>,
     // The order of fields matters: the clipboard uses the window's connection, so it goes first.
     clipboard: Option<Clipboard>,
     window: Option<(Surface, Arc<Window>)>,
@@ -95,7 +97,7 @@ pub fn run(start: Option<&str>) {
     } else {
         browser.restore();
     }
-    let screen = Rc::new(RefCell::new(Screen { events, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false }));
+    let screen = Rc::new(RefCell::new(Screen { events, next: None, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false }));
     let desk = screen.clone();
     browser.meanwhile.waiting = waiting;
     browser.meanwhile.desk = Some(Rc::new(move |b, sleep| {
@@ -146,6 +148,10 @@ fn anywhere(mut b: EventLoopBuilder<()>) -> EventLoopBuilder<()> {
 impl Screen {
     /// Sleeps until something happens, or until `next`.
     fn wait(me: &Rc<RefCell<Screen>>, next: Option<Instant>) -> Option<Msg> {
+        let late = me.borrow_mut().next.take();
+        if late.is_some() {
+            return late;
+        }
         let events = &me.borrow().events;
         match next {
             Some(t) => events.recv_timeout(t.saturating_duration_since(Instant::now())).ok(),
@@ -158,11 +164,21 @@ impl Screen {
     fn serve(me: &Rc<RefCell<Screen>>, b: &mut Browser) {
         b.meanwhile.waiting.store(false, Ordering::Relaxed);
         loop {
-            let next = me.borrow().events.try_recv();
-            let Ok(m) = next else { break };
+            let late = me.borrow_mut().next.take();
+            let Some(m) = late.or_else(|| me.borrow().events.try_recv().ok()) else { break };
+            if b.glancing() && !quick(&m, b) {
+                // The order stays, so whatever came later waits too.
+                me.borrow_mut().next = Some(m);
+                b.meanwhile.waiting.store(true, Ordering::Relaxed);
+                break;
+            }
             Screen::take(me, b, m);
         }
-        if b.in_script() {
+        if b.glancing() {
+            if b.needs_draw() {
+                me.borrow_mut().ask();
+            }
+        } else if b.in_script() {
             Screen::follow(me, b);
         }
     }
@@ -283,6 +299,15 @@ impl Screen {
         if let Some((_, w)) = self.window.as_ref().filter(|_| !std::mem::replace(&mut self.asked, true)) {
             w.request_redraw();
         }
+    }
+}
+
+/// Whether the window can be served even while the page is being laid out.
+fn quick(m: &Msg, b: &mut Browser) -> bool {
+    match m {
+        Msg::Wake | Msg::Event(WindowEvent::RedrawRequested) => true,
+        Msg::Event(WindowEvent::MouseWheel { .. }) => b.can_glance(),
+        _ => false,
     }
 }
 
@@ -409,7 +434,7 @@ impl Screen {
                     b.quit = true;
                 }
             }
-            WindowEvent::Occluded(on) => b.covered = on,
+            WindowEvent::Occluded(on) => b.cover(on),
             // The system's settings can only change while the user is somewhere else.
             WindowEvent::Focused(true) => b.recolor(system::dark()),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => me.borrow_mut().resized(b),

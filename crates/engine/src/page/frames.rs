@@ -18,7 +18,7 @@ use rf_css::style::Cursor;
 use rf_dom::{Document, NodeId};
 use rf_layout::Kind;
 use rf_net::{Request, Response, Url, site};
-use rf_render::{Inner, Rect, Seen, View};
+use rf_render::{Inner, Rect, Seen, View, wide};
 use rf_script::{Agent, Frame, Note, Shared, find_frame, is_host};
 use rf_text::Fonts;
 use std::{
@@ -117,6 +117,13 @@ pub(super) struct Frames {
     /// Ramka, w której wciśnięto przycisk, i ta pod myszą.
     grab: Option<Rc<Nook>>,
     over: Option<Rc<Nook>>,
+}
+
+impl Frames {
+    /// What painting the frames takes.
+    fn still(&self) -> Frames {
+        Frames { me: self.me.clone(), cell: Weak::new(), root: self.root.clone(), origin: self.origin.clone(), site: None, base: None, rules: self.rules, within: Arc::default(), grab: None, over: None }
+    }
 }
 
 /// Skąd bierze się treść ramki.
@@ -261,7 +268,7 @@ impl Nest {
     }
 
     /// Oddaje stronę ramki `key` do malowania. `owner` to pochodzenie dokumentu, w którym leży.
-    fn paint(&self, key: u64, whole: bool, scale: f32, owner: &str, f: &mut dyn FnMut(Inner)) {
+    fn paint(&self, key: u64, decode: u64, scale: f32, owner: &str, f: &mut dyn FnMut(Inner)) {
         let Some(nook) = self.find(key) else { return };
         let page = nook.page.borrow().clone();
         let p = &page.borrow().0;
@@ -269,8 +276,8 @@ impl Nest {
         let Some(fonts) = p.fonts.as_deref() else { return };
         let caret = if p.focused && p.blink { p.caret(fonts) } else { None };
         let origin = p.origin();
-        let inner = |key: u64, f: &mut dyn FnMut(Inner)| self.paint(key, whole, scale, &origin, f);
-        f(Inner { foreign: *origin != *owner, list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, whole: whole && p.waiting == 0, bars: p.bars(), inner: Some(&inner) } });
+        let inner = |key: u64, f: &mut dyn FnMut(Inner)| self.paint(key, decode, scale, &origin, f);
+        f(Inner { foreign: *origin != *owner, list, tree, fonts, view: View { scroll: p.scroll, scale, marks: &p.marks, caret, decode: if p.waiting == 0 { decode } else { 0 }, bars: p.bars(), inner: Some(&inner) } });
     }
 }
 
@@ -800,6 +807,22 @@ impl Page {
         self.nook().map(|n| n.kids.borrow().clone()).unwrap_or_default()
     }
 
+    /// The frames for a still of this page. `None` when one of them can't be painted now, because its own layout made this one start.
+    pub(super) fn still_frames(&self) -> Option<Option<Box<Frames>>> {
+        let Some(f) = self.frames() else { return Some(None) };
+        let (_, nest) = f.root.as_ref()?;
+        nest.list().iter().all(|k| k.page.borrow().try_borrow().is_ok_and(|p| !p.0.hollow())).then(|| Some(Box::new(f.still())))
+    }
+
+    /// Whether the point lies in an embedded frame that scrolls on its own there.
+    pub(super) fn frame_scrolls(&self, at: (f32, f32)) -> bool {
+        let Some((tree, _)) = &self.view else { return false };
+        self.hit(at).and_then(|h| Some((h.at, &tree.boxes[h.id], self.kid(tree.boxes[h.id].node?)?))).is_some_and(|(p, b, k)| {
+            let at = (p.0 - b.x - b.border.left - b.padding.left, p.1 - b.y - b.border.top - b.padding.top);
+            k.peek(|p| p.reader_room().into_iter().any(wide) || !p.is_bare(at))
+        })
+    }
+
     fn has_kids(&self) -> bool {
         self.nook().is_some_and(|n| !n.kids.borrow().is_empty())
     }
@@ -1278,7 +1301,7 @@ impl Page {
         let origin = self.origin();
         let inner = |key: u64, f: &mut dyn FnMut(Inner)| {
             if let Some(n) = &nest {
-                n.paint(key, view.whole, view.scale, &origin, f);
+                n.paint(key, view.decode, view.scale, &origin, f);
             }
         };
         rf_render::render(list, tree, fonts, glyphs, View { inner: nest.is_some().then_some(&inner), ..view }, frame)
@@ -1312,7 +1335,7 @@ impl Page {
 
     /// Ramka pod punktem okna i ten punkt w jej oknie.
     fn under(&self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
-        if !self.has_kids() || self.on_bar(at) {
+        if self.still || !self.has_kids() || self.on_bar(at) {
             return None;
         }
         let hit = self.hit(at)?;
