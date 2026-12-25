@@ -527,6 +527,13 @@ impl Layout<'_> {
         b.kind == Kind::Replaced || !matches!(b.widget, Widget::None | Widget::Fieldset | Widget::Legend)
     }
 
+    /// A field whose width is a percentage shrinks in a flex row below its usual size.
+    /// Chrome does this for neither buttons nor images.
+    pub(crate) fn gives_way(&self, id: Id) -> bool {
+        let b = &self.tree.boxes[id];
+        percent(&b.style.width) && matches!(b.widget, Widget::Field { .. } | Widget::Area { .. } | Widget::File | Widget::Select | Widget::List { .. } | Widget::Range { .. })
+    }
+
     /// Szerokość dopasowana do treści, ale nie większa niż dostępne miejsce.
     pub(crate) fn fit_content(&mut self, id: Id, avail: f32) -> f32 {
         if self.unsized_image(id) {

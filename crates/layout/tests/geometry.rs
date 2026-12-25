@@ -803,3 +803,19 @@ fn pretty_leaves_a_longer_last_line_alone() {
     let lines = |css: &str| line_texts(&format!("<div style='width:200px;{css}'>aaaaaaaa bbbbbbbbbbbbbbbbbb cccc</div>"));
     assert_eq!(lines("text-wrap:pretty"), lines(""));
 }
+
+/// Measured in Chromium: beside a rigid neighbour a field with a width in percent gives way,
+/// a button, an image and a field without a percentage do not.
+#[test]
+fn a_field_in_percent_shrinks_in_a_flex_row() {
+    let row = |x: &str, w: f32| {
+        let html = format!("<div style='display:flex;align-items:flex-start;width:200px'>{x}<b id=b style='flex:none;width:100px'></b></div>");
+        check(&html, &[("b", [w, 0., 100., 0.])]);
+    };
+    let full = "style='box-sizing:border-box;width:100%;margin:0'";
+    row(&format!("<input {full}>"), 100.);
+    row(&format!("<select {full}><option>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</select>"), 100.);
+    row(&format!("<input type=range {full}>"), 100.);
+    row(&format!("<img {full}>"), 200.);
+    row("<input style='box-sizing:border-box;width:170px;margin:0'>", 170.);
+}
