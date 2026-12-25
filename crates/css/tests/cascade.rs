@@ -811,3 +811,10 @@ fn motion_path() {
     assert_eq!(css("offset: 10px 20px ray(45deg sides contain at 5px 10%) content-box 30% reverse 10deg / 5px 6px"), "10px 20px ray(45deg sides contain at 5px 10%) content-box 30% auto 190deg / 5px 6px");
     assert_eq!(css("offset: circle(5px) 10px"), "circle(5px) 10px");
 }
+
+#[test]
+fn the_root_element_is_never_inline() {
+    for (given, want) in [("inline", Display::Block), ("contents", Display::Block), ("inline-flex", Display::Flex), ("table-cell", Display::Block), ("none", Display::None)] {
+        assert_eq!(style("<html id=t>", &format!("html {{ display: {given} }}")).display, want, "{given}");
+    }
+}

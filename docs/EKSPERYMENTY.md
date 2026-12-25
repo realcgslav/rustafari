@@ -2652,6 +2652,7 @@ The scripts and adverts of a portal differ from visit to visit and between brows
 | A shop's grid had no columns | `grid-template: … var(--x) / …` was dropped whole, because the `/` of a comment was counted as the divider | tokens are counted, not letters |
 | No worker started on any `http` page | the worker's globals copied `navigator.locks` and `storage`, which such pages don't have | workers start |
 | Text in the fields of the train search about 6 px too low | Bootstrap gives a field a line as tall as its box and padding on top, and the text was centred only when there was room to spare | in the middle, as Chrome does it, also when the line is taller than the field |
+| Found by the script tests | the root element could be `inline` (`<foo/>` in XML), and the fix of the sticky header made its `width` `auto` | the root is always a block, as the specification says |
 | The caret as tall as the field | it had the height of the line | it has the height of the font |
 | Placeholders darker than intended | the old name `::-webkit-input-placeholder` was ignored | works |
 
