@@ -731,6 +731,26 @@ fn the_page_hears_about_the_wheel_afterwards() {
     assert_eq!(turn(&mut d), "0,150");
 }
 
+/// A letter is on the screen before the page begins to think about it.
+#[test]
+fn letters_show_before_the_page_answers() {
+    let (mut d, _, _) = open("/busy");
+    js(&mut d, "b.insertAdjacentHTML('afterend', '<input id=t>'); t.focus(); heard = 0; t.oninput = () => { heard++; t.style.background = 'red'; long(30) }");
+    d.draw();
+    let shown = Rc::new(RefCell::new(vec![]));
+    let (out, was) = (shown.clone(), d.px.clone());
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+        let (w, h) = b.pixels();
+        let mut px = vec![0; w * h];
+        b.draw(&mut px, 0);
+        out.borrow_mut().push((b.page().unwrap().text_in("t"), px != was, px.contains(&0xFFFF0000) || px.contains(&0x00FF0000)));
+    }));
+    d.browser.key(rf_engine::Key::Text("w".into()));
+    d.browser.meanwhile.desk = None;
+    assert_eq!(*shown.borrow(), [("w".into(), true, false)]);
+    assert_eq!(js(&mut d, "[t.value, heard].join()"), "w,1");
+}
+
 #[test]
 fn clicks_wait_for_the_script_and_the_bar_does_not() {
     let (mut d, _, _) = open("/busy");

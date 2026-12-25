@@ -708,6 +708,7 @@ impl Page {
         let changed = f(e);
         self.commit(changed);
         if let Some(n) = self.state.focus.filter(|_| changed) {
+            self.echo();
             self.tell_input(n, kind, data);
         }
         true

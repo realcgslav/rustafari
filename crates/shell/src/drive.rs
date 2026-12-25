@@ -85,6 +85,7 @@ impl Driver {
     pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
         let (ring, bell) = sync_channel(1);
         rf_engine::on_pause(meanwhile::pause);
+        rf_engine::on_show(meanwhile::show);
         rf_engine::on_ask(meanwhile::ask);
         rf_engine::on_release(system::trim_memory);
         let mut browser = Browser::new(Loader::new(move || _ = ring.try_send(())), dirs);
@@ -200,21 +201,24 @@ impl Driver {
             let wait = match &hand {
                 Hand::Wheel(_) => b.glancing() && !b.can_glance(),
                 Hand::Key(_) => b.glancing(),
-                // Letters go through the page's scripts, one after another.
-                Hand::Text(_) => b.in_script(),
+                Hand::Text(_) => false,
             };
             if wait {
-                b.meanwhile.waiting.store(b.glancing(), Ordering::Relaxed);
+                b.meanwhile.waiting.store(true, Ordering::Relaxed);
                 return;
             }
-            let moves = std::mem::take(&mut ride.borrow_mut().late);
-            for _ in &moves {
+            // Letters go through the page's scripts, one after another.
+            let letters = matches!(hand, Hand::Text(_));
+            let moves = if letters && b.in_script() { vec![] } else { std::mem::take(&mut ride.borrow_mut().late) };
+            for &at in &moves {
                 match &hand {
                     Hand::Wheel(dy) => b.wheel(0.0, *dy, true),
                     Hand::Key(k) => b.key(k.clone()),
                     Hand::Text(t) => {
                         let k = Key::Text(t[ride.borrow().typed].into());
                         ride.borrow_mut().typed += 1;
+                        // It may be on the screen before the page is done with it.
+                        ride.borrow_mut().moved.push(at);
                         b.key(k.clone());
                         b.key_up(&k);
                     }
@@ -229,7 +233,7 @@ impl Driver {
                 return;
             }
             // Whichever frame comes first shows them, also one in the middle of the scripts below.
-            ride.borrow_mut().moved.extend(moves);
+            ride.borrow_mut().moved.extend(moves.into_iter().filter(|_| !letters));
             rf_net::trace(None, || if b.glancing() { "frame in a layout" } else if b.in_script() { "frame in a script" } else { "frame" }.into());
             b.animate();
             let ride = &mut *ride.borrow_mut();

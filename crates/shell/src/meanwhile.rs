@@ -61,6 +61,17 @@ pub fn pause() -> bool {
     b.0.as_mut().is_some_and(|b| b.attend())
 }
 
+/// The page has something to show before its scripts go on.
+pub fn show() {
+    let mut b = Parked(PARKED.take());
+    if let Some(b) = &mut b.0 {
+        b.with_page(|b, desk| {
+            b.stale[0] = true;
+            desk(b, false);
+        });
+    }
+}
+
 /// A script asks the reader and waits for the answer. The browser goes on meanwhile.
 pub fn ask(text: &str, q: &Question) -> Option<String> {
     let mut b = Parked(Some(PARKED.take()?));

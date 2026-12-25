@@ -120,6 +120,15 @@ impl Page {
         }
     }
 
+    /// Shows a letter before the page learns about it, because its answer may take many times longer than the letter. The layout
+    /// isn't lost: the first script that measures anything needs it too.
+    pub(crate) fn echo(&mut self) {
+        if self.scripted() && !self.nested() {
+            self.fresh();
+            self.lend(rf_script::show);
+        }
+    }
+
     /// Tells the page about the wheel that has moved it already.
     pub fn hear_wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) {
         if !self.wheel_kid(at, |_, _| true) {
