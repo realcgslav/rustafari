@@ -2400,6 +2400,18 @@ So neither the interpreter, nor storage, nor cloning had become dearer. The 2% c
 
 The rest of the live difference is not work we added. The consent script of that page goes ten times over some 700 vendors with a search inside a search, and does exactly the same ten passes in the browser from before round 1, in the one after it, and in Chrome. A pass takes about 250 ms here and 80 ms in Chrome. The profile of the loop is flat (47% interpreter, 16% searching, 9% calls back), so there was nothing cheap to win. The saved copy of onet.pl has the page's HTML, sheets and inline scripts, but no outside scripts, so it says nothing about those.
 
+At the end of the second round, with everything merged from others, release builds on the same saved copies (million instructions, best of 5):
+
+| | before round 1 | with round 1 | now |
+|---|---:|---:|---:|
+| gazeta.pl without scripts | 759 | 735 | 710 |
+| gazeta.pl with its own scripts | 1200 | 1226 | 1093 |
+| onet.pl | 340 | 338 | 336 |
+| program size, bytes | 30,810,136 | 31,134,808 | 32,010,656 |
+| memory of an empty window, MB (PSS, middle of 3) | 21.9 | 21.9 | 23.2 |
+
+The first number moved by 3% against the table above although the program is the same, so differences of that size say nothing here. The size and the memory grew with the work of everybody, not of this round alone.
+
 **Twelve new pages:** meteo.pl, e-podroznik.pl, biedronka.pl, castorama.pl, mbank.pl, podatki.gov.pl, um.warszawa.pl, elektroda.pl, kwestiasmaku.com, geoportal.gov.pl, otomoto.pl, pepper.pl. What they showed:
 
 - *Hidden inputs were seen* when a page gives all inputs a `display`, as Bootstrap does: seven white squares above the search on e-podroznik.pl, a search form in pieces on um.warszawa.pl. The specification has `!important` there.
