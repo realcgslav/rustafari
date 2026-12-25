@@ -1,5 +1,6 @@
 //! Links to pages of the same file and to the web. Everything else a PDF can ask for on a click, such as starting a program,
-//! running a script or sending a form, is left out here, so the browser never hears of it.
+//! running a script or sending a form, is left out here, so the browser never hears of it. Which addresses are good the browser
+//! decides itself, in `wire.rs`.
 
 use crate::wire::{Link, Target};
 use hayro_interpret::{
@@ -62,9 +63,7 @@ impl<'a> Links<'a> {
             "GoTo" => self.place(act.get::<Object<'_>>("D")?, 0),
             "URI" => {
                 let url = words(act.get::<Text<'_>>("URI")?.as_bytes());
-                let url = url.trim();
-                let safe = ["http://", "https://", "mailto:"].iter().any(|s| url.get(..s.len()).is_some_and(|u| u.eq_ignore_ascii_case(s)));
-                (safe && url.len() < 8192).then(|| Target::Url(url.into()))
+                Some(Target::Url(url.trim().into()))
             }
             _ => None,
         }

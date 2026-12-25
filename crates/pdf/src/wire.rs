@@ -102,6 +102,11 @@ pub enum Answer {
     Font { name: String, look: Look },
 }
 
+/// Whether a link may lead there. The browser checks it, because a file that has taken over the reader can send any address.
+fn safe(url: &str) -> bool {
+    url.len() < 8192 && ["http://", "https://", "mailto:"].iter().any(|s| url.get(..s.len()).is_some_and(|u| u.eq_ignore_ascii_case(s)))
+}
+
 struct Put(Vec<u8>);
 
 impl Put {
@@ -309,7 +314,9 @@ impl Answer {
                     Ok(Link { place, to: if t.u32()? == 0 { Target::Url(t.text()?) } else { Target::Page(t.u32()?, t.all::<1>()?[0]) } })
                 };
                 let lines = (0..t.count(29)?).map(|_| line(&mut t)).collect::<io::Result<_>>()?;
-                Answer::Read(Sheet { lines, links: (0..t.count(24)?).map(|_| link(&mut t)).collect::<io::Result<_>>()? })
+                let mut links = (0..t.count(24)?).map(|_| link(&mut t)).collect::<io::Result<Vec<_>>>()?;
+                links.retain(|l| if let Target::Url(u) = &l.to { safe(u) } else { true });
+                Answer::Read(Sheet { lines, links })
             }
             6 => Answer::Drawn(t.0[1..].as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()),
             7 => Answer::Font { look: t.look()?, name: t.text()? },
@@ -321,6 +328,15 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_cannot_send_a_link_that_runs_or_opens_files() {
+        let to = ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", " javascript:1", "HTTPS://a.pl/", "mailto:a@b.c"];
+        let links = to.map(|u| Link { place: [1.0; 4], to: Target::Url(u.into()) }).to_vec();
+        let mut b = Vec::new();
+        Answer::Read(Sheet { lines: vec![], links: links.clone() }).send(&mut b).unwrap();
+        assert_eq!(Answer::read(&mut &b[..]).unwrap(), Answer::Read(Sheet { lines: vec![], links: links[4..].to_vec() }));
+    }
 
     #[test]
     fn everything_survives_the_way() {
