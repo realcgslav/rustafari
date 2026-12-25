@@ -933,6 +933,10 @@ impl Lower<'_> {
                     if plain && under != Some((row, *frag)) {
                         marks.iter().for_each(|k| add(k.back.rect, OpKind::Fill(k.back.clone(), pack(k.color))));
                     }
+                    // Letters that nobody sees can still be marked.
+                    if color.a == 0 && marks.iter().all(|k| k.ink.is_none_or(|i| i.1.a == 0)) {
+                        continue;
+                    }
                     let size = self.tree.text_style(row, *owner).font_size;
                     let sigma = (blur * m[0] / 2.0).min(FAINT);
                     let far = [(sigma * 3.0).ceil(); 4];
