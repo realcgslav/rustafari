@@ -337,8 +337,8 @@ impl Vm {
         self.new_promise_in(proto)
     }
     pub(crate) fn new_promise_in(&mut self, proto: ObjId) -> ObjId {
-        let d = PromiseData { state: PState::Pending, handled: false, value: Value::UNDEFINED, reactions: Vec::new() };
-        self.heap.new_obj(proto, Kind::Promise(Box::new(d)))
+        let d = PromiseData { state: PState::Pending, handled: false };
+        self.heap.new_obj(proto, Kind::Promise(d))
     }
     pub(crate) fn promise_data(&mut self, p: ObjId) -> Option<&mut PromiseData> {
         match &mut self.heap.objs[p.0].kind {
@@ -346,28 +346,31 @@ impl Vm {
             _ => None,
         }
     }
-    fn settle(&mut self, p: ObjId, state: PState, v: Value) {
+    fn settle(&mut self, p: ObjId, ok: bool, v: Value) {
         let Some(d) = self.promise_data(p) else { return };
-        if d.state != PState::Pending {
+        if let PState::Fulfilled(_) | PState::Rejected(_) = d.state {
             return;
         }
-        d.state = state;
-        d.value = v;
+        let old = std::mem::replace(&mut d.state, if ok { PState::Fulfilled(v) } else { PState::Rejected(v) });
         let handled = d.handled;
-        let ok = state == PState::Fulfilled;
-        for reaction in std::mem::take(&mut d.reactions) {
-            self.jobs.push_back(Job::Reaction { reaction, ok, value: v });
+        match old {
+            PState::Awaited(g) => self.jobs.push_back(Job::Reaction { reaction: Reaction::Await(g), ok, value: v }),
+            PState::Waited(r) => {
+                self.jobs.push_back(Job::Reaction { reaction: r.first, ok, value: v });
+                self.jobs.extend(r.rest.into_iter().map(|reaction| Job::Reaction { reaction, ok, value: v }));
+            }
+            _ => {}
         }
         if !ok && !handled {
             self.rejections.push(p);
         }
     }
     pub(crate) fn fulfill_promise(&mut self, p: ObjId, v: Value) {
-        self.settle(p, PState::Fulfilled, v);
+        self.settle(p, true, v);
     }
     /// Rejects the promise.
     pub fn reject_promise(&mut self, p: ObjId, reason: Value) {
-        self.settle(p, PState::Rejected, reason);
+        self.settle(p, false, reason);
     }
     /// Settles a promise with a value; objects with `then` are followed.
     pub fn resolve_promise(&mut self, p: ObjId, v: Value) -> JsResult<()> {
@@ -392,10 +395,22 @@ impl Vm {
     }
     /// The functions `resolve` and `reject`; only the first one called works.
     pub(crate) fn resolving_functions(&mut self, p: ObjId) -> (Value, Value) {
-        // Whether either was called already is kept in the first one.
-        let resolve = self.native_with(resolve_fn, atoms::empty, 1, [Value::obj(p), Value::FALSE]).into();
-        let reject = self.native_with(reject_fn, atoms::empty, 1, [Value::obj(p), resolve]).into();
-        (resolve, reject)
+        let resolve = self.resolve_function(p);
+        (resolve.into(), self.reject_function(p, resolve).into())
+    }
+    pub(crate) fn resolve_function(&mut self, p: ObjId) -> ObjId {
+        // Whether either was called already is kept in this one.
+        self.native_with(resolve_fn, atoms::empty, 1, [Value::obj(p), Value::FALSE])
+    }
+    pub(crate) fn reject_function(&mut self, p: ObjId, resolve: ObjId) -> ObjId {
+        self.native_with(reject_fn, atoms::empty, 1, [Value::obj(p), resolve.into()])
+    }
+    /// Whether this is a function that can't tell one argument from more of them, like `resolve => ...`.
+    pub(crate) fn sees_one_argument(&mut self, f: Value) -> bool {
+        let Some(f) = f.as_obj() else { return false };
+        let Kind::Function(c) = &self.heap.objs[f.0].kind else { return false };
+        let tpl = c.tpl.clone();
+        self.code_of(&tpl).is_ok_and(|c| c.nparams <= 1 && c.args_reg.is_none() && c.rest_reg.is_none())
     }
     /// `Promise.resolve(v)` for the built-in constructor.
     pub(crate) fn promise_resolve(&mut self, v: Value) -> JsResult<ObjId> {
@@ -414,19 +429,24 @@ impl Vm {
     pub(crate) fn add_reaction(&mut self, p: ObjId, reaction: Reaction) {
         let Some(d) = self.promise_data(p) else { return };
         let was_handled = std::mem::replace(&mut d.handled, true);
-        let (state, value) = (d.state, d.value);
-        if state == PState::Pending {
-            // Almost every promise has one, and a growing vector would begin with places for four.
-            if d.reactions.is_empty() {
-                d.reactions.reserve_exact(1);
+        let several = |first, rest| PState::Waited(Box::new(Reactions { first, rest }));
+        let (ok, value) = match &mut d.state {
+            PState::Fulfilled(v) => (true, *v),
+            PState::Rejected(v) => (false, *v),
+            PState::Waited(r) => return r.rest.push(reaction),
+            PState::Awaited(g) => {
+                d.state = several(Reaction::Await(*g), vec![reaction]);
+                return;
             }
-            d.reactions.push(reaction);
-            return;
-        }
-        if state == PState::Rejected && !was_handled {
+            PState::Pending => {
+                d.state = if let Reaction::Await(g) = reaction { PState::Awaited(g) } else { several(reaction, Vec::new()) };
+                return;
+            }
+        };
+        if !ok && !was_handled {
             self.rejections.retain(|&r| r != p);
         }
-        self.jobs.push_back(Job::Reaction { reaction, ok: state == PState::Fulfilled, value });
+        self.jobs.push_back(Job::Reaction { reaction, ok, value });
     }
     /// Attaches functions to a promise, like `promise.then(ok, err)` without a result.
     pub fn on_settled(&mut self, p: ObjId, ok: Value, err: Value) {
@@ -834,37 +854,40 @@ impl Vm {
 
     // ----- native functions with data -----
 
-    /// A native function that captures values; it reads them with [`Vm::captured`].
+    /// A native function that captures values; it reads them with [`Vm::captured`]. They are its first fields, under
+    /// private names that scripts can't see, so they take no memory outside of the object.
     pub fn native_with(&mut self, f: NativeFn, name: PropKey, len: u8, data: impl Into<Slots>) -> ObjId {
         let n = Native { f, quick: None, name, len, ctor: false, prefix: 0, realm: self.realm as u16, host: false };
-        let proto = self.intr(I::FunctionProto);
-        let o = self.heap.new_obj(proto, Kind::NativeWith(Box::new(NativeWith { n, data: data.into() })));
+        let data = data.into();
+        let shape = self.capturing_shape(data.len());
+        let o = self.heap.new_obj_shaped(shape, data, Kind::Native(n));
         self.heap.objs[o.0].flags |= Obj::LAZY;
         o
     }
-    pub fn captured(&self, f: ObjId, i: usize) -> Value {
-        match &self.heap.objs[f.0].kind {
-            Kind::NativeWith(n) => n.data.get(i).copied().unwrap_or(Value::UNDEFINED),
-            _ => Value::UNDEFINED,
+    /// The class of native functions with `n` captured values.
+    fn capturing_shape(&mut self, n: usize) -> u32 {
+        while self.realms[self.realm].capturing_shapes.len() <= n {
+            let name = self.heap.new_symbol(None, true, false).as_sym().unwrap_or(crate::heap::NONE);
+            let last = self.realms[self.realm].capturing_shapes.last().copied();
+            let next = match last {
+                Some(s) => self.heap.shape_add(s, PropKey(name), 0),
+                None => self.realms[self.realm].function_shape,
+            };
+            self.realms[self.realm].capturing_shapes.push(next);
         }
+        self.realms[self.realm].capturing_shapes[n]
+    }
+    pub fn captured(&self, f: ObjId, i: usize) -> Value {
+        self.heap.objs[f.0].slots[i]
     }
     pub(crate) fn set_captured(&mut self, f: ObjId, i: usize, v: Value) {
-        if let Kind::NativeWith(n) = &mut self.heap.objs[f.0].kind {
-            n.data[i] = v;
-        }
-    }
-    /// Lights a one-time flag; `false` when it was already lit.
-    pub(crate) fn use_once(&mut self, flag: Value) -> bool {
-        match flag.as_obj().map(|o| &mut self.heap.objs[o.0].kind) {
-            Some(Kind::Primitive(v)) => std::mem::replace(v, Value::TRUE) == Value::FALSE,
-            _ => false,
-        }
+        self.heap.store(f, v).slots[i] = v;
     }
 }
 
 impl Vm {
     /// Marks the pair of a promise's functions as used; `false` when it already was.
-    fn first_answer(&mut self, resolve: ObjId) -> bool {
+    pub(crate) fn first_answer(&mut self, resolve: ObjId) -> bool {
         let first = self.captured(resolve, 1) == Value::FALSE;
         self.set_captured(resolve, 1, Value::TRUE);
         first

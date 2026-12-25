@@ -51,7 +51,6 @@ impl Vm {
     fn hosted(&mut self, f: ObjId) -> ObjId {
         match &mut self.heap.objs[f.0].kind {
             Kind::Native(n) => n.host = true,
-            Kind::NativeWith(n) => n.n.host = true,
             _ => {}
         }
         f
@@ -97,9 +96,9 @@ impl Vm {
         let s = set.map_or(Value::UNDEFINED, |s| Value::obj(self.native_with(s, key, 1, data.to_vec())));
         for (f, prefix) in [(Value::obj(g), 1), (s, 2)] {
             if let Some(o) = f.as_obj()
-                && let Kind::NativeWith(n) = &mut self.heap.objs[o.0].kind
+                && let Kind::Native(n) = &mut self.heap.objs[o.0].kind
             {
-                n.n.prefix = prefix;
+                n.prefix = prefix;
             }
         }
         self.put_accessor(o, key, g.into(), s);
