@@ -3155,3 +3155,59 @@ fn a_server_empties_what_its_site_keeps() {
     };
     assert_eq!((later(&a), later(&b)), ("0,0".into(), "1,0".into()));
 }
+
+/// Opens a page made of this HTML from a file, with the server's address in place of `BASE`.
+fn from_file(d: &mut Driver, place: &Place, base: &str, html: &str) {
+    let file = place.0.join("page.html");
+    std::fs::write(&file, html.replace("BASE", base)).unwrap();
+    run(d, &format!("open file://{}\nwait", file.display()));
+}
+
+#[test]
+fn a_lazy_picture_takes_the_smallest_file_for_its_place() {
+    let place = Place::new("auto-sizes");
+    let (base, log) = server();
+    let mut d = place.driver();
+    from_file(&mut d, &place, &base, "<!doctype html><script>const log = []</script><div style='width:200px'>
+        <img id=a loading=lazy onload='log.push(1)' style='width:100%;height:50px;padding:0 20px;box-sizing:border-box' sizes='auto, 100vw' srcset='BASE/obraz/1 100w, BASE/obraz/2 160w, BASE/obraz/3 1200w'>
+        <img id=b style='width:100%;height:50px' sizes='auto, 100vw' srcset='BASE/obraz/4 100w, BASE/obraz/5 1200w'>
+        <picture><source sizes=auto srcset='BASE/obraz/6 200w, BASE/obraz/7 1200w'><img id=c loading=LAZY style='width:200px;height:50px'></picture></div>");
+    let asked = || {
+        let mut l: Vec<String> = log.lock().unwrap().iter().filter(|p| p.contains("/obraz/")).map(|p| p.rsplit('/').next().unwrap().into()).collect();
+        l.sort();
+        l.join(",")
+    };
+    // The one that isn't lazy has to load before the layout, so it can't have `auto`.
+    assert_eq!(asked(), "2,5,6");
+    assert_eq!(js(&mut d, "[a, b, c].map((i) => i.currentSrc.split('/').pop()).join()"), "2,5,6");
+    assert_eq!(js(&mut d, "log.length"), "1");
+    // A file of 600 pixels described as `160w` for a place 160 pixels wide.
+    assert_eq!(js(&mut d, "[a.naturalWidth, c.naturalWidth, a.complete].join()"), "600,600,true");
+}
+
+#[test]
+fn a_picture_with_choices_tells_which_one_it_shows() {
+    let place = Place::new("current-src");
+    let (base, _) = server();
+    let mut d = place.driver();
+    from_file(&mut d, &place, &base, "<!doctype html><script>1</script>
+        <picture><source media='(min-width: 5000px)' srcset=BASE/obraz/1><source srcset='BASE/obraz/2 2x'><img id=a src=BASE/obraz/3></picture>
+        <img id=b src=BASE/obraz/4 sizes=100px srcset='BASE/obraz/5 100w, BASE/obraz/6 300w'><img id=c>");
+    let shown = |d: &mut Driver| js(d, "[a, b, c].map((i) => i.currentSrc.split('/').pop() + ' ' + i.naturalWidth).join()");
+    assert_eq!(shown(&mut d), "2 300,5 600, 0");
+    js(&mut d, "b.sizes = '300px'");
+    run(&mut d, "wait");
+    assert_eq!(shown(&mut d), "2 300,6 600, 0");
+}
+
+#[test]
+fn a_question_about_a_hidden_element_starts_no_animation() {
+    let place = Place::new("hidden-animation");
+    let mut d = place.driver();
+    from_file(&mut d, &place, "", "<!doctype html><style>@keyframes s { to { transform: rotate(1turn) } } #q { animation: s 1s linear infinite }</style>
+        <script>1</script><div id=p style='display:none'><div id=q>x</div></div>");
+    let asked = |d: &mut Driver| js(d, "getComputedStyle(q).animationName + document.getAnimations().length");
+    assert_eq!(asked(&mut d), "s0");
+    js(&mut d, "p.style.display = ''");
+    assert_eq!(asked(&mut d), "s1");
+}

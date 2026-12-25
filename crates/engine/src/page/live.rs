@@ -677,6 +677,7 @@ impl Page {
         self.offsets.retain(|n, _| alive(n));
         self.drawings.retain(|n, _| alive(n));
         self.known.retain(|n, _| alive(n));
+        self.places.retain(|n, _| alive(n));
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
         (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
         self.state.target = keep(self.state.target);
@@ -768,9 +769,15 @@ impl Page {
             path.push(p);
         }
         let cascade = self.cascade.as_mut()?;
+        let motion = cascade.motion.clone();
         for n in path.into_iter().rev() {
+            // Nothing moves in a hidden part, and an animation started by a mere question would draw frames for ever.
+            if top.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) {
+                cascade.motion = None;
+            }
             top = Some(cascade.style(&self.doc, n, top.as_ref(), &self.state));
         }
+        cascade.motion = motion;
         top
     }
 
@@ -1003,8 +1010,8 @@ impl Page {
         out
     }
 
-    fn image_key(&self, n: NodeId) -> Option<Url> {
-        self.resolve(rf_css::picture::choose(&self.doc, n, self.size, 1.0)?.url)
+    pub(super) fn image_key(&self, n: NodeId) -> Option<Url> {
+        self.resolve(self.choice(n)?.url)
     }
 
     /// Zmiana atrybutu: przelicza tylko to, co może od niego zależeć.
@@ -1054,7 +1061,7 @@ impl Page {
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }
-            "loading" if doc.is_html(n, "img") => self.stale.push(n),
+            "loading" | "sizes" if doc.is_html(n, "img") => self.stale.push(n),
             "slot" => self.stale.extend(doc.parent(n)),
             "name" if doc.is_html(n, "slot") => self.stale.extend(doc.host(doc.scope(n))),
             _ => {}
@@ -1406,7 +1413,13 @@ impl Host for Stage {
         }
     }
     fn image(&self, n: NodeId) -> Option<(f32, f32)> {
-        self.live().pictures.get(&self.0.image_key(n)?.to_string()).copied()
+        let (w, h) = *self.live().pictures.get(&self.0.image_key(n)?.to_string())?;
+        let k = self.0.choice(n)?.density;
+        Some((w / k, h / k))
+    }
+    fn image_url(&self, n: NodeId) -> Option<String> {
+        let url = self.0.choice(n)?.url;
+        Some(self.0.resolve(url).map_or_else(|| url.to_owned(), |u| u.to_string()))
     }
 
     fn film(&self, n: NodeId) -> rf_script::Film {

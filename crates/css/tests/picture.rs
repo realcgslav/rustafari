@@ -7,7 +7,7 @@ use rf_dom::NodeId;
 fn chosen(html: &str, screen: f32) -> (String, f32) {
     let doc = rf_html::parse(html);
     let img = doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, "img")).unwrap();
-    choose(&doc, img, (1000.0, 800.0), screen).map_or(("-".into(), 0.0), |c| (c.url.into(), c.density))
+    choose(&doc, img, (1000.0, 800.0), screen, None).map_or(("-".into(), 0.0), |c| (c.url.into(), c.density))
 }
 
 #[track_caller]
@@ -54,6 +54,6 @@ fn picture_wybiera_source() {
 #[test]
 fn inne_elementy_z_obrazem() {
     let doc = rf_html::parse("<video id=t poster=a.png></video><object id=u data=b.swf type=application/x-shockwave-flash></object>");
-    let of = |id: &str| choose(&doc, doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id)).unwrap(), (800.0, 600.0), 1.0).map(|c| c.url.to_owned());
+    let of = |id: &str| choose(&doc, doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some(id)).unwrap(), (800.0, 600.0), 1.0, None).map(|c| c.url.to_owned());
     assert_eq!((of("t").as_deref(), of("u")), (Some("a.png"), None));
 }

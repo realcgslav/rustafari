@@ -9,7 +9,7 @@ use crate::{
     has::Anchors,
     lexer::{Lexer, Token},
     motion, picture,
-    selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via, stir},
+    selector::{self, Ancestors, Crowd, Key, Mention, Pseudo, Reach, Selector, State, Via, stir},
     sheet::{self, Kind, Rule, Sheet, Test},
     style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Continue, Display, FlexDirection, FlexWrap, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
     values::{FontUnits, Units},
@@ -42,8 +42,18 @@ struct Index {
 }
 
 impl Index {
-    fn add(&mut self, keys: Vec<Key>, entry: Entry) {
-        for key in keys {
+    fn add(&mut self, keys: impl FnOnce(Crowd) -> Vec<Key>, entry: Entry) {
+        let crowd = |k: &Key| {
+            let list = match k {
+                Key::Id(n) => self.id.get(n),
+                Key::Class(n) => self.class.get(n),
+                Key::Attr(n) => self.attr.get(n),
+                Key::Tag(n) => self.tag.get(n),
+                Key::Any => Some(&self.any),
+            };
+            list.map_or(0, Vec::len)
+        };
+        for key in keys(&crowd) {
             let (map, name) = match key {
                 Key::Id(n) => (&mut self.id, n),
                 Key::Class(n) => (&mut self.class, n),
@@ -498,7 +508,7 @@ impl Cascade {
         let mut index: FastMap<Via, Index> = FastMap::default();
         for (ri, rule) in rules.iter().enumerate() {
             for (i, sel) in rule.selectors.iter().enumerate() {
-                index.entry(sel.via()).or_default().add(sel.keys(), Entry { sheet: 0, rule: ri as u32, selector: i as u32 });
+                index.entry(sel.via()).or_default().add(|c| sel.keys(c), Entry { sheet: 0, rule: ri as u32, selector: i as u32 });
             }
         }
         if index.is_empty() {
@@ -540,9 +550,9 @@ impl Cascade {
                 }
                 for (i, sel) in rule.selectors.iter().enumerate() {
                     let entry = Entry { sheet: si as u32, rule: ri as u32, selector: i as u32 };
-                    scope.index.entry((sel.via(), sel.pseudo)).or_default().add(sel.keys(), entry);
+                    scope.index.entry((sel.via(), sel.pseudo)).or_default().add(|c| sel.keys(c), entry);
                     for (index, on) in scope.dynamic.iter_mut().zip(stir::ALL).filter(|(_, on)| sel.stirs() & on != 0) {
-                        index.add(sel.dynamic_keys(on), entry);
+                        index.add(|c| sel.dynamic_keys(on, c), entry);
                     }
                 }
             }
@@ -671,7 +681,7 @@ impl Cascade {
             let (roots, keys): (HashSet<NodeId>, HashSet<&Word>) = changed.iter().filter(|c| (c.1.0 == PLACE) == only_children).map(|c| (c.0, &c.1)).unzip();
             let mut index = Index::default();
             for e in keys.into_iter().filter_map(|k| names.beyond.get(k)).flatten() {
-                index.add(sel(e).keys(), *e);
+                index.add(|c| sel(e).keys(c), *e);
             }
             let mut fits = |n: &NodeId| {
                 doc.element_name(*n).is_some() && {
@@ -1772,7 +1782,7 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
     let table = matches!(tag, "table" | "td" | "th" | "tr" | "thead" | "tbody" | "tfoot" | "col" | "colgroup");
     // Rozmiar obrazu może podawać wybrany `<source>`.
     let pictured = tag == "img" && doc.parent(n).is_some_and(|p| doc.is_html(p, "picture"));
-    let sized = if pictured { picture::choose(doc, n, viewport, 1.0).map_or(n, |c| c.sized) } else { n };
+    let sized = if pictured { picture::choose(doc, n, viewport, 1.0, None).map_or(n, |c| c.sized) } else { n };
     if sized != n {
         for a in ["width", "height"] {
             if let Some(d) = doc.attr(sized, a).and_then(dim) {
@@ -1878,4 +1888,23 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_class_shared_by_all_rules_does_not_make_them_all_candidates() {
+        let css: String = (0..500).map(|i| format!(".all.c{i} {{ color: red }} .all:is(.d{i}, .e{i}) {{ color: red }}")).collect();
+        let sheet = Sheet::parse(css);
+        let mut index = Index::default();
+        for (r, rule) in sheet.rules.iter().enumerate() {
+            index.add(|c| rule.selectors[0].keys(c), Entry { sheet: 0, rule: r as u32, selector: 0 });
+        }
+        let doc = rf_html::parse("<p class='all c7 e9'>");
+        let p = doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, "p")).unwrap();
+        let found: Vec<u32> = index.candidates(&doc, p).map(|e| e.rule).collect();
+        assert!(found.contains(&14) && found.contains(&19) && found.len() < 5, "{found:?}");
+    }
 }

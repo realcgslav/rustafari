@@ -800,7 +800,7 @@ pub(crate) fn set_attr_full(vm: &mut Vm, n: NodeId, ns: Option<&str>, name: &str
         ("canvas", "width" | "height") => crate::canvas::resized(vm, n),
         ("video" | "audio", "src") if value.is_some() => media::ask(&w, n, crate::Play::Load),
         ("source", "src") if value.is_some() => w.doc(|d| media::film_of(d, n)).into_iter().for_each(|n| media::found(&w, n)),
-        ("img", "src" | "srcset" | "crossorigin") => scripts::image_changed(vm, n),
+        ("img", "src" | "srcset" | "sizes" | "crossorigin") => scripts::image_changed(vm, n),
         _ => {}
     }
     flush(vm)
