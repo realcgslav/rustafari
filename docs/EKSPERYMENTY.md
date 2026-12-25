@@ -1885,6 +1885,46 @@ The times of the other two come from single runs, and the load of the computer c
 
 **What got worse:** the program grew by 210 KB.
 
+## 101. Blur and canvases: only what changed, and an event loop that sleeps
+
+**The question.** The first thing a reader of wp.pl meets is a consent dialog over a page with `filter: blur(4px)`. It ran at 5 to 8 frames a second. Without the dialog the page took most of a core for its snow. onet.pl and gazeta.pl were already smooth under their dialogs (17 ms between frames), because they don't blur.
+
+**The causes.**
+
+- A group with a filter was computed anew in every frame, also when nothing in it had changed. On wp.pl that is the header, the whole body of the page and the snow, each as large as the window.
+- A `<canvas>` counted as changed everywhere. The snow is about 87 flakes of 5x5 pixels, under 1% of the window.
+- **The event loop never slept on a page with a running CSS animation.** The alarm for the next movement was set for "now", so the loop went round until the screen asked for a frame. One small moving box took a whole core. `--drive` has a clock of its own, so no measurement in this log could show it. It came out only when a covered window, with no frames at all, still took 98% of a core.
+
+**What was done.**
+
+- *A filtered group keeps its pixels together with the commands they were made from.* Equal commands: the pixels are used again. Commands that only moved: the pixels move. Some differ: only those places, grown by the reach of the filter, are painted and filtered again. The result is the same to the last bit, and a test compares it with a page painted anew.
+- *A canvas remembers where it was painted* since the last frame that showed it, and clearing it erases only the places with ink.
+- *A change next to a `backdrop-filter`* repaints as far as the filter reads, and no longer the filter's whole area.
+- *The blur* skips transparent stretches, widens the row once, and multiplies instead of dividing. A test compares it with the definition.
+- *The kept pixels go away after two seconds without a frame*, which replaced the rule that only pages with an animation may keep them.
+- *What already moves sets no alarm*, because its frame has been asked for.
+
+**wp.pl**, 1280x860, profile `pomiar`, programs in turns on a shared computer, all rounds given.
+
+| | Before | Now | Chrome without GPU |
+|---|---|---|---|
+| dialog open: frames a second at rest | 5, 5, 6, 8 | 57, 59, 59 | 8 (snow) |
+| dialog open: processor | 182 to 290% of a core | 95% | 120% |
+| scrolling in the dialog: median between frames | 139 to 173 ms | 17 ms | not measured |
+| the same, wait for a movement, median and 95% | 213 to 264, 289 to 377 ms | 12 to 13, 20 ms | not measured |
+| page without the dialog, at rest: processor | 89 to 98% | 22 to 28% at 60 frames/s | 68% at 60 frames/s |
+| real window behind another tab | 1% | 1% | not measured |
+| real window covered by another | 94 to 99% | 3 to 4% | not measured |
+| one small box with a CSS animation, real window | 98% | 2.5% | not measured |
+
+Memory of wp.pl stays the same (106 to 112 MB with the dialog, before 113 to 121 MB). A start takes 18.6 M instructions as before. Ordinary scrolling costs the same: a saved onet.pl moved through 1200 frames takes 8,290 M instructions, before 8,338 M.
+
+**Not needed.** Blurring at a lower resolution: the exact way is quick enough, so the picture didn't have to get worse.
+
+**Measurements that were wrong at first.** Chrome in a window on the hidden desktop took 0.6% of a core, because it got no frames there and its snow stood still. With its GPU on and no window, the snow stood still too. Only Chrome without a window and without the GPU ran the snow, so that is the comparison above, and there is none with Chrome on a GPU. The first "covered" window wasn't covered either.
+
+**What is left.** The dialog of wp.pl still takes about one core, for about 87 small blurs in every frame. A group larger than one and a half windows is computed again while it is scrolled.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
