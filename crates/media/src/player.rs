@@ -5,7 +5,7 @@
 //! counts, because ears notice a gap that eyes forgive.
 
 use crate::{
-    decoder::{Answer, Ask, Decoder, SLOT, supported},
+    decoder::{Answer, Ask, Decoder, SLOT, likely, supported},
     demux::{self, Codec, Micros, Pcm, Track},
     sound::{self, Stretch, Supply, Voice},
     stream::{AHEAD, Fetch, Progress, Stream},
@@ -22,6 +22,8 @@ use std::{
 
 /// How far ahead of the clock packets are decoded or wait in the decoder.
 const DEPTH: Micros = 1_200_000;
+/// How many packets wait in the decoder before anybody presses play. It gets no more once the first picture is there.
+const SIPS: usize = 2;
 /// The most packets and bytes that wait in the decoder.
 const PACKETS: usize = 240;
 const WAITING_BYTES: usize = 24 << 20;
@@ -106,9 +108,9 @@ struct Clip {
 #[derive(Default)]
 struct Lane {
     on: bool,
-    /// The time up to which packets have been sent to the decoder, how many wait there and how large they are.
+    /// The time up to which packets have been sent to the decoder, and the sizes of those that wait there.
     sent: Micros,
-    inside: usize,
+    inside: VecDeque<usize>,
     /// The file has no more packets, and everything has come out of the decoder.
     ended: bool,
     done: bool,
@@ -147,7 +149,7 @@ struct State {
     since: Option<Instant>,
     /// Whether there is enough to play on.
     primed: bool,
-    /// A still picture is being made again in another size, which is nobody's business.
+    /// The decoder is on its way back to a place that has been ready already, which is nobody's business.
     again: bool,
     seeking: bool,
     ended: bool,
@@ -200,6 +202,12 @@ impl State {
 
     fn finished(&self) -> bool {
         self.lanes.iter().all(|l| !l.on || l.done) && self.shots.is_empty() && self.clips.is_empty()
+    }
+
+    /// Whether anybody sees or hears it. Until then the decoder isn't started, and the file alone says what is ready:
+    /// pages have many films that nobody ever plays.
+    fn wanted(&self) -> bool {
+        self.playing || self.size != (0, 0)
     }
 
     /// Whether the first picture and some sound are there.
@@ -328,7 +336,7 @@ impl Core {
             s.progress = Some(progress.clone());
         }
         // Loading the decoder and the start of the file take about as long, so they go side by side.
-        let decoder = std::thread::Builder::new().stack_size(128 << 10).spawn(Decoder::start);
+        let decoder = self.lock().wanted().then(|| std::thread::Builder::new().stack_size(128 << 10).spawn(Decoder::start));
         let mut demux = loop {
             match demux::open(&mut stream) {
                 Ok(d) => break d,
@@ -339,8 +347,9 @@ impl Core {
             }
         };
         // Its first words say what it can do.
-        let mut decoder = decoder.ok().and_then(|t| t.join().ok()).and_then(Result::ok);
-        let pick = |video: bool| demux.tracks().iter().position(|t| t.codec.is_video() == video && supported(t.codec));
+        let mut decoder = decoder.and_then(Result::ok).and_then(|t| t.join().ok()).and_then(Result::ok);
+        let able = |c| decoder.is_none() && likely(c) || supported(c);
+        let pick = |video: bool| demux.tracks().iter().position(|t| t.codec.is_video() == video && able(t.codec));
         let chosen = [pick(true), pick(false)];
         if chosen == [None, None] {
             let names: Vec<String> = demux.tracks().iter().map(|t| format!("{:?}", t.codec)).collect();
@@ -357,6 +366,10 @@ impl Core {
             s.quarters = video.map_or(0, |t| t.turn % 4);
             s.rate = tracks[1].as_ref().map_or(0, |t| t.rate);
             s.buffered = demux.times(&progress.loaded().parts, progress.loaded().size);
+            // A jump asked for meanwhile wakes it at once.
+            if !s.wanted() {
+                (s.asleep, s.primed) = (true, true);
+            }
         }
         (self.news)();
         let mut published = Instant::now();
@@ -397,6 +410,16 @@ impl Core {
                     Ok(d) => d,
                     Err(e) => return self.fail(Failure::Decode(e.to_string())),
                 };
+                // What was only likely is known now.
+                let mut s = self.lock();
+                for (l, t) in s.lanes.iter_mut().zip(&tracks) {
+                    l.on &= t.as_ref().is_some_and(|t| supported(t.codec));
+                }
+                let none = s.lanes.iter().all(|l| !l.on);
+                drop(s);
+                if none {
+                    return self.fail(Failure::Unsupported("the system has no decoder for this".into()));
+                }
                 if let Err(e) = self.employ(&d, &tracks) {
                     return self.fail(Failure::Decode(e.to_string()));
                 }
@@ -411,8 +434,9 @@ impl Core {
             let now = s.position();
             let deep = (DEPTH as f64 * s.speed.max(1.0)) as Micros;
             // One track may be further than the other, but both have to stay ahead of the clock.
-            let hungry = s.lanes.iter().any(|l| l.on && !l.ended && l.sent < now + deep);
-            let room = s.lanes.iter().all(|l| l.inside < PACKETS);
+            let hungry = s.lanes.iter().any(|l| l.on && !l.ended && l.sent < now + deep) && (s.playing || !s.primed);
+            let most = if s.playing { PACKETS } else { SIPS };
+            let room = s.lanes.iter().all(|l| l.inside.len() < most && l.inside.iter().sum::<usize>() < WAITING_BYTES);
             if stopped || s.asleep || !hungry || !room {
                 drop(self.moved.wait_timeout(s, Duration::from_millis(if stopped || !progress.loaded().loading { 60_000 } else { 250 })).unwrap());
                 continue;
@@ -455,7 +479,7 @@ impl Core {
                 voice.iter().for_each(|v| v.pump());
                 continue;
             }
-            lane.inside += 1 + p.data.len() / (WAITING_BYTES / PACKETS);
+            lane.inside.push_back(p.data.len());
             let to = s.asks.clone();
             drop(s);
             // Outside the lock: a busy decoder may be slow to read.
@@ -507,8 +531,7 @@ impl Core {
                 voice = s.voice.clone();
             }
             Answer::Taken { turn, sound } if turn == current => {
-                let l = &mut s.lanes[sound as usize];
-                l.inside = l.inside.saturating_sub(1);
+                s.lanes[sound as usize].inside.pop_front();
             }
             Answer::Late { turn } if turn == current => s.dropped += 1,
             Answer::Done { turn, sound } if turn == current => s.lanes[sound as usize].done = true,
@@ -913,6 +936,7 @@ impl Player {
             if s.asleep && s.seek.is_none() {
                 // The decoder has to find its place again.
                 s.seek = Some(s.at);
+                s.again = s.primed;
             }
         });
     }
