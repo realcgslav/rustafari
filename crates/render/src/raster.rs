@@ -2835,6 +2835,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a measurement"]
+    fn large_round_shadows() {
+        const W: usize = 1280;
+        for (size, sigma) in [(300.0, 20.0), (900.0, 1.0), (2000.0, 1.0), (2000.0, 40.0), (20000.0, 2.0), (1e7, 1.0)] {
+            let shape = Shape { rect: Rect::new(20.0, 20.0, size, size), radii: [(size / 2.0, size / 2.0); 4] };
+            let all = Rect::new(0.0, 0.0, W as f32, W as f32);
+            let op = Op { clip: all, rounded: vec![], bounds: shape.rect.grow([sigma * 3.0; 4]), kind: OpKind::Shadow { shape, hole: Rect::default().into(), haze: Hazes::default().get(&shape, sigma, false), color: !0 } };
+            let best = (0..10).map(|_| {
+                let start = std::time::Instant::now();
+                painted(&op, W, 160);
+                start.elapsed()
+            });
+            println!("{size} {sigma}: {:?}", best.min().unwrap());
+        }
+    }
+
+    #[test]
+    fn shadows_of_impossible_boxes() {
+        const W: usize = 60;
+        let all = Rect::new(0.0, 0.0, W as f32, W as f32);
+        let sizes = [f32::NEG_INFINITY, -1e30, -5e9, -2e4, -7.0, 0.0, 1.0, 5e9, 1e30, f32::INFINITY, f32::NAN];
+        for (w, h, from) in sizes.iter().flat_map(|w| sizes.iter().flat_map(move |h| [-1e30, -3e9, 5.0, 1e30].map(|x| (*w, *h, x)))) {
+            for (sigma, r) in [(0.0, 0.0), (3.0, 0.0), (3.0, 9.0), (1e30, 4.0), (2.0, 1e30)] {
+                for inset in [false, true] {
+                    let shape = Shape { rect: Rect { x0: from, y0: 5.0, x1: from + w, y1: 5.0 + h }, radii: [(r, r); 4] };
+                    let hole = if inset { all } else { Rect::default() }.into();
+                    let op = Op { clip: all, rounded: vec![], bounds: all, kind: OpKind::Shadow { shape, hole, haze: Hazes::default().get(&shape, sigma, inset), color: !0 } };
+                    let px = painted(&op, W, 25);
+                    // Nothing casts no shadow, and leaves none of the inside free of it.
+                    if w <= 0.0 || h <= 0.0 {
+                        assert!(px.iter().all(|&p| p == if inset { !0 } else { 0 }), "{w} {h} {from} {sigma} {r} {inset}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn shadows_keep_little() {
         let mut hazes = Hazes::default();
         let shape = |w: f32, r: f32| Shape { rect: Rect::new(0.0, 0.0, w, 300.0), radii: [(r, r); 4] };

@@ -17,6 +17,14 @@ const ALL: usize = 4 << 20;
 /// A blur below this many pixels can't be seen.
 const SHARP: f32 = 0.3;
 
+/// Sizes and places beyond this are cut, so that all of them can be counted in whole pixels.
+const FAR: f32 = 1e9;
+
+/// A shadow inside of a box may have eaten all of it and more. What is no number is nothing, which `clamp` would let through.
+fn length(v: f32) -> f32 {
+    v.max(0.0).min(FAR)
+}
+
 /// A shadow without a place: its size after the cut, corners, blur, and whether it falls inside the box.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key([u32; 12]);
@@ -48,7 +56,8 @@ pub(crate) struct Hazes(HashMap<Key, Arc<Haze>>);
 
 impl Hazes {
     pub fn get(&mut self, shape: &Shape, sigma: f32, inset: bool) -> Arc<Haze> {
-        let (rect, radii) = (&shape.rect, shape.radii);
+        let rect = Rect::new(0.0, 0.0, length(shape.rect.w()), length(shape.rect.h()));
+        let radii = Shape { rect, radii: shape.radii }.normalize().radii;
         // Beyond six deviations the blur is exactly nothing or everything.
         let far = (sigma * 6.0).ceil() + 1.0;
         let end = radii.iter().fold(0.0, |m: f32, r| m.max(r.0).max(r.1)).ceil() + far;
@@ -97,8 +106,8 @@ pub(crate) struct Side {
 
 impl Side {
     fn new(a: f32, b: f32, len: i32, reach: i32) -> Side {
-        let (size, whole) = (len - 2 * reach, (b - a) as i32);
-        Side { from: a as i32, reach, len, middle: size / 2, more: whole - size }
+        let (size, whole) = (len - 2 * reach, length(b - a) as i32);
+        Side { from: a.clamp(-FAR, FAR) as i32, reach, len, middle: size / 2, more: whole - size }
     }
 
     /// The kept column or row for pixel `v` of the screen.
@@ -176,10 +185,18 @@ impl Look<'_> {
 struct Blur<'a> {
     haze: &'a Haze,
     columns: Range<usize>,
-    /// Where each strip begins and ends.
-    strips: Vec<(f32, f32)>,
-    /// What each strip gives in the columns, one after another.
+    strips: Vec<Strip>,
+    /// What strips give in the columns near their edges, one after another.
     along: Vec<f32>,
+}
+
+/// Where a strip begins and ends, the columns it is blurred in, and those between them, which it covers whole.
+struct Strip {
+    y: (f32, f32),
+    /// Its first place in `along`.
+    at: usize,
+    soft: [Range<usize>; 2],
+    full: Range<usize>,
 }
 
 impl<'a> Blur<'a> {
@@ -200,12 +217,20 @@ impl<'a> Blur<'a> {
             // How far the edge is from the side of the box, `v` below the top of a corner.
             let round = |(rx, ry): (f32, f32), v: f32| if v < ry { rx * (1.0 - (1.0 - ((ry - v) / ry).powi(2)).max(0.0).sqrt()) } else { 0.0 };
             let (left, right) = (round(a, y).max(round(d, h - y)), w - round(b, y).max(round(c, h - y)));
-            blur.strips.push((y0, y1));
-            blur.along.extend(blur.columns.clone().map(|i| haze.between(haze.middle(i), left, right)));
+            // The columns looked at that lie before `v`.
+            let before = |v: f32| ((v + haze.reach as f32 - 0.5).ceil().max(0.0) as usize).clamp(blur.columns.start, blur.columns.end) - blur.columns.start;
+            let (a, d) = (before(left - far), before(right + far));
+            let (b, c) = (before(left + far), before(right - far));
+            let soft = if b < c { [a..b, c..d] } else { [a..d, d..d] };
+            let at = blur.along.len();
+            for i in soft.iter().cloned().flatten() {
+                blur.along.push(haze.between(haze.middle(i + blur.columns.start), left, right));
+            }
+            blur.strips.push(Strip { y: (y0, y1), at, full: soft[0].end..soft[1].start, soft });
         };
         // Strips from the top or the bottom to `deep`, of those that lie between `near` and `last`.
         let mut cut = |deep: f32, near: f32, last: f32, place: &dyn Fn(f32) -> f32| {
-            let n = (2.0 * deep / thin).ceil();
+            let n = (2.0 * deep / thin).ceil().min(1e6);
             let at = |i: f32| deep * (i / n).powi(2);
             let mut i = (n * (near / deep).clamp(0.0, 1.0).sqrt()).floor();
             while i < n && at(i) < last {
@@ -232,11 +257,15 @@ impl<'a> Blur<'a> {
             sum.extend(self.columns.clone().map(|i| haze.shape.coverage(haze.middle(i), y)));
         } else {
             sum.resize(out.len(), 0.0);
-            for (strip, along) in self.strips.iter().zip(self.along.chunks_exact(out.len().max(1))) {
-                let weight = haze.between(y, strip.0, strip.1);
-                if weight > 0.0 {
-                    sum.iter_mut().zip(along).for_each(|(s, a)| *s += a * weight);
+            let far = haze.sigma * 6.0;
+            for strip in self.strips.iter().filter(|s| s.y.1 > y - far && s.y.0 < y + far) {
+                let weight = haze.between(y, strip.y.0, strip.y.1);
+                let mut along = &self.along[strip.at..];
+                for soft in &strip.soft {
+                    sum[soft.clone()].iter_mut().zip(along).for_each(|(s, a)| *s += a * weight);
+                    along = &along[soft.len()..];
                 }
+                sum[strip.full.clone()].iter_mut().for_each(|s| *s += weight);
             }
         }
         out.iter_mut().zip(sum).for_each(|(k, s)| *k = (if haze.inset { 1.0 - *s } else { *s } * 255.0 + 0.5) as u8);
