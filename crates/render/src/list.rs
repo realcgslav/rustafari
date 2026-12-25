@@ -651,6 +651,11 @@ impl List {
         self.touched.iter().any(|t| t.1 > stamp && items.contains(&t.0))
     }
 
+    /// Whether the item has been touched by one of the last few changes, as in every frame of an animation.
+    pub(crate) fn moves(&self, at: usize) -> bool {
+        self.touched.iter().any(|t| t.0 == at && t.1 + 4 > self.stamp)
+    }
+
     /// The end of the part that starts at `from`: one group, or up to 64 items outside groups.
     /// After a change only the parts it touched are prepared for painting again.
     pub(crate) fn part_end(&self, from: usize) -> usize {

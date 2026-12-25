@@ -1151,7 +1151,16 @@ impl Lower<'_> {
                         }
                         group(this, &to.0, &to.1, to.2).map(|(content, mask, bounds)| (content, mask, bounds, to.2))
                     };
-                    let found = if simple {
+                    // A group that moves under a wide blur is made once, and then only read at another place or size.
+                    let lens = if fx.mask.is_none() && fx.clip.is_none() && fx.backdrop.is_none() && matrix.flat() && list.moves(at) { effect::soft(&fx.filter, &full) } else { None };
+                    let lens = lens.and_then(|g| {
+                        let to = Plane::from(full).after(&Plane::from([1.0 / g, 0.0, 0.0, 1.0 / g, origin.0, origin.1]));
+                        Some(([g, 0.0, 0.0, g, -origin.0 * g, -origin.1 * g], to, to.invert()?))
+                    });
+                    let found = if let Some((grid, forward, inverse)) = lens {
+                        let source = zones.map(|z| if z.is_empty() { Rect::default() } else { inverse.bounds(&z) });
+                        bounded(self, &grid, &source, Some(forward))
+                    } else if simple {
                         bounded(self, &full, &zones, None)
                     } else if let Some((flat, forward)) = flattened(&base, matrix, &full, *origin)
                         && let Some(inverse) = forward.invert()
@@ -1795,6 +1804,41 @@ fn eights(a: &mut [u32], b: &[u32], f: impl Fn(&mut [u32], &[u32])) {
     f(a_rest, b_rest);
 }
 
+/// The row of a picture `w` pixels wide at the height `y`, between the centres of its rows, with a transparent pixel at each end.
+/// There is nothing outside the picture.
+fn mix_rows(data: &[u32], w: usize, y: f32, out: &mut Vec<[f32; 4]>) {
+    let at = (y - 0.5).floor();
+    let t = y - 0.5 - at;
+    let line = |i: f32| if i >= 0.0 { data.get(i as usize * w..(i as usize + 1) * w).unwrap_or_default() } else { &[] };
+    let (a, b) = (line(at), line(at + 1.0));
+    out.clear();
+    out.resize(w + 2, [0.0; 4]);
+    for (row, k) in [(a, 1.0 - t), (b, t)] {
+        for (o, c) in out[1..].iter_mut().zip(row) {
+            let c = c.to_le_bytes();
+            (0..4).for_each(|i| o[i] += c[i] as f32 * k);
+        }
+    }
+}
+
+/// Reads a row made by [`mix_rows`] from the place `x` on, every `dx` pixels.
+fn read_row(row: &[[f32; 4]], x: f32, dx: f32, out: &mut [u32]) {
+    let last = row.len() - 2;
+    // The places between the first and the last centre, so the loop has nothing to check.
+    let place = |i: usize| x + i as f32 * dx + 0.5;
+    let inside = |i: &usize| (0.0..last as f32 + 1.0).contains(&place(*i));
+    let Some(from) = (0..out.len()).find(inside) else { return };
+    let to = (from..out.len()).rev().find(inside).map_or(from, |i| i + 1);
+    for (i, px) in out[from..to].iter_mut().enumerate() {
+        let x = place(from + i);
+        let at = (x as u32 as usize).min(last);
+        let (a, b, t) = (&row[at], &row[at + 1], x - at as f32);
+        // Added to 2^23, a number has its whole part in its lowest bits. A cast would check for overflow, one channel at a time.
+        let c: [u32; 4] = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t + 8_388_608.0).to_bits() & 255);
+        *px = c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24;
+    }
+}
+
 /// Lays a row of ready pixels on another one, with opacity `k` of 255.
 fn lay_row(row: &mut [u32], src: &[u32], k: u32) {
     eights(row, src, |px, c| {
@@ -1802,7 +1846,7 @@ fn lay_row(row: &mut [u32], src: &[u32], k: u32) {
         } else if k >= 255 && all(c, 0xFF00_0000, 0xFF00_0000) {
             px.copy_from_slice(c);
         } else {
-            px.iter_mut().zip(c).filter(|p| *p.1 != 0).for_each(|(px, &c)| over(px, if k >= 255 { c } else { scale_px(c, k) }));
+            px.iter_mut().zip(c).for_each(|(px, &c)| over(px, scale_px(c, k.min(255))));
         }
     });
 }
@@ -2016,6 +2060,23 @@ impl<'a> Canvas<'a> {
             return self.rows(op, &area, |cy, x0, row| {
                 let from = (cy - y) as usize * w + (x0 - x) as usize;
                 lay_row(row, &data[from..from + row.len()], k);
+            });
+        }
+        // One that is only larger or smaller goes in rows too: two rows of it are mixed into one, which is then read across.
+        if let Some(m) = inverse
+            && m.flat()
+            && (m.m[1], m.m[2]) == (0.0, 0.0)
+            && op.rounded.is_empty()
+            && matches!(mode, Mix::Blend(Blend::Normal))
+        {
+            let (k, [dx, _, _, dy, ex, ey]) = ((opacity * 255.0 + 0.5) as u32, m.m);
+            let (mut mixed, mut out) = (Vec::new(), Vec::new());
+            return self.rows(op, &area, |cy, x0, row| {
+                mix_rows(&data, w, (cy as f32 + 0.5) * dy + ey - y as f32, &mut mixed);
+                out.clear();
+                out.resize(row.len(), 0);
+                read_row(&mixed, (x0 as f32 + 0.5) * dx + ex - x as f32, dx, &mut out);
+                lay_row(row, &out, k);
             });
         }
         self.each(op, &area, |cx, cy, clip, px| {
@@ -2415,5 +2476,29 @@ impl Over {
         lay(&self.ops, glyphs, origin, flat.w, &mut flat.data);
         flat.filter(&self.effects, Edge::Clear);
         flat
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_of_a_stretched_picture() {
+        let (w, h) = (7, 5);
+        let data: Vec<u32> = (0..w * h).map(|i| pack(Color { r: (i * 7) as u8, g: (i * 5) as u8, b: 200 - i as u8, a: 250 })).collect();
+        for (dx, dy, x, y) in [(0.125, 0.11, -1.0, -1.0), (1.0, 1.0, 0.5, 0.5), (0.9, 1.3, -0.3, 0.2)] {
+            for j in 0..60 {
+                let (mut mixed, mut out) = (vec![], vec![0; 80]);
+                let cy = y + j as f32 * dy;
+                mix_rows(&data, w, cy, &mut mixed);
+                read_row(&mixed, x, dx, &mut out);
+                for (i, &c) in out.iter().enumerate() {
+                    let exact = sample(&data, w as i32, h as i32, x + i as f32 * dx, cy, false);
+                    let far = c.to_le_bytes().iter().zip(exact.to_le_bytes()).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+                    assert!(far <= 3, "{i} {j}: {c:x} {exact:x}");
+                }
+            }
+        }
     }
 }

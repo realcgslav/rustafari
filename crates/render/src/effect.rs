@@ -135,6 +135,23 @@ pub fn spread(filters: &[Ready]) -> Option<f32> {
     filters.iter().map(one).sum::<Option<f32>>().map(f32::ceil)
 }
 
+/// The scale at which a picture under these filters is so smooth that it may be read at any other place and size. It depends only
+/// on the filters, so it stays the same while the group moves. `None` when `m` is not much larger than that.
+pub fn soft(filters: &[Effect], m: &Matrix) -> Option<f32> {
+    /// Between its pixels a picture blurred this much differs from the exact one by less than one level of 255.
+    const SMOOTH: f32 = 6.0;
+    let mut sigma: f32 = 0.0;
+    for f in filters {
+        match f {
+            Effect::Graph(_) => return None,
+            Effect::Plain(Filter::Blur(s)) => sigma = sigma.max(*s),
+            Effect::Plain(_) => {}
+        }
+    }
+    let scale = (SMOOTH / sigma).log2().ceil().exp2();
+    (sigma > 0.0 && scale * 1.5 <= (m[0] * m[3] - m[1] * m[2]).abs().sqrt()).then_some(scale)
+}
+
 /// Makes a picture for each of the places, on as many threads as pay off.
 pub fn share(places: Vec<Rect>, make: impl Fn(&Rect) -> Flat + Sync) -> Vec<Flat> {
     let area: f32 = places.iter().map(|r| r.w() * r.h()).sum();
