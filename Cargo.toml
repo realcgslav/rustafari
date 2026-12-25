@@ -18,6 +18,7 @@ rf-svg = { path = "crates/svg" }
 rf-net = { path = "crates/net" }
 rf-js = { path = "crates/js" }
 rf-script = { path = "crates/script" }
+rf-media = { path = "crates/media" }
 rf-engine = { path = "crates/engine" }
 
 # Oddaje gotowy obraz systemowi okien bez GPU. Pomiar w docs/EKSPERYMENTY.md.

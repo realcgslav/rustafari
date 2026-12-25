@@ -9,6 +9,7 @@ rf-css.workspace = true
 rf-engine.workspace = true
 rf-text.workspace = true
 rf-net.workspace = true
+rf-media.workspace = true
 image.workspace = true
 winit.workspace = true
 softbuffer.workspace = true

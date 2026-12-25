@@ -38,6 +38,24 @@ const next = (w) => new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.one
   check('handled error', await next(make('onerror = (m) => { postMessage(m); return true; }; throw "own"')), 'Uncaught own');
   throws('address', () => new Worker('http://a b'), 'SyntaxError');
 
+  // A worker speaks for its page, so its script can't come from another server, not even by a redirect.
+  const plain = (s) => s.startsWith('error') ? 'error' : s;
+  const kinds = async (url) => [plain(await next(new Worker(url))), plain(await next(new Worker(url, { type: 'module' }))), await next(make(`const w = new Worker('https://example.com${url}'); w.onmessage = (e) => postMessage('inner ' + e.data); w.onerror = () => postMessage('inner error')`))];
+  check('redirect', await kinds('/near.js'), ['near', 'near', 'inner near']);
+  for (const url of ['/far.js', '/far-data.js']) check(url, await kinds(url), ['error', 'error', 'inner error']);
+  check('module type', plain(await next(new Worker('/dir/data.txt', { type: 'module' }))), 'error');
+  // Another server's script may be imported, but what goes wrong in it stays there.
+  const foreign = 'https://open.example';
+  check('muted', await next(make(`
+    const seen = [], get = (f) => { try { f(); seen.push('nothing'); } catch (e) { seen.push(e.name, /secret/.test(e.message)); } };
+    get(() => importScripts('${foreign}/throws.js'));
+    get(() => importScripts('${foreign}/unreadable.js'));
+    get(() => importScripts('https://example.com/throws.js'));
+    addEventListener('unhandledrejection', (e) => { e.preventDefault(); seen.push('rejection'); });
+    onerror = (...a) => { seen.push(a.join('|')); return true; };
+    importScripts('${foreign}/later.js', 'https://example.com/moved-later.js');
+    setTimeout(() => postMessage(seen), 50);`)), ['NetworkError', false, 'NetworkError', false, 'ReferenceError', true, 'Script error.||0|0|', 'Script error.||0|0|']);
+
   // The network, also without waiting, and modules.
   check('sync', await next(make(`
     const x = new XMLHttpRequest(); x.open('GET', 'https://example.com/dir/data.txt', false); x.send();
@@ -73,6 +91,22 @@ const next = (w) => new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.one
 importScripts('helper.js');
 postMessage([name, location.href, location.search, typeof window, typeof document, typeof HTMLElement, String(self), self instanceof WorkerGlobalScope && self === globalThis, 'close' in navigator, helper()]);
 onmessage = (e) => { const list = [...e.ports]; if (e.data instanceof ArrayBuffer) list.push(e.data); postMessage(e.data, list); };
+=== /near.js
+-> https://example.com/dir/near.js
+=== /dir/near.js
+postMessage('near');
+=== /far.js
+-> https://open.example/dir/near.js
+=== /far-data.js
+-> data:text/javascript,postMessage('far')
+=== /throws.js
+secret.x
+=== /unreadable.js
+secret secret
+=== /later.js
+setTimeout(() => secret.x); Promise.reject(1).catch(() => 1); Promise.reject(new Error('secret'));
+=== /moved-later.js
+-> https://open.example/later.js
 === /dir/helper.js
 const helper = () => 'helped';
 === /dir/data.txt

@@ -103,6 +103,8 @@ pub struct World {
     pub(crate) asked: Cell<Option<u32>>,
     /// Czy strona ma lub miała ramki, więc zmiany drzewa mogą ich dotyczyć.
     pub(crate) framed: Cell<bool>,
+    /// Whether there has been any film, or an element on the whole screen.
+    pub(crate) films: Cell<bool>,
     /// Open objects `BroadcastChannel` by their numbers.
     pub(crate) channels: RefCell<Vec<(u32, ObjId)>>,
     /// Mail from other threads, once something can send it.
@@ -111,6 +113,8 @@ pub struct World {
     pub(crate) worker: OnceCell<Inside>,
     /// Workers started here, by the numbers of their ports.
     pub(crate) workers: RefCell<HashMap<u32, Outside>>,
+    /// Addresses of scripts from other servers that the page may not read. Their errors say nothing.
+    pub(crate) muted: RefCell<HashSet<String>>,
     /// Obiekt JS każdego węzła, który go ma. Numer węzła jest indeksem.
     wrappers: RefCell<Vec<ObjId>>,
     /// Konstruktory i prototypy już utworzonych interfejsów, w kolejności `iface::table`.
@@ -207,10 +211,12 @@ impl World {
             swept: Cell::new(0),
             asked: Cell::new(None),
             framed: Cell::new(false),
+            films: Cell::new(false),
             channels: RefCell::default(),
             inbox: OnceCell::new(),
             worker: OnceCell::new(),
             workers: RefCell::default(),
+            muted: RefCell::default(),
             wrappers: RefCell::default(),
             ifaces: RefCell::default(),
             tags: RefCell::default(),

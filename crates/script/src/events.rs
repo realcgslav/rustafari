@@ -1015,6 +1015,9 @@ pub(crate) fn report(vm: &mut Vm, t: Throw) -> R<()> {
     }
     let value = t.value();
     let f = describe(vm, t);
+    if world(vm).muted.borrow().contains(&f.file) {
+        return failed(vm, Failure { shown: f.shown, ..Failure::plain("Script error.") }, Value::NULL);
+    }
     failed(vm, f, value)
 }
 
@@ -1058,6 +1061,7 @@ pub(crate) fn notes(vm: &mut Vm) -> R<()> {
                     let target = wrap(vm, n);
                     fire_simple(vm, target, "change", true)?;
                 }
+                Note::Media { node, event } => crate::media::happened(vm, node, event)?,
                 Note::Motion(e) => moved(vm, &e)?,
             }
         }
@@ -1091,10 +1095,12 @@ pub(crate) fn rejections(vm: &mut Vm) -> R<()> {
     for (promise, reason) in vm.take_rejections() {
         let (p, r) = (promise.get(vm), reason.get(vm));
         let window = vm.global().into();
-        if fire(vm, window, "PromiseRejectionEvent", "unhandledrejection", (false, true, false), &[("promise", p), ("reason", r)])? {
+        let w = world(vm);
+        let muted = !w.muted.borrow().is_empty() && w.muted.borrow().contains(&vm.describe(Throw::new(r)).file);
+        if muted || fire(vm, window, "PromiseRejectionEvent", "unhandledrejection", (false, true, false), &[("promise", p), ("reason", r)])? {
             let info = vm.describe(Throw::new(r));
             let shown = if info.stack.is_empty() { info.message } else { info.stack };
-            world(vm).print("error", &format!("Uncaught (in promise) {shown}"));
+            w.print("error", &format!("Uncaught (in promise) {shown}"));
         }
     }
     Ok(())

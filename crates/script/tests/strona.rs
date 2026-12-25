@@ -17,7 +17,11 @@ use std::{
 struct Files(Arc<HashMap<String, String>>);
 
 impl Files {
-    fn answer(&self, f: Fetch) -> Reply {
+    /// A file `-> address` sends elsewhere. Unlike the real client, this one doesn't stop at another server.
+    fn answer(&self, mut f: Fetch) -> Reply {
+        if let Some(to) = self.0.get(&f.url.path).and_then(|b| b.strip_prefix("-> ")) {
+            f.url = Url::parse(to).unwrap();
+        }
         let path = f.url.path.split('?').next().unwrap();
         match self.0.get(path) {
             _ if f.url.host == "down.example" => Err("no connection".into()),
@@ -36,6 +40,10 @@ impl Files {
 
 impl Net for Files {
     fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>) {
+        if f.url.path == "/bug.js" {
+            // Like a panic, but it prints nothing.
+            std::panic::resume_unwind(Box::new("on purpose"));
+        }
         let me = self.clone();
         std::thread::spawn(move || done(me.answer(f)));
     }
@@ -289,7 +297,7 @@ fn load(html: &str, files: &HashMap<&str, String>) -> Tab {
             run.deliver(id, files.answer(f));
         }
         match wait {
-            None if quiet && !run.wants_frame() && !run.has_workers() => break,
+            None if quiet && !run.wants_frame() && !run.has_workers() && run.wait().is_none() => break,
             None if quiet => std::thread::sleep(Duration::from_millis(1)),
             Some(t) => std::thread::sleep(t.min(Duration::from_millis(20))),
             None => {}
@@ -372,6 +380,58 @@ fn workers_end_with_the_page() {
         assert!(start.elapsed() < Duration::from_secs(5), "the worker still runs");
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// More workers fall over than may live at once, and each of them says so and leaves its place free.
+#[test]
+fn workers_that_fall_over() {
+    let code = "said = 0; left = 300; (function next() {
+        if (left-- === 0) { const w = new Worker('/good.js'); w.onmessage = (e) => { said += ' ' + e.data; w.terminate(); }; return; }
+        const w = new Worker('/bug.js');
+        w.onerror = (e) => { e.preventDefault(); if (/browser/.test(e.message)) said++; next(); };
+    })()";
+    let t = load(&format!("<script>{code}</script>"), &HashMap::from([("/good.js", "postMessage('works')".into())]));
+    assert_eq!(t.run.eval("said"), Ok("300 works".into()), "{:?}", t.run.take_log());
+}
+
+/// The stack of a worker is smaller than that of a page, and running out of it would end the whole program.
+#[test]
+fn deep_recursion_in_a_worker() {
+    let code = r#"
+        const nest = (n) => { let a = []; for (let i = 0; i < n; i++) a = [a]; return a; };
+        const deep = 200000, tries = {
+            call() { (function f() { f(); })(); },
+            method() { const o = { toString() { return `${o}`; } }; `${o}`; },
+            getter() { const o = { get a() { return this.a; } }; o.a; },
+            proxy() { let p = {}; for (let i = 0; i < deep; i++) p = new Proxy(p, {}); p.a; },
+            bound() { let f = () => 1; for (let i = 0; i < deep; i++) f = f.bind(); f(); },
+            sort() { (function f() { [2, 1].sort(f); })(); },
+            replace() { (function f() { 'a'.replace(/a/, f); })(); },
+            construct() { class A { constructor() { new this.constructor(); } } new A(); },
+            generator() { (function* f() { yield* f(); })().next(); },
+            evals() { (function f() { eval('f()'); })(); },
+            reflect() { (function f() { Reflect.apply(f, null, []); })(); },
+            join() { nest(deep).join(); },
+            flat() { nest(deep).flat(Infinity); },
+            stringify() { JSON.stringify(nest(deep)); },
+            parse() { JSON.parse('['.repeat(deep) + ']'.repeat(deep)); },
+            revive() { JSON.parse('['.repeat(1500) + ']'.repeat(1500), function f(k, v) { return JSON.parse('[1]', f); }); },
+            clone() { structuredClone(nest(deep)); },
+            post() { postMessage(nest(deep)); },
+            source() { (0, eval)('('.repeat(deep)); },
+            operators() { (0, eval)('1' + '+1'.repeat(deep)); },
+            arrows() { (0, eval)('a=>'.repeat(deep) + '1'); },
+            regexp() { new RegExp('('.repeat(deep) + ')'.repeat(deep)); },
+            match() { /^(?:(a)|b)*$/.test('ab'.repeat(deep)); },
+            event() { const t = new EventTarget(); t.addEventListener('a', () => t.dispatchEvent(new Event('a'))); t.dispatchEvent(new Event('a')); },
+            abort() { (function f() { const c = new AbortController(); c.signal.onabort = f; c.abort(); })(); },
+        };
+        const out = [];
+        for (const k in tries) { try { tries[k](); out.push(k); } catch (e) { out.push(e.name === 'RangeError' || e.name === 'SyntaxError' ? 'ok' : `${k} ${e}`); } }
+        postMessage([Object.keys(tries).length, ...out].join());"#;
+    let t = load("<script>const w = new Worker('/deep.js'); w.onmessage = (e) => { said = e.data; w.terminate(); }; w.onerror = (e) => { said = e.message; }</script>", &HashMap::from([("/deep.js", code.into())]));
+    // The last four need no deep stack, or their errors go to the console.
+    assert_eq!(t.run.eval("said.replaceAll('ok,', '')"), Ok("25,operators,match,event,abort".into()));
 }
 
 #[test]

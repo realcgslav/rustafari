@@ -1461,9 +1461,6 @@ fn content(vm: &mut Vm, a: Args) -> R {
     let c = world(vm).edit(|d| d.inside(n));
     Ok(wrap(vm, c))
 }
-fn null(_: &mut Vm, _: Args) -> R {
-    Ok(Value::NULL)
-}
 fn sheet(vm: &mut Vm, a: Args) -> R {
     this_element(vm, &a)?;
     chunks::forward(vm, a, "sheetOf")
@@ -1498,29 +1495,12 @@ forward! {
     to_data_url "toDataURL";
     to_blob "toBlob";
     transfer_control "transferControlToOffscreen";
-    play "mediaPlay";
-    media "mediaState";
-    can_play "canPlayType";
     position "progressPosition";
 }
 
-/// Stan odtwarzacza, który niczego nie odtwarza: liczby i znaczniki o stałych wartościach.
-macro_rules! constants {
-    ($($name:ident $v:expr;)*) => { $(fn $name(_: &mut Vm, _: Args) -> R { Ok($v) })* };
+fn lie(_: &mut Vm, _: Args) -> R {
+    Ok(Value::FALSE)
 }
-constants! {
-    truth Value::TRUE;
-    lie Value::FALSE;
-    zero Value::ZERO;
-    one Value::int(1);
-    nan Value::num(f64::NAN);
-}
-const MEDIA: &[Attr] = &[
-    ("paused", truth, None), ("ended", lie, None), ("seeking", lie, None), ("readyState", zero, None), ("networkState", zero, None), ("duration", nan, None), ("currentTime", zero, Some(nothing)),
-    ("volume", one, Some(nothing)), ("playbackRate", one, Some(nothing)), ("defaultPlaybackRate", one, Some(nothing)), ("error", null, None), ("buffered", media, None), ("played", media, None), ("seekable", media, None),
-    ("textTracks", media, None), ("srcObject", null, Some(nothing)), ("currentSrc", current_src, None),
-];
-const MEDIA_METHODS: &[Method] = &[("play", 0, play), ("pause", 0, nothing), ("load", 0, nothing), ("canPlayType", 1, can_play), ("addTextTrack", 1, media)];
 
 // --- Tabele ---
 
@@ -1719,7 +1699,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface { name: "HTMLMarqueeElement", tags: "marquee", reflect: "behavior bgColor direction height width hspace=n vspace=n scrollAmount=n:6 scrollDelay=n:85 trueSpeed=b", ..HTML },
     Iface { name: "HTMLPictureElement", tags: "picture", ..HTML },
     Iface { name: "HTMLSourceElement", tags: "source", reflect: "src=u type srcset sizes media width=n height=n", ..HTML },
-    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", ..HTML },
+    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", attrs: &[crate::media::TRACK], ..HTML },
     Iface { name: "HTMLMapElement", tags: "map", reflect: "name", ..HTML },
     Iface { name: "HTMLParamElement", tags: "param", reflect: "name value type valueType:valuetype", ..HTML },
     Iface { name: "HTMLObjectElement", methods: &[GET_SVG], tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None)]], ..HTML },
@@ -1763,13 +1743,13 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface {
         name: "HTMLMediaElement",
         parent: "HTMLElement",
-        reflect: "src=u crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous preload=e:none,metadata,auto,^metadata,!metadata,*auto loading=e:lazy,eager,^eager,!eager autoplay=b loop=b controls=b defaultMuted:muted=b muted=b",
-        attrs: &[MEDIA],
-        methods: &[MEDIA_METHODS],
+        reflect: "src=u crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous preload=e:none,metadata,auto,^metadata,!metadata,*auto loading=e:lazy,eager,^eager,!eager autoplay=b loop=b controls=b defaultMuted:muted=b",
+        attrs: &[crate::media::MEDIA],
+        methods: &[crate::media::MEDIA_METHODS],
         consts: "NETWORK_EMPTY=0 NETWORK_IDLE=1 NETWORK_LOADING=2 NETWORK_NO_SOURCE=3 HAVE_NOTHING=0 HAVE_METADATA=1 HAVE_CURRENT_DATA=2 HAVE_FUTURE_DATA=3 HAVE_ENOUGH_DATA=4",
         ..BASE
     },
-    Iface { name: "HTMLVideoElement", parent: "HTMLMediaElement", tags: "video", reflect: "width=n height=n poster=u playsInline:playsinline=b", attrs: &[&[("videoWidth", zero, None), ("videoHeight", zero, None)]], ..HTML },
+    Iface { name: "HTMLVideoElement", parent: "HTMLMediaElement", tags: "video", reflect: "width=n height=n poster=u playsInline:playsinline=b", attrs: &[crate::media::VIDEO], methods: &[crate::media::VIDEO_METHODS], ..HTML },
     Iface { name: "HTMLAudioElement", parent: "HTMLMediaElement", tags: "audio", ..HTML },
     Iface {
         name: "HTMLFormElement",

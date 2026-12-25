@@ -1885,7 +1885,70 @@ The times of the other two come from single runs, and the load of the computer c
 
 **What got worse:** the program grew by 210 KB.
 
-## 101. Blur and canvases: only what changed, and an event loop that sleeps
+## 101. Video and sound
+
+Until now `<video>` and `<audio>` did nothing. Now they play: MP4, WebM, MP3, Ogg, FLAC and WAV, with our own controls, full screen and `HTMLMediaElement`.
+
+**Where decoders come from.** Measured before choosing, start of the decoder only:
+
+| | Time | Memory | What is missing |
+|---|---:|---:|---|
+| FFmpeg of the system, opened at run time | 60 to 73 ms | 6.6 MB, 3.7 of it dirty | Nothing on a system that has it |
+| dav1d, openh264, opus and vpx | about 4 ms | 0.6 MB | AAC, MP3 and Vorbis, and four interfaces in C to keep up |
+
+FFmpeg was chosen. No decoder is linked in, so the program carries neither their code nor their patents, and a page without a film never opens the library. Without FFmpeg the film says "FFmpeg is needed to play this".
+
+**Decoding happens in another process.** Decoders are where browsers have been broken into most often. The browser starts itself once more, opens the libraries, and then closes itself in: no files, no network, no new programs, no executable memory (seccomp, `no_new_privs`, limits). Containers are read in safe Rust in the browser, so the decoder gets packets, never a file. A crash costs one film. The walls exist on Linux x86-64 and ARM64. On ARM64 they have not been run.
+
+**Picture.** libswscale took 11 to 20 ms for one 1080p picture, or 1.9 ms with blocky colours. Our own conversion with scaling takes 2.1 to 4.5 ms and keeps the colours smooth. The decoder makes the picture in the size it has on the screen, and none for a film out of sight.
+
+**Sound.** The PulseAudio protocol spoken directly, which PipeWire understands too, without a library. The sound card's clock leads and pictures follow it. Measured with a flash and a beep on a silent device: 5 to 12 ms apart, 25 to 29 ms at the first beep. Only a real window may make sounds, so no test and no screenshot can be heard.
+
+**Next to the others.** The same muted file and page, without windows, decoded by the processor, whole process trees, release build, a computer shared with other work. The middle one of three runs:
+
+| | Rustafari | Chromium | Firefox |
+|---|---:|---:|---:|
+| 720p30 H.264, part of a core | 45% | 20% | 66% |
+| 720p30 VP9 | 44% | 30% | 95% |
+| 720p30 AV1 | 43% | 25% | 98% |
+| 1080p60 H.264 | 164% | 82% | 120% |
+| Memory (PSS), 720p H.264 | 112 MB | 473 MB | 728 MB |
+| Memory (PSS), 1080p60 | 181 MB | 526 MB | 762 MB |
+| Dropped of 480, 1080p60 | 0 | 0 | 0 |
+| `playing` after `play()` | 1 to 8 ms | 1 to 8 ms | 0 to 1 ms |
+| First counted picture after `play()` | 30 to 62 ms | 3 to 20 ms | 46 to 180 ms |
+
+**We need a quarter of the memory and twice Chromium's processor time.** Decoding itself is less than half of ours at 1080p60. The rest is moving pictures: out of the decoder, into the page, into the frame, into the window, each time 8 MB, and painting uses six threads that mostly wait for the same memory. With one painting thread the same film took 129 to 144% instead of 172%, but that number of threads also decides how fast heavy pages paint, so it stayed. The way out is to give the picture to the graphics card without going through the page's painting. When the computer was overloaded (load 24 to 33), one of three runs dropped 131 of 480 pictures. Chromium dropped 51 then and Firefox 92.
+
+In a real window the others also decode with the graphics card, so there the difference will be larger. None of the three pays here for showing the picture in a window.
+
+A page with a paused film draws nothing.
+
+**What it costs pages without films:** a blank page 24.3 → 24.5 million instructions and 21.2 → 22.6 MB at the peak, the program 28.9 → 29.7 MB. The saved GitHub page has two films nobody plays. It went from 3.89 to 4.55 billion instructions (17% more) and from 68 to 75 MB. At first it was 6.09 billion: now only a film near the screen gets a decoder, and that one only what the first picture needs.
+
+**Mistakes found by measuring**
+
+- Under load every third page lost a film. A change of size was written into the middle of a packet on its way to the decoder. One lock for a whole message: 60 of 60 pages, against 28 of 40.
+- HTTP/2: the arrival of headers didn't wake the request. Small files never showed it, because their end did. A film of 96 MB never started, and a large download piled up in memory first. This was in the network layer from before.
+- Controls drawn at the exact time caused another frame, and that one another: 70 frames a second for a film of 30. Their line moves ten times a second now.
+- `object-fit` of a film was `fill`, so a film in a box of another shape was stretched. Browsers use `contain`.
+- The `load` event didn't wait for the first picture, so a page could be drawn without it.
+
+- The first comparison said 12% of a core for 720p, half of Chromium. It was false: the clock ran, `currentTime` and the counters moved, and the picture on the screen stood still. A film started more than a moment after its first picture was taken for one out of sight. Only comparing two screenshots showed it, and now a test does that.
+- Packets over 100 KB were added to the queue with their size and taken off as one. A film of 80 Mbit/s stopped for good after 3 seconds.
+- Every message from a film also drew the browser's bar anew.
+
+**The decoder taken over by a hostile file.** Three gaps in the first version, found by tests that play the attacker:
+
+- The sandbox forbade opening files, but not using ones already open. A file the browser had opened without close-on-exec stayed readable in the decoder. In the real window (Wayland, without a connection to a sound server) there were none beyond 0, 1 and 2, so nothing leaked in practice, but one library could have changed that. The decoder now closes everything above 2 before it loads anything.
+- It could answer without end. Waiting sound (32 MB), pictures, the size of a message (4 MB), the number of answers and the text of an error (200 characters) are now limited. Going over ends the film.
+- A decoder that stopped reading could stop the window, because messages were written with the player's state locked. Only the film's own threads write now, without that lock.
+
+**What did not work:** killing the decoder with the parent (`PDEATHSIG`) killed it when the *thread* that had started it ended. libswscale, as above.
+
+**What is left:** Media Source Extensions, so YouTube, Twitch and most portals' players still don't play. Decoding on the graphics card. Films on canvas and `requestVideoFrameCallback`. Subtitles exist for scripts, but aren't fetched or shown. HDR films have wrong colours. No ALSA without PulseAudio or PipeWire, and no Windows: sockets, shared memory and the walls are for Linux. `canPlayType` guesses until the first film has been played.
+
+## 102. Blur and canvases: only what changed, and an event loop that sleeps
 
 **The question.** The first thing a reader of wp.pl meets is a consent dialog over a page with `filter: blur(4px)`. It ran at 5 to 8 frames a second. Without the dialog the page took most of a core for its snow. onet.pl and gazeta.pl were already smooth under their dialogs (17 ms between frames), because they don't blur.
 
