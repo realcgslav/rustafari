@@ -154,8 +154,8 @@ pub struct Box {
     pub natural: Option<Natural>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
-    /// Whether they were counted inside a box that hugs its content.
-    pub(crate) packed: bool,
+    /// Whether they were counted inside a box that hugs its content, and inside columns.
+    pub(crate) packed: (bool, bool),
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
     /// An inline element with a block inside. It is no containing block for its content, and its style is that of an
@@ -214,7 +214,7 @@ impl Box {
             widget: Widget::None,
             natural: None,
             intrinsic: None,
-            packed: false,
+            packed: (false, false),
             item: false,
             opened: false,
             merged: false,
@@ -367,18 +367,21 @@ impl Tree {
         matches!(self.boxes[id].style.position, Position::Absolute | Position::Fixed) && !matches!(self.boxes[id].kind, Kind::Text(_) | Kind::Break)
     }
 
-    /// Pudełko `<body>`, jeśli jego tło i `overflow` mogą przejść na całą stronę.
+    /// The box of `<body>`, when its background and `overflow` can go over to the whole page.
     pub fn body(&self) -> Option<Id> {
+        let open = |i: &Id| !self.boxes[*i].style.rare.contain.any;
+        self.trunk().filter(open).filter(|_| open(&self.root))
+    }
+
+    /// The box of `<body>`.
+    pub(crate) fn trunk(&self) -> Option<Id> {
         let mut at = &self.boxes[self.root];
-        if at.style.rare.contain.any {
-            return None;
-        }
-        // Śródliniowe `<body>` leży w anonimowym pudełku wierszy.
+        // A `<body>` that is an inline element lies in an anonymous box of lines.
         loop {
             let c = at.children.iter().copied().find(|&c| self.boxes[c].node.is_some() || !self.boxes[c].children.is_empty())?;
             at = &self.boxes[c];
             if at.node.is_some() {
-                return (!at.style.rare.contain.any).then_some(c);
+                return Some(c);
             }
         }
     }

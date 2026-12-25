@@ -376,7 +376,7 @@ impl Layout<'_> {
         let base = self.inner_base(id);
         let own = self.heights.asked.replace(asked || self.heights.asked.get());
         if let Some(i) = self.tree.boxes[id].intrinsic
-            && self.tree.boxes[id].packed == self.packed
+            && self.tree.boxes[id].packed == (self.packed, self.flows.spanning.is_some())
             && self.tree.notes.measured.get(&id).is_none_or(|b| *b == base)
         {
             return i;
@@ -399,7 +399,7 @@ impl Layout<'_> {
         }
         self.heights.asked.set(asked || self.heights.asked.get());
         // Whoever asks again has to get that width too, and it isn't in the result.
-        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some(r).filter(|_| passed == (0.0, 0.0)), packed);
+        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some(r).filter(|_| passed == (0.0, 0.0)), (packed, above.is_some()));
         r
     }
 
