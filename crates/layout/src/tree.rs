@@ -1516,6 +1516,17 @@ impl Builder<'_> {
                     if self.boxes[p].kind != Kind::Inline || self.boxes[p].node != node {
                         continue;
                     }
+                    if whole.position == Position::Relative {
+                        // What is placed against the whole element stays with the whole.
+                        let kids = std::mem::take(&mut self.boxes[p].children);
+                        let placed = |b: &Self, k: Id| {
+                            let s = &b.boxes[k].style;
+                            s.position == Position::Absolute && [&s.top, &s.right, &s.bottom, &s.left].iter().any(|v| **v != Size::Auto) && b.boxes[k].node.is_some()
+                        };
+                        let (out, stay): (Vec<Id>, Vec<Id>) = kids.into_iter().partition(|&k| placed(self, k));
+                        self.boxes[p].children = stay;
+                        self.boxes[c].children.extend(out);
+                    }
                     let s = Rc::make_mut(&mut self.boxes[p].style);
                     (s.position, s.z_index) = (whole.position, whole.z_index);
                     (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (whole.decoration_line, whole.decoration_color, whole.decoration_style, whole.decoration_thickness);

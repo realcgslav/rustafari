@@ -718,8 +718,9 @@ impl Page {
     fn boxes(&mut self) -> &FastMap<NodeId, Id> {
         let found = self.live.as_mut().and_then(|l| l.boxes.take());
         let boxes = found.unwrap_or_else(|| {
-            let all = self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate());
-            all.filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect()
+            // The same choice as in `Tree::box_of`.
+            let all = |opened: bool| self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate()).filter(move |(_, b)| b.opened == opened && !matches!(b.kind, Kind::Text(_)));
+            all(false).chain(all(true)).filter_map(|(i, b)| Some((b.node?, i))).collect()
         });
         self.live.as_mut().expect("tylko strona ze skryptami").boxes.insert(boxes)
     }
@@ -727,7 +728,7 @@ impl Page {
     fn box_id(&mut self, n: NodeId) -> Option<Id> {
         // A page without scripts asks only for the style of selected text, so it keeps no table.
         if self.live.is_none() {
-            return self.view.as_ref()?.0.boxes.iter().rposition(|b| b.node == Some(n) && !matches!(b.kind, Kind::Text(_)));
+            return self.view.as_ref()?.0.box_of(n);
         }
         self.boxes().get(&n).copied()
     }
