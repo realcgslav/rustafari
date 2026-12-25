@@ -1,4 +1,6 @@
 //! Video and sound.
+#[cfg(test)]
+mod damaged;
 pub mod decoder;
 pub mod demux;
 pub mod mse;

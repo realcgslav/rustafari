@@ -25,6 +25,8 @@ const HISTORY: &str = "history";
 const MARKS: &str = "bookmarks";
 const SETTINGS: &str = "settings";
 const TABS: &str = "tabs";
+/// The folder with what sites keep themselves, a file for each.
+const SITES: &str = "sites";
 
 /// A page from the history, or a bookmark.
 #[derive(Clone, PartialEq, Debug)]
@@ -141,11 +143,15 @@ struct Todo {
     /// The whole new content of a file.
     settings: Option<String>,
     tabs: Option<String>,
+    /// All data of sites goes away before the changes below are written.
+    emptied: bool,
+    /// Bytes to append to files of sites.
+    sites: Vec<(PathBuf, Vec<u8>)>,
 }
 
 impl Todo {
     fn is_empty(&self) -> bool {
-        self.cookies.is_none() && self.gone.is_empty() && !self.wiped && !self.compact && self.visits.is_empty() && self.marks.is_empty() && self.settings.is_none() && self.tabs.is_none()
+        self.cookies.is_none() && self.gone.is_empty() && !self.wiped && !self.compact && self.visits.is_empty() && self.marks.is_empty() && self.settings.is_none() && self.tabs.is_none() && !self.emptied && self.sites.is_empty()
     }
 
     fn forget(&mut self, url: &str) {
@@ -159,8 +165,17 @@ impl Todo {
         self.gone.clear();
     }
 
+    fn empty_sites(&mut self) {
+        self.emptied = true;
+        self.sites.clear();
+    }
+
     /// Adds changes made after these.
     fn join(&mut self, later: Todo) {
+        if later.emptied {
+            self.empty_sites();
+        }
+        self.sites.extend(later.sites);
         if later.wiped {
             self.wipe();
         }
@@ -203,6 +218,18 @@ impl Todo {
             if let Some(t) = text {
                 update(&dir.join(name), |_| t.clone())?;
             }
+        }
+        let sites = dir.join(SITES);
+        if self.emptied && let Err(e) = std::fs::remove_dir_all(&sites)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+        if !self.sites.is_empty() {
+            system::private_dir(&sites)?;
+        }
+        for (name, more) in &self.sites {
+            rf_engine::write_site(&sites.join(name), more, |p| system::private_file().write(true).truncate(true).open(p))?;
         }
         if !self.marks.is_empty() {
             update(&dir.join(MARKS), |old| {
@@ -254,6 +281,7 @@ impl Store {
     pub fn new(dir: Option<PathBuf>, client: &Client) -> Store {
         if let Some(d) = &dir {
             client.keep_cookies(d.join(COOKIES));
+            rf_engine::keep_sites(d.join(SITES));
         }
         Store { dir, ..Store::default() }
     }
@@ -431,6 +459,13 @@ impl Store {
         self.change(|t| t.tabs = Some(text));
     }
 
+    /// Deletes everything that sites have kept, also in open pages.
+    pub fn empty_sites(&mut self) {
+        rf_engine::forget_sites();
+        self.change(Todo::empty_sites);
+        self.save_now();
+    }
+
     // --- Saving ---
 
     /// The user's own decisions do not wait: a deleted page must not come back after a crash.
@@ -445,7 +480,7 @@ impl Store {
     /// Saves in the background whatever has waited long enough.
     pub fn tick(&mut self, now: Instant, client: &Client) {
         let Some(dir) = self.dir.clone() else { return };
-        if self.due.is_none() && client.cookies_changed() {
+        if self.due.is_none() && (client.cookies_changed() || rf_engine::sites_changed()) {
             self.due = Some(now + DELAY);
         }
         if self.due.is_none_or(|d| d > now) || self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
@@ -459,7 +494,7 @@ impl Store {
 
     fn gather(&self, client: &Client) {
         let cookies = client.cookie_changes();
-        self.todo.lock().unwrap().join(Todo { cookies, ..Todo::default() });
+        self.todo.lock().unwrap().join(Todo { cookies, sites: rf_engine::site_changes(), ..Todo::default() });
     }
 
     fn join_worker(&mut self) {

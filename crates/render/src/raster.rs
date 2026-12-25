@@ -20,7 +20,7 @@ use rf_css::{
     Color, Len,
     style::{Blend, BorderStyle, Composite, Gradient, GradientKind, Image, LineCap, LineJoin, LineStyle, RadialSize},
 };
-use rf_layout::{Frag, Id, Tree, Turn, backwards, clusters, spec, x_at};
+use rf_layout::{Frag, Id, Tree, Turn, spec, stretch};
 use rf_text::{Bitmap, Fonts, Run};
 use std::{
     collections::HashMap,
@@ -1352,13 +1352,9 @@ impl Lower<'_> {
         if marks.clone().next().is_none() {
             return vec![];
         }
-        let (start, end) = clusters(runs).map_or((0, 0), |(a, b)| (a as u32, b as u32));
         let k = self.fonts.metrics(&spec(self.tree.text_style(row, owner)));
         let (top, bottom) = (y - k.ascent, y + k.descent);
-        marks.filter(|k| k.from <= end && k.to > start).map(|k| {
-            let x0 = x_at(runs, k.from as usize);
-            let x1 = if k.to > end && !backwards(runs) { w } else { x_at(runs, k.to as usize) };
-            let (x0, x1) = (x0.min(x1), x0.max(x1));
+        marks.filter_map(|k| Some((k, stretch(runs, w, k.from as usize, k.to as usize)?))).map(|(k, (x0, x1))| {
             // Selected rows meet each other, however far apart they are.
             let (top, bottom) = if k.tall { (top.min(l.y), bottom.max(l.y + l.h)) } else { (top, bottom) };
             let place = |x0: f32, x1: f32, over: f32| snap(&Rect::from(turn.rect((x + x0, top - over, x1 - x0, bottom - top + 2.0 * over))).into(), m);

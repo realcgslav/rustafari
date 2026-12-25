@@ -12,10 +12,13 @@ use rf_render::Mark;
 use std::collections::HashMap;
 
 /// A place in the document as scripts write it: a node and an offset in UTF-16 units or in children.
-type Spot = (NodeId, usize);
+pub(crate) type Spot = (NodeId, usize);
 
 /// The background and, when it changes, the text colour.
 type Colors = (Color, Option<Color>);
+
+/// The selected text and the place of the caret.
+type Selected = (Option<(Pos, Pos)>, Option<Spot>);
 
 /// Marks made by scripts. Their text is looked for only after layout.
 #[derive(Default)]
@@ -23,8 +26,10 @@ pub(crate) struct Marked {
     /// The range that a script selected and whether it runs backwards.
     pub chosen: Option<([Spot; 2], bool)>,
     /// The selection as scripts know it, and as they were last told that it changed.
-    pub shared: Option<(Pos, Pos)>,
-    pub heard: Option<(Pos, Pos)>,
+    pub shared: Selected,
+    pub heard: Selected,
+    /// Where one writes in an element with `contenteditable`.
+    pub caret: Option<Spot>,
     /// Named ranges, from the lowest one.
     pub named: Vec<(u64, [Spot; 2])>,
     /// They changed since the text was last marked.
@@ -37,19 +42,20 @@ impl Marked {
     pub fn keep(&mut self, alive: &impl Fn(&NodeId) -> bool) {
         let whole = |ends: &[Spot; 2]| ends.iter().all(|e| alive(&e.0));
         self.chosen = self.chosen.filter(|c| whole(&c.0));
+        self.caret = self.caret.filter(|c| alive(&c.0));
         self.named.retain(|r| whole(&r.1));
         self.cited.retain(|(a, b)| alive(&a.node) && alive(&b.node));
     }
 }
 
 /// The byte at which `i` UTF-16 units of the text end.
-fn byte_of(s: &str, i: usize) -> usize {
+pub(crate) fn byte_of(s: &str, i: usize) -> usize {
     let mut units = 0;
     s.char_indices().find(|(_, c)| { units += c.len_utf16(); units > i }).map_or(s.len(), |c| c.0)
 }
 
 /// The same place in another version of the text, which differs in white space: the source keeps all of it and the layout collapses it.
-fn carry(from: &str, at: usize, to: &str) -> usize {
+pub(crate) fn carry(from: &str, at: usize, to: &str) -> usize {
     let solid = |c: &char| !c.is_whitespace();
     let count = from[..at].chars().filter(solid).count();
     let spaces = from[..at].chars().rev().take_while(|c| !solid(c)).count();
@@ -58,20 +64,20 @@ fn carry(from: &str, at: usize, to: &str) -> usize {
 }
 
 /// The order of the document, in which the ends of a range find the text between them.
-struct Order {
+pub(crate) struct Order {
     at: HashMap<NodeId, usize>,
     texts: Vec<(usize, NodeId, Id)>,
 }
 
 impl Order {
-    fn new(page: &Page, tree: &Tree) -> Order {
+    pub fn new(page: &Page, tree: &Tree) -> Order {
         let at: HashMap<NodeId, usize> = page.doc.descendants(NodeId::ROOT).enumerate().map(|(i, n)| (n, i)).collect();
         let mut texts: Vec<_> = page.texts().into_iter().filter_map(|t| tree.boxes[t].node.and_then(|n| Some((*at.get(&n)?, n, t)))).collect();
         texts.sort_unstable_by_key(|t| t.0);
         Order { at, texts }
     }
 
-    fn pieces(&self, page: &Page, tree: &Tree, [a, b]: [Spot; 2]) -> Vec<(NodeId, Piece)> {
+    pub fn pieces(&self, page: &Page, tree: &Tree, [a, b]: [Spot; 2]) -> Vec<(NodeId, Piece)> {
         // The first node behind a place between the children of an element.
         let behind = |(n, i): Spot| {
             let next = match page.doc.text(n) {
@@ -107,7 +113,7 @@ impl Page {
                     if back { (b, a) } else { (a, b) }
                 });
                 self.marked.chosen = None;
-                (self.marked.shared, self.marked.heard) = (self.selection, self.selection);
+                (self.marked.shared, self.marked.heard) = (self.picked(), self.picked());
             }
             let named: Vec<(u64, Vec<Piece>)> = self.marked.named.iter().map(|&(name, ends)| (name, order.pieces(self, tree, ends).into_iter().map(|p| p.1).collect())).collect();
             let mut known = HashMap::new();
@@ -169,18 +175,26 @@ impl Page {
 
     /// The selection made by the user, as places in the document, when scripts don't know it yet.
     pub(crate) fn unshared(&mut self) -> Option<Option<[Spot; 2]>> {
-        if self.marked.chosen.is_some() || self.selection == self.marked.shared {
+        if self.marked.chosen.is_some() || self.picked() == self.marked.shared {
             return None;
         }
-        self.marked.shared = self.selection;
+        self.marked.shared = self.picked();
+        if let Some(c) = self.marked.caret {
+            return Some(Some([c, c]));
+        }
+        Some(self.selection.and_then(|(a, b)| Some([self.spot_of(a)?, self.spot_of(b)?])))
+    }
+
+    pub(crate) fn picked(&self) -> Selected {
+        (self.selection, self.marked.caret)
+    }
+
+    /// A place in the shown text as a place in the document.
+    pub(crate) fn spot_of(&self, p: Pos) -> Option<Spot> {
         let (tree, _) = self.view.as_ref()?;
-        let texts = self.texts();
-        let place = |p: Pos| {
-            let (t, data) = (texts.iter().find(|&&t| tree.boxes[t].node == Some(p.node))?, self.doc.text(p.node)?);
-            let shown = text_of(tree, *t);
-            Some((p.node, data[..carry(shown, p.at.min(shown.len()), data)].encode_utf16().count()))
-        };
-        Some(self.selection.and_then(|(a, b)| Some([place(a)?, place(b)?])))
+        let (t, data) = (self.texts().into_iter().find(|&t| tree.boxes[t].node == Some(p.node))?, self.doc.text(p.node)?);
+        let shown = text_of(tree, t);
+        Some((p.node, data[..carry(shown, p.at.min(shown.len()), data)].encode_utf16().count()))
     }
 
     /// Finds the words of a text directive, e.g. `:~:text=from,to`, and remembers them. The place of the first ones.

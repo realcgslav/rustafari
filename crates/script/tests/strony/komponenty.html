@@ -81,6 +81,13 @@ check('CSS.supports', [CSS.supports('display: grid'), CSS.supports('(display: gr
   check('outerText', [f.firstChild.data, f.childNodes.length], ['axc ', 2]);
   f.remove();
 }
+// Libraries that write CSS from scripts add rules one by one, by the thousand, also inside `@media`.
+const group = st.sheet.cssRules[st.sheet.insertRule('@media screen { b { top: 0px } }', 0)];
+const started = performance.now();
+for (let n = 0; n < 3000; n++) group.insertRule(`.a${n}:hover { color: red }`, group.cssRules.length);
+group.cssRules[1].style.color = 'blue';
+check('rules in a group', [group.cssRules.length, group.cssRules[1].cssText, group.cssText.startsWith('@media screen {\n  b { top: 0px; }'), performance.now() - started < 3000], [3001, '.a0:hover { color: blue; }', true, true]);
+st.sheet.deleteRule(0);
 throws('zła reguła', () => st.sheet.insertRule('i { left', 99), 'IndexSizeError');
 const ss = new CSSStyleSheet();
 ss.replaceSync('p { color: blue }');

@@ -294,7 +294,7 @@ impl Drop for Client {
 }
 
 /// Pochodzenie w nagłówku `Origin`. Plik z dysku i strona w piaskownicy nie mają własnego.
-fn sender(from: &Url) -> String {
+pub(crate) fn sender(from: &Url) -> String {
     if from.is_http() { from.origin() } else { "null".into() }
 }
 
@@ -479,12 +479,30 @@ impl Client {
         } else if req.from.is_some() && (!req.reads() || req.cors) {
             add("Origin", "null".into());
         }
-        if let Some(access) = req.access()
-            && let Some(c) = self.jar().open().read(&req.url, access, false, date::now())
-        {
+        if let Some(c) = self.cookies_for(req) {
             add("Cookie", c);
         }
         out
+    }
+
+    /// The header `Cookie` of a request.
+    pub(crate) fn cookies_for(&self, req: &Request) -> Option<String> {
+        self.jar().open().read(&req.url, req.access()?, false, date::now())
+    }
+
+    /// Keeps the cookies from the answer to a request.
+    pub(crate) fn keep(&self, req: &Request, headers: &Headers) {
+        if req.access().is_some() {
+            let mut jar = self.jar();
+            for (_, v) in headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
+                jar.store(&req.url, v, false, date::now());
+            }
+        }
+    }
+
+    /// A connection of its own, for something other than HTTP.
+    pub(crate) fn dial(&self, url: &Url) -> io::Result<(TcpStream, Option<rustls::ClientConnection>)> {
+        self.connect(&key(url), &self.plain)
     }
 
     /// Jedno żądanie HTTP bez przekierowań: ciasteczka, pamięć podręczna, sieć.
@@ -508,12 +526,7 @@ impl Client {
         }
         let mut raw = self.request(req, &headers, cancel, share, out)?;
         trace(Some(start), || format!("net {} {} B {}", raw.status, raw.body.len(), req.url));
-        if req.access().is_some() {
-            let mut jar = self.jar();
-            for (_, v) in raw.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
-                jar.store(&req.url, v, false, now);
-            }
-        }
+        self.keep(req, &raw.headers);
         match out.sink {
             Some(Sink::Page(_)) => raw.body = std::mem::take(&mut out.packed).into(),
             Some(Sink::File(_)) => return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: raw.body }),
@@ -872,9 +885,9 @@ fn read_line(c: &mut impl BufRead) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
-type Head = (u16, Vec<(String, String)>, bool);
+pub(crate) type Head = (u16, Vec<(String, String)>, bool);
 
-fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
+pub(crate) fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
     let first = read_line(c)?;
     let status = first.split(' ').nth(1).and_then(|s| s.parse().ok()).filter(|_| first.starts_with("HTTP/1.")).ok_or_else(|| bad("zła odpowiedź serwera"))?;
     let mut headers = Vec::new();
@@ -930,6 +943,16 @@ fn data(url: &Url) -> io::Result<Response> {
     let (kind, base64) = meta.strip_suffix(";base64").map_or((meta, false), |m| (m, true));
     let body = if base64 { decode64(&bytes) } else { bytes };
     Ok(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), kind.to_owned())], body: body.into() })
+}
+
+pub fn encode64(b: &[u8]) -> String {
+    let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = c.iter().fold(0, |n, &b| n << 8 | b as u32) << (8 * (3 - c.len()));
+        out.extend((0..4).map(|i| if i > c.len() { '=' } else { digits[(n >> (18 - 6 * i) & 63) as usize] as char }));
+    }
+    out
 }
 
 fn decode64(s: &[u8]) -> Vec<u8> {

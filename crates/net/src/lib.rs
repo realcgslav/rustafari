@@ -11,14 +11,17 @@ mod hpack;
 mod http;
 pub mod record;
 mod site;
+mod socket;
 mod trace;
+pub mod crypto;
 mod url;
 
 pub use body::{Body, Part};
 pub use cancel::Cancel;
 pub use cookies::Changes;
-pub use http::{Client, Rank, Request, Response, Sink, agent, percent_decode};
+pub use http::{Client, Rank, Request, Response, Sink, agent, encode64, percent_decode};
 pub use site::site;
+pub use socket::{Heard, Line, Socket};
 pub use trace::trace;
 pub use url::Url;
 

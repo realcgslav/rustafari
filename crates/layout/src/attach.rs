@@ -395,8 +395,9 @@ impl Layout<'_> {
                 if horizontal { (area.0, area.2) = (from, to - from) } else { (area.1, area.3) = (from, to - from) }
             }
         }
-        // Które osie zależą od domyślnej kotwicy.
-        let (tied, missing) = (Cell::new((zones.is_some(), zones.is_some())), Cell::new(s.rare.position_area.is_some() && main.is_none()));
+        // Which axes depend on the default anchor. `span-all` takes the whole area, wherever the anchor is.
+        let by_zone = |i: usize| bands[i].is_some_and(|b| b != (0, 2));
+        let (tied, missing) = (Cell::new((by_zone(0), by_zone(1))), Cell::new(s.rare.position_area.is_some() && main.is_none()));
         // `side` to krawędź, której dotyczy właściwość: góra, prawo, dół, lewo.
         let find = |r: &Reference, horizontal: bool, side: Option<usize>| -> Option<f32> {
             let target = match &r.name {

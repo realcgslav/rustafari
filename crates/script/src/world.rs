@@ -54,6 +54,8 @@ pub(crate) struct Keys {
     pub nodes: PropKey,
     pub style: PropKey,
     pub parts: PropKey,
+    /// Where an event goes from an object that is not a node.
+    pub outside: PropKey,
     pub iterator: PropKey,
     pub length: PropKey,
     pub handle_event: PropKey,
@@ -171,8 +173,6 @@ pub struct World {
     pub(crate) resized: Cell<bool>,
     /// Właściwości okna, które już powstały.
     pub(crate) made: RefCell<HashSet<PropKey>>,
-    /// Czy trwa obsługa kliknięcia lub klawisza. Tylko wtedy strona może otworzyć nową kartę.
-    pub(crate) gesture: Cell<bool>,
     /// Czy strona ma zakresy lub iteratory, które trzeba przesuwać po zmianach drzewa.
     pub(crate) live: Cell<bool>,
     /// Zdarzenia strony, które poczekają na koniec zadania.
@@ -200,6 +200,7 @@ impl World {
             nodes: vm.private_key("nodes"),
             style: vm.private_key("style"),
             parts: vm.private_key("parts"),
+            outside: vm.private_key("outside"),
             iterator: vm.well_known("iterator"),
             length: vm.key("length"),
             handle_event: vm.key("handleEvent"),
@@ -255,7 +256,6 @@ impl World {
             unsaved: Cell::new(false),
             resized: Cell::new(false),
             made: RefCell::default(),
-            gesture: Cell::new(false),
             later: RefCell::default(),
             stages: Cell::default(),
         }

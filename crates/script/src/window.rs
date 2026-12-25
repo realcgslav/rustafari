@@ -92,7 +92,7 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
         let k = vm.key(alias.1);
         let v = vm.get(g, k)?;
         vm.add_value(g, key, v, false);
-    } else if chunks::is_global(name) {
+    } else if chunks::is_global(name) && (!SECURE.contains(&name) || world(vm).host.borrow().secure()) {
         let v = chunks::export(vm, name)?;
         vm.add_value(g, key, v, false);
     } else {
@@ -101,6 +101,9 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
     world(vm).made.borrow_mut().insert(key);
     Ok(true)
 }
+
+/// Interfaces which only secure contexts have.
+const SECURE: &[&str] = &["Clipboard", "ClipboardItem", "CryptoKey", "Lock", "LockManager", "MediaDevices", "StorageManager", "SubtleCrypto"];
 
 const ALIASES: &[(&str, &str)] = &[("webkitURL", "URL"), ("WebKitMutationObserver", "MutationObserver"), ("SVGPoint", "DOMPoint"), ("SVGMatrix", "DOMMatrix"), ("WebKitCSSMatrix", "DOMMatrix"), ("SVGRect", "DOMRect")];
 
@@ -150,10 +153,7 @@ fn null(_: &mut Vm, _: Args) -> R {
     Ok(Value::NULL)
 }
 fn secure(vm: &mut Vm, _: Args) -> R {
-    let w = world(vm);
-    let h = w.host.borrow();
-    let u = h.site();
-    Ok((u.scheme == "https" || u.scheme == "file" || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")).into())
+    Ok(world(vm).host.borrow().secure().into())
 }
 fn origin(vm: &mut Vm, _: Args) -> R {
     let s = {
@@ -234,18 +234,36 @@ fn scroll_by(vm: &mut Vm, a: Args) -> R {
     w.host.borrow_mut().scroll_to(None, (from.0 + t[0].unwrap_or(0.0), from.1 + t[1].unwrap_or(0.0)));
     Ok(Value::UNDEFINED)
 }
-/// Okna dialogowe zatrzymałyby całą przeglądarkę, więc na razie tylko zapisujemy treść w konsoli.
-fn alert(vm: &mut Vm, a: Args) -> R {
+/// Asks the reader. Only for the site that the address bar names: a dialog of an advert would speak in the page's name.
+fn ask(vm: &mut Vm, a: Args, kind: &str, q: crate::Question) -> Result<Option<String>, rf_js::Throw> {
     let v = a.at(vm, 0);
-    let s = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
-    world(vm).print("alert", &s);
-    Ok(Value::UNDEFINED)
+    let s = if v.is_undefined() { String::new() } else { vm.to_text(v)?.replace("\r\n", "\n") };
+    let w = world(vm);
+    w.print(kind, &s);
+    let Some(ask) = crate::ASK.get() else { return Ok(None) };
+    let mine = w.host.borrow().origin();
+    let Some(frame) = w.host.borrow().frame() else { return Ok(None) };
+    let outer = std::iter::successors(frame.parent(), |f| f.parent()).all(|f| f.page().borrow().origin() == mine);
+    if !outer {
+        return Ok(None);
+    }
+    // A page that has never been laid out has nothing to show behind the question.
+    w.host.borrow_mut().node_at((0.0, 0.0));
+    Ok(vm.apart(|| ask(&s, &q)))
+}
+fn alert(vm: &mut Vm, a: Args) -> R {
+    ask(vm, a, "alert", crate::Question::Tell).map(|_| Value::UNDEFINED)
 }
 fn confirm(vm: &mut Vm, a: Args) -> R {
-    alert(vm, a).map(|_| false.into())
+    ask(vm, a, "confirm", crate::Question::Sure).map(|s| s.is_some().into())
 }
 fn prompt(vm: &mut Vm, a: Args) -> R {
-    alert(vm, a).map(|_| Value::NULL)
+    let v = a.at(vm, 1);
+    let first = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
+    Ok(match ask(vm, a, "prompt", crate::Question::Text(first))? {
+        Some(s) => vm.string(&*s),
+        None => Value::NULL,
+    })
 }
 /// Nowe okno tylko w odpowiedzi na działanie użytkownika, inaczej strona zasypałaby go kartami.
 fn open(vm: &mut Vm, a: Args) -> R {
@@ -253,6 +271,11 @@ fn open(vm: &mut Vm, a: Args) -> R {
     let s = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
     let target = a.at(vm, 1);
     let target = if target.is_undefined() { String::new() } else { vm.to_text(target)? };
+    // Without a tie to the new window the page gets nothing that it could hold on to.
+    let features = a.at(vm, 2);
+    let features = if features.is_undefined() { String::new() } else { vm.to_text(features)?.to_ascii_lowercase() };
+    let on = |name: &str| features.split([',', ' ']).any(|f| f.split_once('=').map_or(f == name, |(k, v)| k == name && !matches!(v, "0" | "no" | "false")));
+    let apart = on("noopener") || on("noreferrer");
     let w = world(vm);
     let u = w.host.borrow().base().join(&s).filter(|_| !s.is_empty());
     let mine = w.host.borrow().frame();
@@ -260,14 +283,51 @@ fn open(vm: &mut Vm, a: Args) -> R {
         if let Some(u) = u {
             f.go(u, false, &w.host);
         }
-        return Ok(frames::window_of(vm, &f));
+        return if apart { Ok(Value::NULL) } else { Ok(frames::window_of(vm, &f)) };
     }
+    if !w.host.borrow().active(false) {
+        return Ok(Value::NULL);
+    }
+    let begun = !s.is_empty();
     if let Some(u) = u.filter(|u| u.is_http()) {
-        if w.gesture.get() {
+        w.host.borrow_mut().travel(Travel::Open(u));
+    }
+    if apart {
+        return Ok(Value::NULL);
+    }
+    // A window opened without an address gets its tab with the first address given to it.
+    let go = vm.native_fn("", 1, |vm, a| {
+        let s = arg_text(vm, &a, 0, "open")?;
+        let w = world(vm);
+        let u = w.host.borrow().base().join(&s).filter(|u| u.is_http());
+        if let Some(u) = u {
             w.host.borrow_mut().travel(Travel::Open(u));
         }
+        Ok(Value::UNDEFINED)
+    });
+    let make = crate::chunks::export(vm, "opened")?;
+    vm.call(make, Value::UNDEFINED, &[go.into(), begun.into()])
+}
+/// `$.active(ever)`: whether the user has just, or ever, done something on the page.
+fn active(vm: &mut Vm, a: Args) -> R {
+    let ever = a.at(vm, 0);
+    let ever = vm.truthy(ever);
+    let yes = world(vm).host.borrow().active(ever);
+    Ok(yes.into())
+}
+/// `$.mayCopy()`: whether the policies let the page write to the clipboard.
+fn may_copy(vm: &mut Vm, _: Args) -> R {
+    Ok(world(vm).host.borrow().may_copy().into())
+}
+/// `$.copy(text)`: writes to the clipboard, if the policies allow it and the user has just done something.
+fn copy(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "copy")?;
+    let w = world(vm);
+    let yes = w.host.borrow().may_copy() && w.host.borrow().active(false);
+    if yes {
+        w.host.borrow_mut().travel(Travel::Copy(s));
     }
-    Ok(Value::NULL)
+    Ok(yes.into())
 }
 fn stop(_: &mut Vm, _: Args) -> R {
     Ok(Value::UNDEFINED)
@@ -306,15 +366,14 @@ fn btoa(vm: &mut Vm, a: Args) -> R {
 
 // --- Funkcje dla plików JS ---
 
-/// `$.fire(cel, interfejs, typ, pola, bąbelkowanie, możliwość zatrzymania)`.
+/// `$.fire(target, interface, type, fields, bubbles, cancelable, composed)`.
 fn fire(vm: &mut Vm, a: Args) -> R {
     let target = a.at(vm, 0);
     let (iface, kind) = (arg_text(vm, &a, 1, "fire")?, arg_text(vm, &a, 2, "fire")?);
     if !events::wanted(vm, &kind) {
         return Ok(true.into());
     }
-    let (bubbles, cancelable) = (a.at(vm, 4), a.at(vm, 5));
-    let flags = (vm.truthy(bubbles), vm.truthy(cancelable), false);
+    let flags = [4, 5, 6].map(|i| a.at(vm, i)).map(|v| vm.truthy(v)).into();
     let e = events::make(vm, &iface, &kind, flags, &[]);
     if let Some(o) = a.at(vm, 3).as_obj() {
         for k in vm.own_keys(o)? {
@@ -329,6 +388,12 @@ fn fire(vm: &mut Vm, a: Args) -> R {
 fn handlers(vm: &mut Vm, a: Args) -> R {
     let names = arg_text(vm, &a, 1, "handlers")?;
     events::define(vm, a.at(vm, 0).as_obj().unwrap(), &names);
+    Ok(Value::UNDEFINED)
+}
+/// `$.nest(object, around)`: events that bubble go from the first to the second.
+fn nest(vm: &mut Vm, a: Args) -> R {
+    let key = world(vm).keys.outside;
+    vm.set_hidden(a.at(vm, 0).as_obj().unwrap(), key, a.at(vm, 1));
     Ok(Value::UNDEFINED)
 }
 /// `$.brand(klasa, ...)`: metody klas stają się wyliczalne, a obiekty dostają nazwę, jak w interfejsach WebIDL.
@@ -379,6 +444,38 @@ fn select(vm: &mut Vm, a: Args) -> R {
     };
     world(vm).host.borrow_mut().select(range);
     Ok(Value::UNDEFINED)
+}
+/// `$.caretBox(node, offset)`: `[x, y, height]` of the caret in this place, in the window, or `null`.
+fn caret_box(vm: &mut Vm, a: Args) -> R {
+    let (n, i) = (a.at(vm, 0), a.at(vm, 1));
+    let i = vm.to_int32(i)? as usize;
+    let found = as_node(vm, n).and_then(|n| world(vm).host.borrow_mut().caret_box((n, i)));
+    Ok(match found {
+        Some(b) => vm.array(b.map(|v| Value::num(v as f64)).to_vec()).into(),
+        None => Value::NULL,
+    })
+}
+/// `$.placeAt(element, x, y)`: the place `[node, offset]` nearest to a point of the window, in the element or under the point.
+fn place_at(vm: &mut Vm, a: Args) -> R {
+    let (inside, x, y) = (a.at(vm, 0), a.at(vm, 1), a.at(vm, 2));
+    let (inside, at) = (as_node(vm, inside), (vm.to_number(x)? as f32, vm.to_number(y)? as f32));
+    let found = world(vm).host.borrow_mut().place_at(at, inside);
+    Ok(match found {
+        Some((n, i)) => {
+            let n = wrap(vm, n);
+            vm.array(vec![n, Value::num(i as f64)]).into()
+        }
+        None => Value::NULL,
+    })
+}
+/// `$.rangeBoxes(start, offset, end, offset)`: `[x, y, width, height]` of every piece of text between two places.
+fn range_boxes(vm: &mut Vm, a: Args) -> R {
+    let v: [Value; 4] = std::array::from_fn(|i| a.at(vm, i));
+    let (Some(from), Some(to)) = (as_node(vm, v[0]), as_node(vm, v[2])) else { return Ok(vm.array(vec![]).into()) };
+    let ends = [(from, vm.to_int32(v[1])? as usize), (to, vm.to_int32(v[3])? as usize)];
+    let all = world(vm).host.borrow_mut().range_boxes(ends);
+    let all = all.into_iter().map(|b| vm.array(b.map(|v| Value::num(v as f64)).to_vec()).into()).collect();
+    Ok(vm.array(all).into())
 }
 /// `$.highlight(name, start, offset, end, offset, ...)`: all ranges at once.
 fn highlight(vm: &mut Vm, a: Args) -> R {
@@ -461,6 +558,31 @@ fn random(vm: &mut Vm, a: Args) -> R {
     let mut b = vec![0; vm.to_int32(v)?.clamp(0, 65536) as usize];
     rf_net::random(&mut b);
     Ok(vm.uint8_array(b).into())
+}
+/// `$.crypt(operation, name, ...)`: `rf_net::crypto`. The answer is bytes, a verdict, or `null` when it can't be done.
+fn crypt(vm: &mut Vm, a: Args) -> R {
+    use rf_net::crypto as c;
+    let (op, name) = (a.at(vm, 0), a.at(vm, 1));
+    let (op, name) = (vm.to_text(op)?, vm.to_text(name)?);
+    let rest = a.rest(vm, 2);
+    let nums: Vec<usize> = rest.iter().filter_map(|v| v.as_num()).map(|n| n as usize).collect();
+    let b: Vec<&[u8]> = rest.iter().filter_map(|v| v.as_obj().and_then(|o| vm.bytes(o))).collect();
+    let out = match (op.as_str(), &b[..], &nums[..]) {
+        ("sha", [d], _) => c::sha(&name, d),
+        ("hmac", [k, d], _) => c::hmac(&name, k, d),
+        ("hkdf", [k, salt, info], [len]) => c::hkdf(&name, k, salt, info, *len),
+        ("pbkdf2", [k, salt], [rounds, len]) => c::pbkdf2(&name, k, salt, *rounds as u32, *len),
+        ("seal", [k, iv, extra, d], _) => c::seal(k, iv, extra, d),
+        ("unseal", [k, iv, extra, d], _) => c::unseal(k, iv, extra, d),
+        ("ecNew", ..) => c::ec_new(&name),
+        ("ecSign", [k, d], _) => c::ec_sign(&name, k, d),
+        ("rsaSign", [k, d], _) => c::rsa_sign(&name, k, d),
+        ("hmacCheck", [k, d, s], _) => return Ok(c::hmac_check(&name, k, d, s).into()),
+        ("ecCheck", [k, d, s], _) => return Ok(c::ec_check(&name, k, d, s).into()),
+        ("rsaCheck", [n, e, d, s], _) => return Ok(c::rsa_check(&name, n, e, d, s).into()),
+        _ => None,
+    };
+    Ok(out.map_or(Value::NULL, |b| vm.uint8_array(b).into()))
 }
 /// `$.files(pole)`: numer, nazwa, typ, rozmiar i czas zmiany każdego wybranego pliku, jeden za drugim.
 fn files(vm: &mut Vm, a: Args) -> R {
@@ -703,9 +825,9 @@ fn live(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const PRIMITIVES: &[Method] = &[
-    ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("socket", 0, net::socket), ("say", 0, net::say), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),

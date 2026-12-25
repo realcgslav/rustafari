@@ -1,0 +1,27 @@
+<!doctype html>
+<svg id=s viewBox="0 0 50 50" class="a b" width="20%"><g id=g transform="translate(5 5) scale(2)"><path id=p d="M0 0h10v10"/><circle id=c cx="5" r="10"/><polygon id=o points="0,0 3,0 3,4"/><line id=l x2="3" y2="4"/></g><use id=u xlink:href="#p"/><text id=t>x</text></svg>
+<script>
+check('classes', [s, g, p, c, u, t, document.createElementNS('http://www.w3.org/2000/svg', 'title'), document.createElementNS('http://www.w3.org/2000/svg', 'mask')].map((e) => e.constructor.name), ['SVGSVGElement', 'SVGGElement', 'SVGPathElement', 'SVGCircleElement', 'SVGUseElement', 'SVGTextElement', 'SVGTitleElement', 'SVGElement']);
+check('parents', [p instanceof SVGGeometryElement, p instanceof SVGGraphicsElement, p instanceof HTMLElement], [true, true, false]);
+check('className', [`${s.className}`, s.className.baseVal, s.className === s.className], ['[object SVGAnimatedString]', 'a b', true]);
+s.className.baseVal = 'c';
+check('className written', s.getAttribute('class'), 'c');
+check('href', [u.href.baseVal, document.createElementNS('http://www.w3.org/2000/svg', 'use').href.baseVal], ['#p', '']);
+check('lengths', [c.r.baseVal.value, c.cx.baseVal.valueAsString, c.cy.baseVal.value, s.width.baseVal.unitType, s.width.baseVal.unitType === SVGLength.SVG_LENGTHTYPE_PERCENTAGE], [10, '5', 0, 2, true]);
+c.r.baseVal.value = 4;
+check('length written', c.getAttribute('r'), '4');
+const v = s.viewBox.baseVal;
+check('viewBox', [v.x, v.width, v.height], [0, 50, 50]);
+check('getElementById', [s.getElementById('p') === p, s.getElementById('none')], [true, null]);
+// Every box in this test is 100 by 50 at (10, 20).
+const m = g.getScreenCTM(), k = g.getCTM();
+check('matrices', [m.a, m.e, m.f, k.a, k.e, k.f], [2, 40, 25, 2, 30, 5]);
+const b = p.getBBox();
+check('box in own units', [b.x, b.y, b.width, b.height], [-15, -2.5, 50, 25]);
+const at = s.createSVGPoint(); at.x = 40; at.y = 27;
+const there = at.matrixTransform(m.inverse());
+check('a point on the screen', [there.x, there.y], [0, 1]);
+const half = p.getPointAtLength(15);
+check('paths', [p.getTotalLength(), half.x, half.y, o.getTotalLength(), l.getTotalLength(), Math.round(c.getTotalLength())], [20, 10, 5, 12, 5, 25]);
+check('transform', [g.transform.baseVal.numberOfItems, g.transform.baseVal.getItem(1).matrix.a, g.transform.baseVal.consolidate().matrix.e, g.getAttribute('transform')], [2, 2, 5, 'matrix(2 0 0 2 5 5)']);
+</script>
