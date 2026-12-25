@@ -1151,8 +1151,9 @@ impl Lower<'_> {
                         }
                         group(this, &to.0, &to.1, to.2).map(|(content, mask, bounds)| (content, mask, bounds, to.2))
                     };
-                    // A group that moves under a wide blur is made once, and then only read at another place or size.
-                    let lens = if fx.mask.is_none() && fx.clip.is_none() && fx.backdrop.is_none() && matrix.flat() && list.moves(at) { effect::soft(&fx.filter, &full) } else { None };
+                    // Under a wide blur nothing small is left, so the group is made on a coarse grid of its own. While it moves or grows,
+                    // it is only read at another place or size.
+                    let lens = if fx.mask.is_none() && fx.clip.is_none() && fx.backdrop.is_none() && matrix.flat() { effect::soft(&fx.filter, &full) } else { None };
                     let lens = lens.and_then(|g| {
                         let to = Plane::from(full).after(&Plane::from([1.0 / g, 0.0, 0.0, 1.0 / g, origin.0, origin.1]));
                         Some(([g, 0.0, 0.0, g, -origin.0 * g, -origin.1 * g], to, to.invert()?))
@@ -1800,37 +1801,47 @@ fn eights(a: &mut [u32], b: &[u32], f: impl Fn(&mut [u32], &[u32])) {
     f(a_rest, b_rest);
 }
 
-/// The row of a picture `w` pixels wide at the height `y`, between the centres of its rows, with a transparent pixel at each end.
-/// There is nothing outside the picture.
-fn mix_rows(data: &[u32], w: usize, y: f32, out: &mut Vec<[f32; 4]>) {
-    let at = (y - 0.5).floor();
-    let t = y - 0.5 - at;
-    let line = |i: f32| if i >= 0.0 { data.get(i as usize * w..(i as usize + 1) * w).unwrap_or_default() } else { &[] };
-    let (a, b) = (line(at), line(at + 1.0));
-    out.clear();
-    out.resize(w + 2, [0.0; 4]);
-    for (row, k) in [(a, 1.0 - t), (b, t)] {
-        for (o, c) in out[1..].iter_mut().zip(row) {
+/// A row of pixels read from a picture `w` pixels wide, like [`sample`] would at `x`, `x + dx` and so on, all at the height `y`.
+/// Two rows of the picture are mixed into one, which is then read across. `mixed` is a memory to use again.
+fn sample_row(data: &[u32], w: usize, (x, y): (f32, f32), dx: f32, extend: bool, mixed: &mut Vec<[f32; 4]>, out: &mut [u32]) {
+    let far = x + dx * (out.len().max(1) - 1) as f32;
+    let (top, h) = ((y - 0.5).floor(), (data.len() / w.max(1)) as i32);
+    let fy = y - 0.5 - top;
+    // The columns between which the row lies. One more on each side is the edge once more, or nothing.
+    let from = ((x.min(far) - 0.5).floor() as i32).clamp(-1, w as i32 - 1);
+    let to = ((x.max(far) - 0.5).floor() as i32 + 1).clamp(from + 1, w as i32);
+    let inside = from.max(0)..(to + 1).min(w as i32);
+    let edge = (inside.start - from) as usize;
+    mixed.clear();
+    mixed.resize((to - from + 1) as usize, [0.0; 4]);
+    for (row, k) in [(top as i32, 1.0 - fy), (top as i32 + 1, fy)] {
+        let row = if extend { row.clamp(0, h - 1) } else { row };
+        if !(0..h).contains(&row) || k == 0.0 {
+            continue;
+        }
+        let start = row as usize * w;
+        for (o, c) in mixed[edge..].iter_mut().zip(&data[start + inside.start as usize..start + inside.end as usize]) {
             let c = c.to_le_bytes();
             (0..4).for_each(|i| o[i] += c[i] as f32 * k);
         }
     }
-}
-
-/// Reads a row made by [`mix_rows`] from the place `x` on, every `dx` pixels.
-fn read_row(row: &[[f32; 4]], x: f32, dx: f32, out: &mut [u32]) {
-    let last = row.len() - 2;
-    // The places between the first and the last centre, so the loop has nothing to check.
-    let place = |i: usize| x + i as f32 * dx + 0.5;
-    let inside = |i: &usize| (0.0..last as f32 + 1.0).contains(&place(*i));
-    let Some(from) = (0..out.len()).find(inside) else { return };
-    let to = (from..out.len()).rev().find(inside).map_or(from, |i| i + 1);
-    for (i, px) in out[from..to].iter_mut().enumerate() {
-        let x = place(from + i);
+    if extend {
+        let last = edge + inside.len() - 1;
+        (0..edge).for_each(|i| mixed[i] = mixed[edge]);
+        (last + 1..mixed.len()).for_each(|i| mixed[i] = mixed[last]);
+    }
+    // Only the places between the first and the last of these columns, so the loop has nothing to check.
+    let last = mixed.len() - 2;
+    let place = |i: usize| x + i as f32 * dx - 0.5 - from as f32;
+    let within = |i: &usize| (0.0..=last as f32 + 1.0).contains(&place(*i));
+    let Some(a) = (0..out.len()).find(within) else { return };
+    let b = (a..out.len()).rev().find(within).map_or(a, |i| i + 1);
+    for (i, px) in out[a..b].iter_mut().enumerate() {
+        let x = place(a + i);
         let at = (x as u32 as usize).min(last);
-        let (a, b, t) = (&row[at], &row[at + 1], x - at as f32);
+        let (l, r, t) = (&mixed[at], &mixed[at + 1], x - at as f32);
         // Added to 2^23, a number has its whole part in its lowest bits. A cast would check for overflow, one channel at a time.
-        let c: [u32; 4] = std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * t + 8_388_608.0).to_bits() & 255);
+        let c: [u32; 4] = std::array::from_fn(|i| (l[i] + (r[i] - l[i]) * t + 8_388_608.0).to_bits() & 255);
         *px = c[0] | c[1] << 8 | c[2] << 16 | c[3] << 24;
     }
 }
@@ -1890,6 +1901,15 @@ impl<'a> Canvas<'a> {
 
     /// Wypełnia kształt kolorem z `color`. Wnętrze idzie szybką drogą bez liczenia pokrycia.
     fn fill(&mut self, op: &Op, shape: &Shape, color: impl Fn(f32, f32) -> u32, flat: Option<u32>) {
+        self.fill_rows(op, shape, &color, |y, x0, row| match flat {
+            Some(c) if c >> 24 == 255 => row.fill(c),
+            Some(c) => row.iter_mut().for_each(|px| over(px, c)),
+            None => row.iter_mut().enumerate().for_each(|(i, px)| over(px, color((x0 + i as i32) as f32 + 0.5, y as f32 + 0.5))),
+        });
+    }
+
+    /// Fills a shape: `color` gives single pixels at its edge, and `inside` paints whole rows between them.
+    fn fill_rows(&mut self, op: &Op, shape: &Shape, color: impl Fn(f32, f32) -> u32, mut inside: impl FnMut(i32, i32, &mut [u32])) {
         self.rows(op, &shape.rect, |y, x0, row| {
             let cy = y as f32 + 0.5;
             let end = x0 + row.len() as i32;
@@ -1910,11 +1930,8 @@ impl<'a> Canvas<'a> {
             for x in (x0..a).chain(b..end) {
                 edge(x, &mut row[(x - x0) as usize]);
             }
-            let inside = &mut row[(a - x0) as usize..(b - x0) as usize];
-            match flat {
-                Some(c) if c >> 24 == 255 => inside.fill(c),
-                Some(c) => inside.iter_mut().for_each(|px| over(px, c)),
-                None => inside.iter_mut().enumerate().for_each(|(i, px)| over(px, color((a + i as i32) as f32 + 0.5, cy))),
+            if a < b {
+                inside(y, a, &mut row[(a - x0) as usize..(b - x0) as usize]);
             }
         });
     }
@@ -1947,15 +1964,7 @@ impl<'a> Canvas<'a> {
                     let (kx, ky) = (pixels.w as f32 / tile.w(), pixels.h as f32 / tile.h());
                     let exact = (kx - 1.0).abs() < 1e-4 && (ky - 1.0).abs() < 1e-4;
                     let r = shape.rect.and(&op.clip);
-                    let whole = r.and(tile) == r && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.fract() == 0.0);
-                    if exact && whole && op.rounded.is_empty() && !shape.rounded() {
-                        // Pixel for pixel: whole rows are copied.
-                        self.rows(op, &r, |y, x0, row| {
-                            let start = (y - tile.y0 as i32) as usize * pixels.w as usize + (x0 - tile.x0 as i32) as usize;
-                            lay_row(row, &pixels.data[start..start + row.len()], 255);
-                        });
-                        continue;
-                    }
+                    let once = r.and(tile) == r && !tiling.near && tiling.part.is_none();
                     let color = |x: f32, y: f32| {
                         let Some((x, y)) = wrap(x - tile.x0, y - tile.y0, tile, tiling) else { return 0 };
                         if exact {
@@ -1973,7 +1982,26 @@ impl<'a> Canvas<'a> {
                         }
                         sample(&pixels.data, pixels.w as i32, pixels.h as i32, x, y, true)
                     };
-                    self.fill(op, shape, color, None);
+                    if !once || pixels.data.is_empty() {
+                        self.fill(op, shape, color, None);
+                        continue;
+                    }
+                    // Whole rows between the edges of the shape are copied, or stretched.
+                    let (w, h) = (pixels.w as usize, pixels.h as usize);
+                    let (mut mixed, mut out) = (Vec::new(), Vec::new());
+                    self.fill_rows(op, shape, color, |y, x0, row| {
+                        let (x, y) = (x0 as f32 + 0.5 - tile.x0, y as f32 + 0.5 - tile.y0);
+                        if exact {
+                            let start = (y as usize).min(h - 1) * w + x as usize;
+                            if x as usize + row.len() <= w {
+                                return lay_row(row, &pixels.data[start..start + row.len()], 255);
+                            }
+                        }
+                        out.clear();
+                        out.resize(row.len(), 0);
+                        sample_row(&pixels.data, w, (x * kx, y * ky), kx, true, &mut mixed, &mut out);
+                        lay_row(row, &out, 255);
+                    });
                 }
                 OpKind::Border { outer, inner, widths, colors, styles } => self.border(op, outer, inner, widths, colors, styles),
                 OpKind::Shadow { shape, hole, sigma, color, inset } => {
@@ -2058,7 +2086,7 @@ impl<'a> Canvas<'a> {
                 lay_row(row, &data[from..from + row.len()], k);
             });
         }
-        // One that is only larger or smaller goes in rows too: two rows of it are mixed into one, which is then read across.
+        // One that is only larger or smaller goes in rows too.
         if let Some(m) = inverse
             && m.flat()
             && (m.m[1], m.m[2]) == (0.0, 0.0)
@@ -2068,10 +2096,10 @@ impl<'a> Canvas<'a> {
             let (k, [dx, _, _, dy, ex, ey]) = ((opacity * 255.0 + 0.5) as u32, m.m);
             let (mut mixed, mut out) = (Vec::new(), Vec::new());
             return self.rows(op, &area, |cy, x0, row| {
-                mix_rows(&data, w, (cy as f32 + 0.5) * dy + ey - y as f32, &mut mixed);
                 out.clear();
                 out.resize(row.len(), 0);
-                read_row(&mixed, (x0 as f32 + 0.5) * dx + ex - x as f32, dx, &mut out);
+                let from = ((x0 as f32 + 0.5) * dx + ex - x as f32, (cy as f32 + 0.5) * dy + ey - y as f32);
+                sample_row(&data, w, from, dx, false, &mut mixed, &mut out);
                 lay_row(row, &out, k);
             });
         }
@@ -2486,14 +2514,17 @@ mod tests {
     fn rows_of_a_stretched_picture() {
         let (w, h) = (7, 5);
         let data: Vec<u32> = (0..w * h).map(|i| pack(Color { r: (i * 7) as u8, g: (i * 5) as u8, b: 200 - i as u8, a: 250 })).collect();
-        for (dx, dy, x, y) in [(0.125, 0.11, -1.0, -1.0), (1.0, 1.0, 0.5, 0.5), (0.9, 1.3, -0.3, 0.2)] {
+        for (n, (dx, dy, x, y)) in [(0.125, 0.11, -1.0, -1.0), (1.0, 1.0, 0.5, 0.5), (0.9, 1.3, -0.3, 0.2), (0.05, 0.1, 3.2, 1.0), (-0.1, 0.1, 6.9, 0.0)].into_iter().cycle().take(10).enumerate() {
             for j in 0..60 {
-                let (mut mixed, mut out) = (vec![], vec![0; 80]);
+                let (extend, mut mixed, mut out) = (n >= 5, vec![], vec![0; 80]);
                 let cy = y + j as f32 * dy;
-                mix_rows(&data, w, cy, &mut mixed);
-                read_row(&mixed, x, dx, &mut out);
+                sample_row(&data, w, (x, cy), dx, extend, &mut mixed, &mut out);
                 for (i, &c) in out.iter().enumerate() {
-                    let exact = sample(&data, w as i32, h as i32, x + i as f32 * dx, cy, false);
+                    let x = x + i as f32 * dx;
+                    if extend && !(0.0..w as f32).contains(&x) {
+                        continue;
+                    }
+                    let exact = sample(&data, w as i32, h as i32, x, cy, extend);
                     let far = c.to_le_bytes().iter().zip(exact.to_le_bytes()).map(|(a, b)| a.abs_diff(b)).max().unwrap();
                     assert!(far <= 3, "{i} {j}: {c:x} {exact:x}");
                 }

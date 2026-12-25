@@ -101,7 +101,16 @@ pub fn effects(list: &List<Filter>, current: Color, mut find: impl FnMut(&str, b
             f => Effect::Plain(f.clone()),
         })
     };
-    list.iter().flat_map(|l| l.iter()).map(one).collect::<Option<_>>().unwrap_or_default()
+    list.iter().flat_map(|l| l.iter()).filter(|f| !idle(f)).map(one).collect::<Option<_>>().unwrap_or_default()
+}
+
+/// Whether a filter leaves every picture as it is. Players write `opacity(1)` on their films, and transitions start and end like this.
+fn idle(f: &Filter) -> bool {
+    match f {
+        Filter::Tint(t, v) => t.matrix(*v).iter().enumerate().all(|(i, row)| row.iter().enumerate().all(|(j, k)| (k - (i == j) as u8 as f32).abs() < 1e-5)),
+        Filter::Blur(s) => *s == 0.0,
+        _ => false,
+    }
 }
 
 /// Co leży poza krawędzią rozmywanego obrazu.
