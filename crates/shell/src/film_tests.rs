@@ -406,3 +406,24 @@ fn the_rest_of_the_page_changes_next_to_a_film() {
     let grey = place(&mut d, 80.0, 150.0) & 255;
     assert!((126..=129).contains(&grey), "{grey}");
 }
+
+/// A film that was scrolled away while it was paused, and that a script plays in the background, needs no pictures.
+#[test]
+fn a_film_played_in_the_background_rests() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v src=a.mp4 muted loop width=160></video><div style='height: 3000px'></div>"));
+    until(&mut d, "v.readyState == 4");
+    run(&mut d, "watch 0.2\njs scrollTo(0, 2000)\nwatch 0.2\nkey Ctrl+t\nwatch 0.1");
+    let page = d.browser.tab().id;
+    let count = |d: &mut Driver| run(d, "key Ctrl+Tab\njs v.getVideoPlaybackQuality().totalVideoFrames");
+    count(&mut d);
+    run(&mut d, "js setTimeout(() => v.play(), 100), 0\nkey Ctrl+Tab\nwatch 3.5");
+    assert_eq!(d.browser.tab().id, page);
+    let first: u32 = count(&mut d).parse().unwrap();
+    assert!(first > 5);
+    run(&mut d, "key Ctrl+Tab\nwatch 1.5");
+    let second: u32 = count(&mut d).parse().unwrap();
+    assert!(second <= first + 2, "{first} {second}");
+}

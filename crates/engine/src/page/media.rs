@@ -718,7 +718,8 @@ impl Page {
         if fresh {
             r.waiting.get_or_insert_with(Instant::now);
         }
-        if seen && !r.paused && r.waiting.is_some_and(|w| w.elapsed() > UNSEEN) {
+        // Also one that was paused out of sight and plays now, which nobody has painted since.
+        if !r.paused && r.waiting.is_some_and(|w| w.elapsed() > UNSEEN) {
             (r.seen, r.waiting) = (false, None);
             r.player.iter().for_each(|p| p.set_size((0, 0)));
         }
