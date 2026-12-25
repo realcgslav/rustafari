@@ -4,6 +4,7 @@ use crate::{
     enter,
     host::{Fetch, Reply},
     scripts,
+    worker::{self, Inside},
     world::{R, World, arg_opt, arg_text, world},
 };
 use rf_js::{Args, Value, Vm};
@@ -12,7 +13,8 @@ use rf_net::{Response, Url};
 /// Kto czeka na odpowiedź.
 pub(crate) enum Waiting {
     Script { id: u64, name: String },
-    Module { url: String, ty: String },
+    /// `stay`: the top module of a worker, which has to come from the server it was asked from.
+    Module { url: String, ty: String, stay: bool },
     /// Funkcja z pliku JS. `blind` to tryb `no-cors`: odpowiedzi obcego serwera skrypt nie może czytać.
     Js { call: Value, blind: bool },
     /// Pytanie do obcego serwera, czy wolno wysłać właściwe żądanie.
@@ -28,26 +30,41 @@ impl Waiting {
     }
 }
 
-fn send(vm: &Vm, f: Fetch, who: Waiting) {
+fn send(vm: &mut Vm, f: Fetch, who: Waiting) {
     let w = world(vm);
     w.waiting.borrow_mut().insert(f.id, who);
+    if f.url.scheme == "blob" {
+        let reply = blob(vm, &f.url).ok_or_else(|| "Failed to fetch".into());
+        return w.timers.borrow_mut().reply(f.id, reply);
+    }
     w.host.borrow_mut().fetch(f);
 }
 
+/// What is under a `blob:` address, as if a server gave it.
+pub(crate) fn blob(vm: &mut Vm, url: &Url) -> Option<Response> {
+    let args = [vm.string(url.to_string())];
+    let data = crate::call_export(vm, "blobData", &args).ok()?.as_obj()?;
+    let body = vm.bytes(data)?.into();
+    let kind = crate::call_export(vm, "blobType", &args).ok()?;
+    Some(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), vm.to_text(kind).ok()?)], body })
+}
+
 fn get(vm: &Vm, url: Url, cors: bool, urgent: bool) -> Fetch {
-    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, urgent }
+    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, stay: false, urgent }
 }
 
 /// Skrypt z atrybutu `src`. `cors` oznacza atrybut `crossorigin`.
-pub(crate) fn script(vm: &Vm, url: Url, id: u64, cors: bool, urgent: bool) {
+pub(crate) fn script(vm: &mut Vm, url: Url, id: u64, cors: bool, urgent: bool) {
     let name = url.to_string();
     let f = get(vm, url, cors, urgent);
     send(vm, f, Waiting::Script { id, name });
 }
 
-pub(crate) fn module(vm: &Vm, u: Url, url: String, ty: String) {
-    let f = get(vm, u, true, false);
-    send(vm, f, Waiting::Module { url, ty });
+pub(crate) fn module(vm: &mut Vm, u: Url, url: String, ty: String) {
+    let mut f = get(vm, u, true, false);
+    f.stay = world(vm).worker.get().is_some_and(Inside::takes_top);
+    let stay = f.stay;
+    send(vm, f, Waiting::Module { url, ty, stay });
 }
 
 /// Base64 według reguł `atob`: białe znaki się nie liczą, a dopełnienie jest nieobowiązkowe.
@@ -153,7 +170,7 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
         return refuse(vm, "Request mode is \"same-origin\" but the URL's origin is not same as the request origin.");
     }
     let blind = mode == "no-cors";
-    let f = Fetch { id, url: u, method, headers, body, cors: !blind, urgent: false };
+    let f = Fetch { id, url: u, method, headers, body, cors: !blind, stay: mode == "same-origin", urgent: false };
     let plain = matches!(&*f.method, "GET" | "HEAD" | "POST") && f.headers.iter().all(|(k, v)| simple(k, v));
     if blind && cross && !plain {
         return refuse(vm, "The request is not allowed in \"no-cors\" mode.");
@@ -174,8 +191,13 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     Ok(Value::num(id as f64))
 }
 
+/// Whether an answer came from the server that was asked for `url`.
+pub(crate) fn near(url: &str, r: &Response) -> bool {
+    Url::parse(url).is_some_and(|u| u.scheme == r.url.scheme && u.origin() == r.url.origin())
+}
+
 /// Czy adres należy do innego serwera niż strona.
-fn is_cross(w: &World, u: &Url) -> bool {
+pub(crate) fn is_cross(w: &World, u: &Url) -> bool {
     u.scheme != "data" && *u.origin() != *w.host.borrow().origin()
 }
 
@@ -210,7 +232,10 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
             scripts::arrived(vm, id, reply);
             Ok(())
         }
-        Waiting::Module { url, ty } => scripts::module_arrived(vm, url, ty, reply),
+        Waiting::Module { url, ty, stay } => {
+            let reply = reply.and_then(|r| if stay && !(near(&url, &r) && worker::good(&r)) { Err("not a script of this server".into()) } else { Ok(r) });
+            scripts::module_arrived(vm, url, ty, reply)
+        }
         Waiting::Preflight { call, request } => match reply {
             Ok(r) if agreed(&r, &request) => {
                 send(vm, *request, Waiting::Js { call, blind: false });

@@ -2,19 +2,21 @@
 
 use crate::{
     Agent,
-    frames::Letter,
     host::{Change, Note, Shared},
     iface,
+    messages::{self, Inbox},
     mutate::{Observers, Reactions},
     scripts::Scripts,
     timers::Timers,
+    worker::{Inside, Outside},
 };
 use rf_dom::{Document, FastMap, NodeData, NodeId, Ns};
 use rf_js::{Args, Embedder, HostClass, JsResult, Marker, ObjId, PropKey, RealmId, Throw, Value, Vm};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::{HashMap, HashSet},
     rc::{Rc, Weak},
+    sync::Arc,
     time::Instant,
 };
 
@@ -93,8 +95,6 @@ pub struct World {
     pub(crate) host: Shared,
     pub(crate) agent: Weak<Agent>,
     pub(crate) realm: RealmId,
-    /// Numer strony, po którym znajdują ją porty.
-    pub(crate) serial: u32,
     /// Skrypty wyłączono albo strony nie ma już na ekranie.
     pub(crate) dead: Cell<bool>,
     /// Ile miejsc w dokumencie było po ostatnim sprzątaniu.
@@ -103,10 +103,18 @@ pub struct World {
     pub(crate) asked: Cell<Option<u32>>,
     /// Czy strona ma lub miała ramki, więc zmiany drzewa mogą ich dotyczyć.
     pub(crate) framed: Cell<bool>,
-    /// Wiadomości do portów, które jeszcze nie odbierają.
-    pub(crate) parked: RefCell<Vec<Letter>>,
-    /// Otwarte kanały `BroadcastChannel`.
-    pub(crate) channels: RefCell<Vec<(String, Value)>>,
+    /// Whether there has been any film, or an element on the whole screen.
+    pub(crate) films: Cell<bool>,
+    /// Open objects `BroadcastChannel` by their numbers.
+    pub(crate) channels: RefCell<Vec<(u32, ObjId)>>,
+    /// Mail from other threads, once something can send it.
+    inbox: OnceCell<Arc<Inbox>>,
+    /// What only a worker has.
+    pub(crate) worker: OnceCell<Inside>,
+    /// Workers started here, by the numbers of their ports.
+    pub(crate) workers: RefCell<HashMap<u32, Outside>>,
+    /// Addresses of scripts from other servers that the page may not read. Their errors say nothing.
+    pub(crate) muted: RefCell<HashSet<String>>,
     /// Obiekt JS każdego węzła, który go ma. Numer węzła jest indeksem.
     wrappers: RefCell<Vec<ObjId>>,
     /// Konstruktory i prototypy już utworzonych interfejsów, w kolejności `iface::table`.
@@ -185,7 +193,6 @@ pub(crate) enum Stage {
 
 impl World {
     pub(crate) fn new(vm: &mut Vm, host: Shared, agent: &Rc<Agent>, realm: RealmId) -> World {
-        agent.serial.set(agent.serial.get() + 1);
         let keys = Keys {
             listeners: vm.private_key("listeners"),
             nodes: vm.private_key("nodes"),
@@ -200,13 +207,16 @@ impl World {
             host,
             agent: Rc::downgrade(agent),
             realm,
-            serial: agent.serial.get(),
             dead: Cell::new(false),
             swept: Cell::new(0),
             asked: Cell::new(None),
             framed: Cell::new(false),
-            parked: RefCell::default(),
+            films: Cell::new(false),
             channels: RefCell::default(),
+            inbox: OnceCell::new(),
+            worker: OnceCell::new(),
+            workers: RefCell::default(),
+            muted: RefCell::default(),
             wrappers: RefCell::default(),
             ifaces: RefCell::default(),
             tags: RefCell::default(),
@@ -246,6 +256,19 @@ impl World {
             later: RefCell::default(),
             stages: Cell::default(),
         }
+    }
+
+    /// Where other threads leave mail for this page.
+    pub(crate) fn inbox(&self) -> Arc<Inbox> {
+        self.inbox.get_or_init(|| Inbox::new(self.host.borrow().waker())).clone()
+    }
+    /// A worker brings an inbox of its own.
+    pub(crate) fn receive_in(&self, i: Arc<Inbox>) {
+        _ = self.inbox.set(i);
+    }
+    /// The inbox, when anybody has asked for it.
+    pub(crate) fn mail(&self) -> Option<&Arc<Inbox>> {
+        self.inbox.get()
     }
 
     /// Czy strona nadal jest na ekranie.
@@ -382,8 +405,10 @@ impl Embedder for World {
         self.observers.borrow().values().into_iter().for_each(|v| m.value(v));
         self.reactions.borrow().values().into_iter().for_each(|v| m.value(v));
         m.value(self.event.get());
-        self.channels.borrow().iter().for_each(|c| m.value(c.1));
-        self.parked.borrow().iter().chain(self.timers.borrow().letters()).for_each(|l| l.trace(m));
+        self.channels.borrow().iter().for_each(|c| m.obj(c.1));
+        if let Some(agent) = self.agent.upgrade() {
+            agent.ports.borrow().values().filter(|p| std::ptr::eq(p.world.as_ptr(), self) && messages::expects(&agent, p)).for_each(|p| m.obj(p.object));
+        }
         self.awaited.borrow().iter().chain(self.made.borrow().iter()).for_each(|&k| m.key(k));
 
         // Objects of the nodes of one tree live together: from each of them a script can get to the others.
@@ -448,6 +473,10 @@ impl Embedder for World {
         while w.last() == Some(&ObjId::NONE) {
             w.pop();
         }
+        let Some(agent) = self.agent.upgrade() else { return };
+        let gone: Vec<messages::Port> = agent.ports.borrow_mut().extract_if(|_, p| std::ptr::eq(p.world.as_ptr(), self) && !live(p.object)).map(|p| p.1).collect();
+        drop(gone);
+        self.workers.borrow_mut().retain(|n, _| agent.ports.borrow().contains_key(n));
     }
 }
 

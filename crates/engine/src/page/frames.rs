@@ -37,7 +37,7 @@ const MOST: usize = 1000;
 const AHEAD: f32 = 1250.0;
 
 /// Numery stron i ramek. Karty numerują swoje nawigacje od zera, więc się nie spotkają.
-fn number() -> u64 {
+pub(crate) fn number() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1 << 32);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -630,7 +630,7 @@ impl Nook {
                     Act::State { .. } => nest.record(Past::Inside(self.me.clone()), &nest.home()),
                     // Okienko dostaje strona z fokusem, więc inna nie może go otworzyć.
                     Act::Pick(_) if !self.focused() => {}
-                    act => nest.acts.borrow_mut().push(act),
+                    act => self.pass_up(nest, act),
                 }
             }
             wait
@@ -651,6 +651,20 @@ impl Nook {
             self.with(Page::sleep);
         }
         [wait.flatten(), due.map(|t| t.saturating_duration_since(Instant::now()))].into_iter().flatten().min()
+    }
+
+    /// Hands an act of this page over to the tab. An element that fills the screen needs all the frames around it to do the same.
+    fn pass_up(&self, nest: &Nest, act: Act) {
+        if let Act::Full(on) = act {
+            let mut up = self.up.as_ref().and_then(|(up, n)| Some((up.upgrade()?, *n)));
+            while let Some((k, n)) = up {
+                if on {
+                    k.poke(|p| p.set_full(Some(n)));
+                }
+                up = k.up.as_ref().and_then(|(up, n)| Some((up.upgrade()?, *n)));
+            }
+        }
+        nest.acts.borrow_mut().push(act);
     }
 
     fn reload(&self, p: &Page) {
@@ -876,6 +890,7 @@ impl Page {
             self.rooted(loader);
             hosts.into_iter().for_each(|n| _ = self.embed(n, None));
         }
+        self.films_settle(loader);
     }
 
     /// Treść ramki w elemencie `n`. `None`, gdy element pokazuje co innego niż stronę.
@@ -1110,7 +1125,7 @@ impl Page {
     // --- Układ i obraz ---
 
     /// Prostokąt treści elementu z ramką we współrzędnych układu i numer jego pudełka.
-    fn hole(&self, n: NodeId) -> Option<(usize, Rect)> {
+    pub(super) fn hole(&self, n: NodeId) -> Option<(usize, Rect)> {
         let (tree, _) = self.view.as_ref()?;
         let id = tree.box_of(n).filter(|&i| tree.boxes[i].kind == Kind::Replaced)?;
         let b = &tree.boxes[id];
@@ -1119,7 +1134,18 @@ impl Page {
     }
 
     /// Róg okna ramki w oknie tej strony.
-    fn corner(&self, n: NodeId) -> Option<(f32, f32)> {
+    /// Whether an element here may fill the screen: every frame around has to be allowed to.
+    pub(super) fn may_fill(&self) -> bool {
+        let Some(nook) = self.nook() else { return true };
+        let Some((up, &(_, n))) = nook.outside().zip(nook.up.as_ref()) else { return true };
+        up.try_borrow().is_ok_and(|up| {
+            let p = &up.0;
+            let named = p.doc.attr(n, "allow").is_some_and(|a| a.split(';').any(|p| p.split_whitespace().next() == Some("fullscreen")));
+            (named || p.doc.attr(n, "allowfullscreen").is_some() || p.origin() == self.origin()) && p.may_fill()
+        })
+    }
+
+    pub(super) fn corner(&self, n: NodeId) -> Option<(f32, f32)> {
         let ((id, r), (_, list)) = (self.hole(n)?, self.view.as_ref()?);
         let t = list.clips[list.clip_of(id) as usize].total;
         Some((r.x0 + t.0 - self.scroll.0, r.y0 + t.1 - self.scroll.1))

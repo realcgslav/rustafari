@@ -874,7 +874,7 @@ impl Builder<'_> {
         }
         // `<object>`, którego nie umiemy pokazać, ma w środku treść zastępczą.
         let natural = if tag == "object" { (self.natural)(n, None) } else { None };
-        if svg || matches!(tag, "img" | "video" | "canvas" | "iframe" | "embed") || natural.is_some() || d.control(n) == Some(Control::Image) {
+        if svg || matches!(tag, "img" | "video" | "audio" | "canvas" | "iframe" | "embed") || natural.is_some() || d.control(n) == Some(Control::Image) {
             let natural = natural.or_else(|| if tag == "canvas" { None } else { (self.natural)(n, None) });
             let alt = d.attr(n, "alt").unwrap_or_default();
             if tag == "img" && natural.is_none() && !alt.is_empty() && matches!(style.width, Size::Auto) {
@@ -907,7 +907,7 @@ impl Builder<'_> {
         if !matches!(style.display, Display::Inline | Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes | Display::Table | Display::InlineTable) {
             self.first_letter(n, &mut children);
         }
-        if ["data-rf-modal", "data-rf-popover-open"].iter().any(|a| d.attr(n, a).is_some())
+        if (self.state.full == Some(n) || ["data-rf-modal", "data-rf-popover-open"].iter().any(|a| d.attr(n, a).is_some()))
             && let Some(back) = self.cascade.pseudo(d, n, Pseudo::Backdrop, &style, self.state).filter(|s| s.display != Display::None)
         {
             // Zasłona leży tuż pod oknem, na tym samym poziomie.

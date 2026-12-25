@@ -5,8 +5,11 @@ use crate::{
     lookahead::{Ahead, Lookahead},
 };
 use image::{ImageDecoder, metadata::Orientation};
+use rf_dom::NodeId;
+use rf_media::stream::{self, Part};
 use rf_net::{Cancel, Client, Rank, Request, Response, Sink, Url};
 use rf_render::{Photo, Pixels, shrink};
+use rf_script::{Fetch, Net, Reply};
 use std::{
     collections::{HashMap, VecDeque},
     io::Cursor,
@@ -43,6 +46,10 @@ pub enum Done {
     Download(Arc<Download>),
     /// Minął czas, przez który tekst mógł czekać na font niewidoczny.
     FontsLate,
+    /// Something is new about a film or a sound: a picture, its length, its end.
+    Media(NodeId),
+    /// A worker left mail for some page of the tab, so its scripts have something to do.
+    Mail,
 }
 
 /// Obraz tuż po pobraniu, jeszcze bez pikseli. Scena z SVG powstaje na głównym wątku, bo potrzebuje fontów.
@@ -91,6 +98,8 @@ pub enum Job {
     Font(Url, String),
     /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
     Fetch { id: u64, request: Request, urgent: bool },
+    /// The same for a worker, which takes the answer by itself.
+    Direct { id: u64, request: Request, done: Box<dyn FnOnce(Reply) + Send> },
     /// Something the page will need in a moment.
     Ahead(Ahead),
     /// Obraz i zmniejszenie, jak w `Photo::level`.
@@ -300,18 +309,11 @@ impl Loader {
         Some(d)
     }
 
-    /// Porzuca prace strony: czekające znikają, a trwające pobrania się przerywają. Ich wyniki już nie przyjdą.
     pub fn cancel(&self, page: u64) {
-        let mut q = self.shared.queue.lock().unwrap();
-        q.forget(page);
-        let cancel = q.pages.remove(&page);
-        drop(q);
-        cancel.iter().for_each(|c| c.cancel());
+        self.shared.cancel(page);
     }
-
-    /// Porzuca żądanie skryptu, o ile jeszcze nie wyszło.
     pub(crate) fn abort(&self, page: u64, fetch: u64) {
-        self.shared.queue.lock().unwrap().urgent.retain(|t| t.page != page || !matches!(t.job, Job::Fetch { id, .. } if id == fetch));
+        self.shared.abort(page, fetch);
     }
 
     /// Klient HTTP z ciasteczkami wspólnymi dla wszystkich kart.
@@ -319,12 +321,79 @@ impl Loader {
         &self.shared.client
     }
 
-    /// `from` to adres strony, która zamawia, a `within` stron, w których jest osadzona.
     pub(crate) fn push(&self, page: u64, from: &Url, within: &Arc<[Url]>, job: Job) {
-        let mut q = self.shared.queue.lock().unwrap();
-        let cancel = q.pages.entry(page).or_default().clone();
-        q.put(Task { page, from: from.clone(), within: within.clone(), job, cancel });
-        self.shared.staff(&mut q);
+        self.shared.push(page, from, within, job);
+    }
+
+    /// What a worker calls when it has something for the pages of the tab.
+    pub(crate) fn waker(&self, page: u64) -> Arc<dyn Fn() + Send + Sync> {
+        let shared = self.shared.clone();
+        Arc::new(move || {
+            if shared.tx.send(Event { page, done: Done::Mail }).is_ok() {
+                (shared.wake)();
+            }
+        })
+    }
+
+    /// The network for a worker started by the page at `from`.
+    pub(crate) fn net(&self, from: &Url, within: &Arc<[Url]>, worker: &Url) -> Arc<dyn Net> {
+        Arc::new(Line::new(self.shared.clone(), from, within, worker))
+    }
+
+    /// Sends an event at once, from any thread.
+    pub(crate) fn teller(&self, page: u64, done: impl Fn() -> Done + Send + Sync + 'static) -> impl Fn() + Send + Sync + 'static {
+        let (tx, shared) = (self.shared.tx.clone(), Arc::downgrade(&self.shared));
+        move || {
+            if tx.send(Event { page, done: done() }).is_ok()
+                && let Some(s) = shared.upgrade()
+            {
+                (s.wake)();
+            }
+        }
+    }
+
+    /// Fetches a film piece by piece. Whoever reads slowly also receives slowly, because writing to the sink waits.
+    pub(crate) fn stream(&self, request: Request) -> stream::Fetch {
+        let shared = Arc::downgrade(&self.shared);
+        Arc::new(move |from, cancel, sink| {
+            let gone = || std::io::Error::other("the browser is closing");
+            let shared = shared.upgrade().ok_or_else(gone)?;
+            let client = &shared.client;
+            if request.url.scheme == "file" {
+                let file = std::fs::File::open(String::from_utf8_lossy(&rf_net::percent_decode(&request.url.path)).as_ref())?;
+                return pour(file, from, cancel, sink);
+            }
+            let mut request = request.clone();
+            // Without the start of the range some servers never tell that they know ranges.
+            request.headers = vec![("Range".into(), format!("bytes={from}-")), ("Accept-Encoding".into(), "identity".into()), ("Accept".into(), "*/*".into())];
+            // The sink has to be owned by the request, so the pieces come through a cell.
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Piece>(2);
+            std::thread::scope(|scope| {
+                let answer = std::thread::Builder::new().stack_size(512 << 10).spawn_scoped(scope, || {
+                    let tx = tx;
+                    let r = client.save(request, cancel, &mut |_, status, headers| {
+                        if status >= 400 {
+                            return None;
+                        }
+                        _ = tx.send(Piece::Head(head(status, headers, from)));
+                        Some(Sink::File(Box::new(Pipe(tx.clone()))))
+                    })?;
+                    if r.status < 400 { Ok(()) } else { Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("the server answered with status {}", r.status))) }
+                })?;
+                for piece in &rx {
+                    let go = match &piece {
+                        Piece::Head((from, size)) => sink(Part::Head { from: *from, size: *size }),
+                        Piece::Data(d) => sink(Part::Data(d)),
+                    };
+                    if !go {
+                        cancel.cancel();
+                        break;
+                    }
+                }
+                drop(rx);
+                answer.join().unwrap_or_else(|_| Err(std::io::Error::other("the request broke off")))
+            })
+        })
     }
 
     /// Wysyła zdarzenie po czasie `delay`.
@@ -339,7 +408,67 @@ impl Loader {
     }
 }
 
+/// The network of one worker. Its requests have a page number of their own, so they end with it and not with the page.
+struct Line {
+    shared: Arc<Shared>,
+    page: u64,
+    from: Url,
+    within: Arc<[Url]>,
+}
+
+impl Line {
+    fn new(shared: Arc<Shared>, from: &Url, within: &Arc<[Url]>, worker: &Url) -> Line {
+        // A script from `blob:` speaks for the page that made it.
+        let from = if worker.is_http() { worker } else { from };
+        Line { shared, page: crate::page::number(), from: from.clone(), within: within.clone() }
+    }
+}
+
+impl Net for Line {
+    fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>) {
+        if !(f.url.is_http() || f.url.scheme == "data" || f.url.scheme == "file" && self.from.scheme == "file") {
+            return done(Err("Failed to fetch".into()));
+        }
+        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: self.within.clone(), ..Request::part(f.url, &self.from) };
+        self.shared.push(self.page, &self.from, &self.within, Job::Direct { id: f.id, request, done });
+    }
+    fn abort(&self, id: u64) {
+        self.shared.abort(self.page, id);
+    }
+    fn fork(&self, worker: &Url) -> Arc<dyn Net> {
+        Arc::new(Line::new(self.shared.clone(), &self.from, &self.within, worker))
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.shared.cancel(self.page);
+    }
+}
+
 impl Shared {
+    /// Drops the work of a page: what waits disappears and running downloads are interrupted. Their results won't come.
+    fn cancel(&self, page: u64) {
+        let mut q = self.queue.lock().unwrap();
+        q.forget(page);
+        let cancel = q.pages.remove(&page);
+        drop(q);
+        cancel.iter().for_each(|c| c.cancel());
+    }
+
+    /// Drops a request of a script, unless it has gone out.
+    fn abort(&self, page: u64, fetch: u64) {
+        self.queue.lock().unwrap().urgent.retain(|t| t.page != page || !matches!(t.job, Job::Fetch { id, .. } | Job::Direct { id, .. } if id == fetch));
+    }
+
+    /// `from` is the address of the page that asks, and `within` those of the pages it is embedded in.
+    fn push(self: &Arc<Self>, page: u64, from: &Url, within: &Arc<[Url]>, job: Job) {
+        let mut q = self.queue.lock().unwrap();
+        let cancel = q.pages.entry(page).or_default().clone();
+        q.put(Task { page, from: from.clone(), within: within.clone(), job, cancel });
+        self.staff(&mut q);
+    }
+
     fn pick(&self, q: &Queue) -> Option<Pick> {
         q.pick(|url| self.client.many(url))
     }
@@ -464,6 +593,13 @@ impl Shared {
                 Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
             Job::Fetch { id, request, .. } => Done::Fetch { id, reply: self.client.send(request, &cancel).map_err(|e| e.to_string()) },
+            Job::Direct { request, done, .. } => {
+                let reply = self.client.send(request, &cancel).map_err(|e| e.to_string());
+                if !cancel.cancelled() {
+                    done(reply);
+                }
+                return None;
+            }
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, cors) => {
                 let r = send(Request { rank: Rank::Late, cors, ..part(url.clone()) });
@@ -484,6 +620,69 @@ impl Shared {
             }
         })
     }
+}
+
+/// A part of a film on its way from the thread that receives it.
+enum Piece {
+    Head((u64, Option<u64>)),
+    Data(Vec<u8>),
+}
+
+struct Pipe(std::sync::mpsc::SyncSender<Piece>);
+
+impl std::io::Write for Pipe {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.send(Piece::Data(bytes.to_vec())).map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Where the answer starts and how long the whole file is. A server that knows no ranges sends everything from the start.
+fn head(status: u16, headers: &[(String, String)], wanted: u64) -> (u64, Option<u64>) {
+    let get = |name: &str| headers.iter().find(|h| h.0.eq_ignore_ascii_case(name)).map(|h| h.1.trim());
+    if status != 206 {
+        return (0, get("content-length").and_then(|l| l.parse().ok()));
+    }
+    let range = get("content-range").and_then(|r| r.strip_prefix("bytes")?.trim().split_once('/'));
+    let from = range.and_then(|r| r.0.split('-').next()?.trim().parse().ok()).unwrap_or(wanted);
+    (from, range.and_then(|r| r.1.trim().parse().ok()))
+}
+
+/// A film from the disk.
+fn pour(mut file: std::fs::File, from: u64, cancel: &Cancel, sink: &mut dyn FnMut(Part) -> bool) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    file.seek(SeekFrom::Start(from))?;
+    let mut block = vec![0; 64 << 10];
+    let mut go = sink(Part::Head { from, size: Some(meta.len()) });
+    while go && !cancel.cancelled() {
+        match file.read(&mut block)? {
+            0 => break,
+            n => go = sink(Part::Data(&block[..n])),
+        }
+    }
+    Ok(())
+}
+
+/// Film whose bytes are already here, such as one made by a script.
+pub(crate) fn kept(data: Arc<[u8]>) -> stream::Fetch {
+    Arc::new(move |from, cancel, sink| {
+        let mut go = sink(Part::Head { from, size: Some(data.len() as u64) });
+        for part in data.get(from as usize..).unwrap_or_default().chunks(64 << 10) {
+            if !go || cancel.cancelled() {
+                break;
+            }
+            go = sink(Part::Data(part));
+        }
+        Ok(())
+    })
 }
 
 /// Collects a page that is just arriving and orders the files it mentions.

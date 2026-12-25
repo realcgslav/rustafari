@@ -2,6 +2,7 @@
 
 use crate::{
     effect::Effect,
+    film::Player,
     list::Matrix,
     path::{Path, Stroke},
     photo::Photo,
@@ -26,6 +27,9 @@ pub enum Picture {
     /// Strona osadzona w ramce o tym numerze.
     Frame(u64),
     Canvas(Rc<Surface>),
+    Film(Rc<Player>),
+    /// The controls of a film, above its picture.
+    Controls(Rc<Player>),
     /// The place of a picture that is still on its way: the box, its content area and its shape. [`crate::List::place`] fills it.
     Wait(Rc<(rf_layout::Id, Rect, Shape)>),
 }
@@ -35,7 +39,8 @@ impl Picture {
         match self {
             Picture::Photo(p) => Natural::fixed(p.w as f32, p.h as f32),
             Picture::Scene(s) => s.natural,
-            Picture::Frame(_) | Picture::Wait(_) => Natural::default(),
+            Picture::Frame(_) | Picture::Wait(_) | Picture::Controls(_) => Natural::default(),
+            Picture::Film(f) => f.natural(),
             Picture::Canvas(c) => Natural::fixed(c.w as f32, c.h as f32),
         }
     }

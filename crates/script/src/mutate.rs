@@ -3,7 +3,7 @@
 use crate::{
     chunks, events, frames,
     host::{Change, Note},
-    lists, scripts,
+    lists, media, scripts,
     world::{R, as_node, dom_err, top, world, wrap, wrap_opt},
 };
 use rf_dom::{Document, FastMap, NodeData, NodeId, Ns};
@@ -617,6 +617,7 @@ fn joined(vm: &mut Vm, list: &[NodeId]) -> R<()> {
     let custom = !w.reactions.borrow().defs.is_empty();
     let mut special = Vec::new();
     let mut hosts = Vec::new();
+    let mut films = Vec::new();
     let mut elements = Vec::new();
     w.doc(|d| {
         for &root in list {
@@ -630,6 +631,7 @@ fn joined(vm: &mut Vm, list: &[NodeId]) -> R<()> {
                 if frames::is_host(d, n) {
                     hosts.push(n);
                 }
+                films.extend(media::film_of(d, n));
                 if custom {
                     elements.push(n);
                 }
@@ -653,6 +655,7 @@ fn joined(vm: &mut Vm, list: &[NodeId]) -> R<()> {
             scripts::prepare(vm, n)?;
         }
     }
+    films.into_iter().for_each(|n| media::found(&w, n));
     for n in hosts {
         // Zdarzenie poprzedniej ramki mogło wyjąć następną.
         if w.doc(|d| d.is_connected(n)) {
@@ -671,6 +674,8 @@ pub(crate) fn parsed(vm: &mut Vm, nodes: Vec<NodeId>) -> R<()> {
     for n in hosts {
         frames::embed(vm, n, None)?;
     }
+    let films: Vec<NodeId> = w.doc(|d| nodes.iter().filter_map(|&n| media::film_of(d, n)).filter(|&n| d.is_connected(n)).collect());
+    films.into_iter().for_each(|n| media::found(&w, n));
     if !watched && !custom {
         return Ok(());
     }
@@ -721,6 +726,9 @@ fn take(vm: &mut Vm, n: NodeId, tell: bool) -> R<()> {
     if w.framed.get() {
         let hosts: Vec<NodeId> = w.doc(|d| std::iter::once(n).chain(d.all_descendants(n)).filter(|&n| frames::is_host(d, n)).collect());
         hosts.into_iter().for_each(|n| w.host.borrow_mut().unembed(n));
+    }
+    if w.films.get() {
+        media::left(&w, n);
     }
     let gone = |f: Option<NodeId>| f.is_some_and(|f| !w.doc(|d| d.is_connected(f)));
     let focus = w.host.borrow().focus();
@@ -785,6 +793,8 @@ pub(crate) fn set_attr_full(vm: &mut Vm, n: NodeId, ns: Option<&str>, name: &str
         ("script", "src") if value.is_some() && w.doc(|d| d.is_connected(n)) => scripts::prepare(vm, n)?,
         ("iframe" | "frame", "src" | "srcdoc" | "name" | "sandbox" | "loading" | "scrolling") | ("object", "data" | "type" | "name") | ("embed", "src" | "type" | "name") if w.doc(|d| d.is_connected(n)) => frames::embed(vm, n, Some(name))?,
         ("canvas", "width" | "height") => crate::canvas::resized(vm, n),
+        ("video" | "audio", "src") if value.is_some() => media::ask(&w, n, crate::Play::Load),
+        ("source", "src") if value.is_some() => w.doc(|d| media::film_of(d, n)).into_iter().for_each(|n| media::found(&w, n)),
         ("img", "src" | "srcset" | "crossorigin") => scripts::image_changed(vm, n),
         _ => {}
     }

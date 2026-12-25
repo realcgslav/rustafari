@@ -18,6 +18,7 @@ const SIZE: (usize, usize) = (800, 600);
 const CHROME: usize = 87;
 
 fn main() {
+    rf_media::decoder::serve_if_asked();
     let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     let [work, files @ ..] = &args[..] else { panic!("użycie: obok KATALOG_ROBOCZY PLIKI...") };
     std::fs::create_dir_all(work).expect("katalog roboczy");

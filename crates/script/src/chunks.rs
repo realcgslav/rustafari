@@ -1,7 +1,7 @@
 //! Interfejsy napisane w JavaScripcie. Plik wczytuje się przy pierwszym użyciu czegokolwiek z niego.
 
 use crate::{
-    motion, window,
+    media, motion, window,
     world::{R, world},
 };
 use rf_js::{Args, INTERNAL, Value, Vm};
@@ -22,13 +22,18 @@ macro_rules! chunk {
 }
 
 static CHUNKS: &[Chunk] = &[
+    chunk!(
+        "media.js",
+        "TimeRanges MediaError TextTrack TextTrackList",
+        "mediaRanges mediaError mediaTracks mediaTrackOf mediaAddTrack mediaPlay mediaEvent mediaQuality requestFullscreen exitFullscreen"
+    ),
     chunk!("core.js", "DOMException AbortController AbortSignal MutationRecord MutationObserver customElements CustomElementRegistry ElementInternals", "attachInternals parseJSON"),
     chunk!(
         "geometry.js",
         "DOMRectReadOnly DOMRect DOMRectList DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix IntersectionObserver IntersectionObserverEntry ResizeObserver ResizeObserverEntry ResizeObserverSize",
         "rectList svgMatrix layoutTick"
     ),
-    chunk!("location.js", "URL URLSearchParams Location history History", "location hyperlink navigate historyStep importMap importResolve"),
+    chunk!("location.js", "URL URLSearchParams Location history History", "uuid location hyperlink navigate historyStep importMap importResolve"),
     chunk!("console.js", "", "inspect"),
     chunk!(
         "window.js",
@@ -43,6 +48,7 @@ Notification Image Audio Option",
         "timeline animate getAnimations motionTick motionEvents"
     ),
     chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles formData blobBytes blobPage blobData blobType blobOf base64"),
+    chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
     chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer XPathResult", "moved createRange selection highlights createTreeWalker createNodeIterator"),
     chunk!(
@@ -55,7 +61,7 @@ FontFace FontFaceSet",
         "forms.js",
         "ValidityState",
         "validity validationMessage willValidate checkValidity reportValidity setCustomValidity valueAsNumber setValueAsNumber valueAsDate setValueAsDate stepUp stepDown dataList showDialog showModal closeDialog returnValue \
-setReturnValue showPopover hidePopover togglePopover invokeTarget mediaPlay mediaState canPlayType progressPosition decodeImage"
+setReturnValue showPopover hidePopover togglePopover invokeTarget progressPosition decodeImage"
     ),
 ];
 
@@ -104,7 +110,7 @@ pub(crate) fn forward(vm: &mut Vm, a: Args, name: &str) -> R {
 /// Obiekt `$`: to, czego pliki JS nie zrobią same.
 fn primitives(vm: &mut Vm) -> Value {
     let o = vm.object();
-    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES) {
+    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(media::PRIMITIVES) {
         vm.add_method(o, name, len, f);
     }
     let f = vm.native_fn("use", 1, |vm, a| {

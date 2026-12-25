@@ -1849,6 +1849,167 @@ bbc.com got no better in its rare long stops: 605 ms in one round, and in an ear
 
 **What is left.** Layout, a step of the garbage collector, parsing and long native calls such as `querySelectorAll` can't be interrupted, and they make up the worst waits. While a script runs, the keyboard doesn't scroll and the page isn't told about the wheel. A canvas that covers the window behind everything, like the snow on wp.pl, still repaints the whole window in every frame.
 
+## 100. Web Workers: a thread with its own engine for a quarter of a megabyte
+
+**The question.** Pages that move their work to a worker didn't work at all: the Prettier playground stayed at "Loading…". The usual way costs a lot: an idle worker takes 2.5 MB in Chromium and 1.4 MB in Firefox.
+
+**What was done.**
+
+- *A worker is a thread with its own script engine and loop.* Its environment is the one of a page with other names and an empty document, so there is one implementation of timers, `fetch`, `Blob` and events. What a worker doesn't use isn't loaded into it, as in a page.
+- *A message is taken apart into plain data* that belongs to no engine, and put together by the receiver. `structuredClone`, ports, windows and workers use the same code.
+- *A port knows where its other end is.* Within one tab a message goes straight to the queue of the receiver, and between threads through a box with a lock. Only the first message in an empty box wakes the receiver, which then takes all of them.
+- *The network goes past the page.* A worker asks the loader directly, so a page busy with a script doesn't hold up the requests of its workers.
+- *A page without workers pays nothing:* 44.4 million instructions for a small page before and now, and 25.2 to 25.9 MB in both builds.
+
+**Measured** on the same computer, with other work running on it. Chromium 159 and Firefox ran without a window, ours through `--drive`.
+
+| | Rustafari | Chromium | Firefox |
+|---|---|---|---|
+| Memory for each of 100 idle workers | 0.24 MB | 2.5 MB | 1.4 MB |
+| 100 workers started and answering | 46, 51 ms | 572, 675 ms | 535, 504 ms |
+| One worker started and answering | 8, 11 ms | 61 ms | 330 ms |
+| A short message there and back | 78, 81 µs | 183 µs | 326 µs |
+| 50,000 small objects there and back | 235, 236 ms | 323 ms | 372 ms |
+| `structuredClone` of the same, median of 20 | 148 to 152 ms | 147 ms | 194 ms |
+
+The times of the other two come from single runs, and the load of the computer changed between runs, so only the large differences mean something. The memory was measured twice for each browser, with the same result within 15 MB for the whole browser.
+
+**Tests.** WPT `workers`: 792 of 1105 subtests, `webmessaging`: 280 of 308. Most of the missing ones in `workers` need `SharedWorker`. Among live pages the Prettier playground now formats code, and the Ace and Monaco editors run their workers.
+
+**Found on the way.**
+
+- Arrays that came out of `structuredClone` kept their elements as named properties, so every later use of them was slow. Now they are ordinary dense arrays. The copying itself got little quicker: the whole test page takes 9% fewer instructions, and its time is the same.
+- `watch` of the window driver slept through everything that came from the background. The first measurements gave 2 ms for a message there and back, and one start of 20 workers took over a second. Both were errors of the tool, not of the browser.
+
+**What doesn't work.** `SharedWorker`, `OffscreenCanvas` and `ImageBitmap` in a worker (sending one throws `DataCloneError`), and `requestAnimationFrame` there. The PDF.js viewer starts, but needs `ReadableStream`, which comes next.
+
+**What got worse:** the program grew by 210 KB.
+
+## 101. Video and sound
+
+Until now `<video>` and `<audio>` did nothing. Now they play: MP4, WebM, MP3, Ogg, FLAC and WAV, with our own controls, full screen and `HTMLMediaElement`.
+
+**Where decoders come from.** Measured before choosing, start of the decoder only:
+
+| | Time | Memory | What is missing |
+|---|---:|---:|---|
+| FFmpeg of the system, opened at run time | 60 to 73 ms | 6.6 MB, 3.7 of it dirty | Nothing on a system that has it |
+| dav1d, openh264, opus and vpx | about 4 ms | 0.6 MB | AAC, MP3 and Vorbis, and four interfaces in C to keep up |
+
+FFmpeg was chosen. No decoder is linked in, so the program carries neither their code nor their patents, and a page without a film never opens the library. Without FFmpeg the film says "FFmpeg is needed to play this".
+
+**Decoding happens in another process.** Decoders are where browsers have been broken into most often. The browser starts itself once more, opens the libraries, and then closes itself in: no files, no network, no new programs, no executable memory (seccomp, `no_new_privs`, limits). Containers are read in safe Rust in the browser, so the decoder gets packets, never a file. A crash costs one film. The walls exist on Linux x86-64 and ARM64. On ARM64 they have not been run.
+
+**Picture.** libswscale took 11 to 20 ms for one 1080p picture, or 1.9 ms with blocky colours. Our own conversion with scaling takes 2.1 to 4.5 ms and keeps the colours smooth. The decoder makes the picture in the size it has on the screen, and none for a film out of sight.
+
+**Sound.** The PulseAudio protocol spoken directly, which PipeWire understands too, without a library. The sound card's clock leads and pictures follow it. Measured with a flash and a beep on a silent device: 5 to 12 ms apart, 25 to 29 ms at the first beep. Only a real window may make sounds, so no test and no screenshot can be heard.
+
+**Next to the others.** The same muted file and page, without windows, decoded by the processor, whole process trees, release build, a computer shared with other work. The middle one of three runs:
+
+| | Rustafari | Chromium | Firefox |
+|---|---:|---:|---:|
+| 720p30 H.264, part of a core | 45% | 20% | 66% |
+| 720p30 VP9 | 44% | 30% | 95% |
+| 720p30 AV1 | 43% | 25% | 98% |
+| 1080p60 H.264 | 164% | 82% | 120% |
+| Memory (PSS), 720p H.264 | 112 MB | 473 MB | 728 MB |
+| Memory (PSS), 1080p60 | 181 MB | 526 MB | 762 MB |
+| Dropped of 480, 1080p60 | 0 | 0 | 0 |
+| `playing` after `play()` | 1 to 8 ms | 1 to 8 ms | 0 to 1 ms |
+| First counted picture after `play()` | 30 to 62 ms | 3 to 20 ms | 46 to 180 ms |
+
+**We need a quarter of the memory and twice Chromium's processor time.** Decoding itself is less than half of ours at 1080p60. The rest is moving pictures: out of the decoder, into the page, into the frame, into the window, each time 8 MB, and painting uses six threads that mostly wait for the same memory. With one painting thread the same film took 129 to 144% instead of 172%, but that number of threads also decides how fast heavy pages paint, so it stayed. The way out is to give the picture to the graphics card without going through the page's painting. When the computer was overloaded (load 24 to 33), one of three runs dropped 131 of 480 pictures. Chromium dropped 51 then and Firefox 92.
+
+In a real window the others also decode with the graphics card, so there the difference will be larger. None of the three pays here for showing the picture in a window.
+
+A page with a paused film draws nothing.
+
+**What it costs pages without films:** a blank page 24.3 → 24.5 million instructions and 21.2 → 22.6 MB at the peak, the program 28.9 → 29.7 MB. The saved GitHub page has two films nobody plays. It went from 3.89 to 4.55 billion instructions (17% more) and from 68 to 75 MB. At first it was 6.09 billion: now only a film near the screen gets a decoder, and that one only what the first picture needs.
+
+**Mistakes found by measuring**
+
+- Under load every third page lost a film. A change of size was written into the middle of a packet on its way to the decoder. One lock for a whole message: 60 of 60 pages, against 28 of 40.
+- HTTP/2: the arrival of headers didn't wake the request. Small files never showed it, because their end did. A film of 96 MB never started, and a large download piled up in memory first. This was in the network layer from before.
+- Controls drawn at the exact time caused another frame, and that one another: 70 frames a second for a film of 30. Their line moves ten times a second now.
+- `object-fit` of a film was `fill`, so a film in a box of another shape was stretched. Browsers use `contain`.
+- The `load` event didn't wait for the first picture, so a page could be drawn without it.
+
+- The first comparison said 12% of a core for 720p, half of Chromium. It was false: the clock ran, `currentTime` and the counters moved, and the picture on the screen stood still. A film started more than a moment after its first picture was taken for one out of sight. Only comparing two screenshots showed it, and now a test does that.
+- Packets over 100 KB were added to the queue with their size and taken off as one. A film of 80 Mbit/s stopped for good after 3 seconds.
+- Every message from a film also drew the browser's bar anew.
+
+**What did not work:** killing the decoder with the parent (`PDEATHSIG`) killed it when the *thread* that had started it ended. libswscale, as above.
+
+**What is left:** Media Source Extensions, so YouTube, Twitch and most portals' players still don't play. Decoding on the graphics card. Films on canvas and `requestVideoFrameCallback`. Subtitles exist for scripts, but aren't fetched or shown. HDR films have wrong colours. No ALSA without PulseAudio or PipeWire, and no Windows: sockets, shared memory and the walls are for Linux. `canPlayType` guesses until the first film has been played.
+
+## 102. Styles: a change restyles only what it could concern
+
+On wp.pl and gazeta.pl a small change cost 80 to 120 ms of styles, and a sheet added by a script over 300 ms. The question was first why so many elements were looked at, then what each of them costs.
+
+**Why so many (temporary counters, live pages):**
+
+| cause | what it did |
+|---|---|
+| any new or changed sheet, also one `insertRule` of a CSS-in-JS library | threw away every finished style |
+| one element appended to `<body>` | restyled 2,640 elements, because `:not([hidden]) ~ :not([hidden])` and `:nth-child()` can end anywhere |
+| `:has()` anywhere on the page | the whole page again after each parsed piece |
+| an inherited value changed | the rules matched again for every descendant |
+| Tailwind's `*, ::before, ::after { --tw-…: … }` | about 50 variables and two invisible pseudo-elements worked out for each element |
+
+Matching takes about 3 µs an element. Building the style took 60 to 70 µs, so remembering styles was worth more than faster matching.
+
+**Where others stand.** Blink and Stylo keep sets of names for invalidation: a rule that ends with `.b` concerns everything with that class. That says nothing about a selector that ends with `:not([hidden])`, and Tailwind's do.
+
+**What is there now:**
+
+- After a change of the document the whole selector is matched, in three values: no, maybe, yes (`doubt.rs`). Only the names and lists of children that really changed are "maybe". A certain "no" was "no" before as well, so the element keeps its style. No sets to keep in memory.
+- Sheets are compared rule by rule, once per layout. Only elements that the added and removed rules reach are matched again. `@property`, `@counter-style` and a new order of layers still restyle the whole page.
+- A style that comes out equal keeps its old object, so nothing below it is touched. An element remembers its rules, so an inherited value doesn't match them again.
+- `::before` and `::after` without content are not computed. An SVG picture is built again only when something in it changed.
+
+**Layouts, release builds in turns, dialogs removed by a script, median of 5 (load average 9 to 22).** "Before" is 4263415. A layout here is everything: styles, boxes, positions and the display list.
+
+| | until `load`, ms | after `load`, ms | longest after `load`, ms |
+|---|---:|---:|---:|
+| wp.pl | 1559 → 785 | 1578 → 564 | 300 → 119 |
+| gazeta.pl | 1871 → 857 | 258 → 142 | 100 → 26 |
+| Wikipedia ("Polska") | 2672 → 1702 | none | none |
+
+Styles alone, `pomiar` with counters, one run each: wp.pl 883 → 141 ms until `load` and 807 → 109 ms after it, gazeta.pl 570 → 236 ms and 56 → 14 ms. "Before" there is 3361f33, so it lacks the shared sets of variables that came from `main` in the meantime.
+
+**The aim, no restyle over 8 ms after a small change:** 1 of 62 on wp.pl was longer (58 ms, a sheet that registers new `@property` names) and 0 of 21 on gazeta.pl. The others took at most 5 ms.
+
+**The `load` event, ms.** wp.pl was measured in two rounds of pairs, 12 and 14: 1800 → 1384 and 3259 → 2693. The other rows are medians of 5 with Chromium in turns with "after"; "before" ran a few minutes earlier, so its column is only a hint.
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| wp.pl | 1786 | 2091 | 1675 |
+| gazeta.pl | 4840 | 3738 | 1307 |
+| Wikipedia | 3638 | 3198 | 1302 |
+| GitHub | 2721 | 1632 | 1144 |
+| MDN | 470 | 362 | 430 |
+
+MDN is ahead of Chromium, the other four are behind. The wp.pl row contradicts the pairs, which shows how much a run a few minutes apart is worth.
+
+**Instructions and peak memory, median of 3:**
+
+| | instructions, millions | peak, MB |
+|---|---:|---:|
+| Wikipedia | 12,175 → 9,375 | 131.0 → 128.4 |
+| GitHub | 8,377 → 8,028 | 109.9 → 112.0 |
+| MDN | 1,551 → 1,273 | 48.4 → 47.1 |
+| wp.pl | 22,893 → 20,022 | 113.4 → 111.9 |
+
+**Tests.** Random changes of documents and sheets, each compared with a page styled from nothing: about 160 seeds of up to 300 rounds without a wrong style. They found an older bug: `attr(data-x)` in `::before` stayed old when a sibling selector mentioned `data-x`. WPT CSS: nothing broken; the script tests for selectors, CSSOM, variables, nesting and shadow DOM are the same as before.
+
+**What did not work, and what is left:**
+
+- The peak on GitHub is 2% higher.
+- Sharing sets of variables was built here too, but `main` got the same idea first. That one stayed.
+- A sheet with new `@property` names still restyles the whole page. Before the first picture every sheet does.
+- The longest stops are now the display list, built whole after each layout.
+- wp.pl blurs everything behind its consent dialog. A frame costs 200 to 300 ms as long as it is open, before and after this change. A script that only removes the dialog leaves the blur, so scrolling measured that way is wrong. With the blur off a frame takes 8 to 10 ms.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

@@ -52,6 +52,8 @@ pub struct Request {
     pub navigation: bool,
     /// Tryb CORS, w którym obcy serwer musi się zgodzić na użycie odpowiedzi. Tak działają fonty i `fetch()`.
     pub cors: bool,
+    /// Only the server asked may answer: a redirect to another one is an error, and that one learns nothing.
+    pub stay: bool,
     /// Pyta serwer także wtedy, gdy zapisana odpowiedź jest świeża.
     pub reload: bool,
     pub rank: Rank,
@@ -75,7 +77,7 @@ pub enum Rank {
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, stay: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
     }
 }
 
@@ -389,6 +391,7 @@ impl Client {
             }
             let target = r.header("location").filter(|_| moved(r.status)).and_then(|l| req.url.join(l));
             match target {
+                Some(t) if req.stay && t.origin() != req.url.origin() => return Err(bad("a redirect to another server")),
                 // Strona z sieci nie może przekierować do pliku na dysku.
                 Some(t) if t.is_http() => {
                     let fragment = t.fragment.clone().or(req.url.fragment.take());
@@ -1076,6 +1079,25 @@ mod tests {
             assert_eq!(r.is_ok(), ok, "{allow}");
             assert!(server.join().unwrap()[0].contains("Origin: https://strona.pl\r\n"));
         }
+    }
+
+    #[test]
+    fn a_request_that_stays_on_its_server() {
+        let (far, other) = serve(vec![answer("200 OK", "", "far")]);
+        let (port, server) = serve(vec![
+            answer("302 x", "Location: /b\r\n", ""),
+            answer("200 OK", "", "near"),
+            answer("302 x", &format!("Location: http://127.0.0.1:{far}/\r\n"), ""),
+            answer("302 x", "Location: data:text/javascript,1\r\n", ""),
+        ]);
+        let get = |path| Client::default().send(Request { stay: true, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default());
+        assert_eq!(&*get("/a").unwrap().body, b"near");
+        assert!(get("/far").is_err() && get("/data").is_err());
+        server.join().unwrap();
+        // The other server is asked only now.
+        assert!(Client::default().get(&url(far, "/own")).is_ok());
+        let asked = other.join().unwrap();
+        assert!(asked.len() == 1 && asked[0].starts_with("GET /own "));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::{
     canvas, chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url,
     host::Travel,
     iface::{Attr, Method},
-    mutate, serialize,
+    messages, mutate, serialize, worker,
     world::{R, World, arg_text, as_node, dom_err, part, world, wrap, wrap_opt},
 };
 use rf_dom::{FastMap, NodeId};
@@ -48,12 +48,18 @@ impl HostClass for Names {
 }
 
 pub(crate) fn setup(vm: &mut Vm) {
-    let (_, proto) = iface::get(vm, iface::index("Window"));
+    dress(vm, "Window", "Window");
+}
+
+/// Makes the global object one of interface `class`. The object which makes names on demand comes after `base`.
+pub(crate) fn dress(vm: &mut Vm, class: &str, base: &str) {
+    let (_, proto) = iface::get(vm, iface::index(base));
     let (_, target) = iface::get(vm, iface::index("EventTarget"));
     let names = vm.new_host_object(Rc::new(Names), target, Box::new(()));
     vm.set_prototype(proto, Some(names));
     let g = vm.global();
-    vm.set_prototype(g, Some(proto));
+    let (_, own) = iface::get(vm, iface::index(class));
+    vm.set_prototype(g, Some(own));
 }
 
 /// Tworzy w oknie właściwość o podanej nazwie, jeśli należy ona do przeglądarki.
@@ -63,14 +69,19 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
     if world(vm).made.borrow().contains(&key) {
         return Ok(false);
     }
-    if let Some(&(name, get, set)) = ATTRS.iter().find(|a| a.0 == name) {
-        if set.is_some() || FIXED.contains(&name) {
+    let (attrs, methods) = match worker::names(world(vm).worker.get().is_some(), name) {
+        Some(own) => own,
+        None => return Ok(false),
+    };
+    if let Some(&(name, get, set)) = attrs.iter().chain(ATTRS).find(|a| a.0 == name) {
+        let fixed = FIXED.contains(&name) || name == "self" && world(vm).worker.get().is_some();
+        if set.is_some() || fixed {
             vm.add_accessor(g, name, get, set);
         } else {
             let data = [vm.string(name)];
             vm.add_accessor_with(g, name, get, Some(replace), &data);
         }
-    } else if let Some(&(name, len, f)) = METHODS.iter().find(|m| m.0 == name) {
+    } else if let Some(&(name, len, f)) = methods.iter().chain(METHODS).find(|m| m.0 == name) {
         vm.add_method(g, name, len, f);
     } else if let Some(kind) = name.strip_prefix("on").filter(|k| events::is_window_event(k)) {
         events::define(vm, g, kind);
@@ -103,7 +114,7 @@ fn replace(vm: &mut Vm, a: Args) -> R {
 }
 
 /// Tych strona nie może podmienić.
-const FIXED: &[&str] = &["window", "document", "top"];
+const FIXED: &[&str] = &["window", "document", "top", "location"];
 
 fn window(vm: &mut Vm, _: Args) -> R {
     Ok(vm.global().into())
@@ -267,7 +278,7 @@ const METHODS: &[Method] = &[
     ("cancelAnimationFrame", 1, timers::cancel_frame), ("webkitRequestAnimationFrame", 1, timers::request_frame), ("webkitCancelAnimationFrame", 1, timers::cancel_frame), ("queueMicrotask", 1, microtask),
     ("getComputedStyle", 1, style::get_computed), ("scroll", 0, scroll_to), ("scrollTo", 0, scroll_to), ("scrollBy", 0, scroll_by), ("alert", 0, alert), ("confirm", 0, confirm), ("prompt", 0, prompt), ("open", 0, open),
     ("close", 0, stop), ("stop", 0, stop), ("focus", 0, frames::focus), ("blur", 0, stop), ("print", 0, stop), ("moveTo", 0, stop), ("moveBy", 0, stop), ("resizeTo", 0, stop), ("resizeBy", 0, stop),
-    ("postMessage", 1, frames::post_message), ("structuredClone", 1, frames::structured_clone), ("getSelection", 0, document::get_selection), ("atob", 1, atob), ("btoa", 1, btoa), ("captureEvents", 0, nothing), ("releaseEvents", 0, nothing),
+    ("postMessage", 1, messages::post_message), ("structuredClone", 1, messages::structured_clone), ("getSelection", 0, document::get_selection), ("atob", 1, atob), ("btoa", 1, btoa), ("captureEvents", 0, nothing), ("releaseEvents", 0, nothing),
 ];
 
 fn atob(vm: &mut Vm, a: Args) -> R {
@@ -697,7 +708,8 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
-    ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),
-    ("clone", 0, frames::structured_clone), ("live", 0, live), ("unsaved", 0, unsaved), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
+    ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),
+    ("worker", 0, worker::begin), ("workerStop", 0, worker::terminate), ("workerReady", 0, worker::ready), ("wait", 0, worker::wait), ("shareBlob", 0, worker::share_blob), ("sharedBlob", 0, worker::shared_blob),
+    ("clone", 0, messages::structured_clone), ("live", 0, live), ("unsaved", 0, unsaved), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
     ("contextTake", 0, canvas::context_take), ("canvasBytes", 0, canvas::encode), ("openImage", 0, canvas::open), ("fontsReady", 0, canvas::fonts_ready), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
 ];

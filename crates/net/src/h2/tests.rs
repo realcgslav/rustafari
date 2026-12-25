@@ -306,6 +306,33 @@ fn zapis_prosto_do_celu() {
     assert_eq!(c.get(&url(port, "/duze")).unwrap().body.len(), 40 << 20);
 }
 
+/// A film may take minutes to come. Its first bytes are wanted at once, not when all of it is here.
+#[test]
+fn content_goes_out_as_it_comes() {
+    let (got, first) = channel();
+    let first = Mutex::new(first);
+    let port = serve(move |_, s| {
+        let (id, ..) = s.request().unwrap();
+        s.head(id, 0, &[(":status", "200"), ("content-length", "6")]);
+        s.send(kind::DATA, 0, id, b"abc");
+        // The rest only after the first part has arrived.
+        first.lock().unwrap().recv_timeout(Duration::from_secs(5)).expect("nothing came before the end");
+        s.send(kind::DATA, END_STREAM, id, b"def");
+    });
+    struct Tell(std::sync::mpsc::Sender<()>);
+    impl Write for Tell {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            _ = self.0.send(());
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let r = client().save(url(port, "/").into(), &Cancel::default(), &mut |_, _, _| Some(Sink::File(Box::new(Tell(got.clone())))));
+    assert!(r.unwrap().body.is_empty());
+}
+
 #[test]
 fn ponawianie() {
     // Serwer odmawia pierwszego żądania, a potem kończy połączenie przed drugim. Oba są bezpieczne do ponowienia.

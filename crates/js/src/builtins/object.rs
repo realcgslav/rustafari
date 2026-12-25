@@ -466,7 +466,7 @@ fn integrity(vm: &mut Vm, a: Args, freeze: bool) -> JsResult {
 }
 impl Vm {
     /// Freezes an object or, with `freeze == false`, only seals it.
-    pub(crate) fn freeze(&mut self, o: ObjId, freeze: bool) -> JsResult<()> {
+    pub fn freeze(&mut self, o: ObjId, freeze: bool) -> JsResult<()> {
         if freeze
             && let Kind::Typed(_) = self.heap.objs[o.0].kind
             && self.heap.typed_len(o).unwrap_or(0) > 0

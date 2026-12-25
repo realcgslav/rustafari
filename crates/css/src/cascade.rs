@@ -1162,6 +1162,33 @@ impl Cascade {
         out
     }
 
+    /// Lengths in registered variables become pixels here, so that children inherit the length and not its text.
+    /// Until then the element shares its set with others, whatever the size of their font or container.
+    fn absolute(&self, s: &mut Style, decls: &[Matched], units: Units) {
+        let mut units = Units { zoom: 1.0, em: units.em / units.zoom, rem: units.rem / units.zoom, container: (units.container.0 / units.zoom, units.container.1 / units.zoom), ..units };
+        let (mut shared, mut own) = (Vec::new(), Vec::new());
+        for d in decls.iter().filter(|d| d.name.starts_with("--")) {
+            let name = unescape(d.name);
+            let (Some(syntax), Some(value)) = (self.syntax.get(&*name), s.var(&name)) else { continue };
+            if let (Some(measure), None) = (&self.measure, units.font)
+                && FontUnits::needed(value)
+            {
+                self.needs.set(Needs { font: true, ..self.needs.get() });
+                units.font = Some(measure(s).by(1.0 / s.rare.zoomed));
+                units.root_font = Some(measure(&self.top).by(1.0 / self.top.rare.zoomed));
+            }
+            if let Some(v) = motion::absolute(syntax, value, units) {
+                if self.unshared.contains_key(&*name) { &mut own } else { &mut shared }.push(((&*name).into(), Some(v.into())));
+            }
+        }
+        if !shared.is_empty() {
+            s.vars = Layer::extend(&s.vars, shared.into_iter());
+        }
+        if !own.is_empty() {
+            s.own_vars = Some(Layer::extend(s.own_vars.as_ref().unwrap_or(&Vars::default()), own.into_iter()));
+        }
+    }
+
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
     fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here) -> Style {
         let mut s = Style::inherit(parent);
@@ -1272,7 +1299,13 @@ impl Cascade {
                         s.initial_lines();
                     }
                 }
-                Step::Font => monospace_size(&mut s, parent),
+                Step::Font => {
+                    monospace_size(&mut s, parent);
+                    if !self.syntax.is_empty() {
+                        let units = Units { em: s.font_size, ..units };
+                        self.absolute(&mut s, decls, units);
+                    }
+                }
                 _ => {}
             }
         }

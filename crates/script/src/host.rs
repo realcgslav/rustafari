@@ -5,7 +5,7 @@ use rf_css::Style;
 use rf_net::{Response, Url};
 use rf_render::{Picture, Surface};
 use rf_text::Fonts;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// Zmiana drzewa, po której strona może wymagać przeliczenia.
 #[derive(Clone, Debug)]
@@ -98,6 +98,8 @@ pub struct Fetch {
     pub body: Vec<u8>,
     /// Czy odpowiedź z innego serwera wymaga jego zgody (CORS).
     pub cors: bool,
+    /// Whether only the server asked may answer, so that a redirect to another one is an error.
+    pub stay: bool,
     /// Skrypt blokujący parser jest ważniejszy niż reszta.
     pub urgent: bool,
 }
@@ -133,8 +135,59 @@ pub enum Note {
     Painted,
     /// Użytkownik skończył zmieniać pole.
     Changed(NodeId),
+    /// An event of a film. A name that starts with `+` is a message to `media.js` and not an event.
+    Media { node: NodeId, event: &'static str },
     /// Zaczęło się albo skończyło przejście lub animacja.
     Motion(rf_css::motion::Event),
+}
+
+/// What a script, or a change it made, asks of a film or a sound.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Play {
+    /// The element came into the document, or got another source.
+    Found,
+    /// Start from scratch with the file the attributes name now.
+    Load,
+    /// The element left the document.
+    Gone,
+    Play,
+    Pause,
+    Seek(f64),
+    Volume(f64),
+    Mute(bool),
+    Speed(f64),
+    /// The content of the `blob:` address asked for with the note `+blob`.
+    Data(Option<Vec<u8>>),
+}
+
+/// The state of a film or a sound, as `HTMLMediaElement` shows it.
+#[derive(Clone, Debug)]
+pub struct Film {
+    pub paused: bool,
+    pub ended: bool,
+    pub seeking: bool,
+    pub ready: u8,
+    pub network: u8,
+    pub duration: f64,
+    pub now: f64,
+    pub volume: f64,
+    pub muted: bool,
+    pub speed: f64,
+    pub size: (u32, u32),
+    pub src: String,
+    pub buffered: Vec<(f64, f64)>,
+    pub seekable: Vec<(f64, f64)>,
+    pub played: Vec<(f64, f64)>,
+    /// The code of `MediaError` and its message.
+    pub error: Option<(u8, String)>,
+    /// All pictures so far, and those that came too late.
+    pub frames: (u64, u64),
+}
+
+impl Default for Film {
+    fn default() -> Film {
+        Film { paused: true, ended: false, seeking: false, ready: 0, network: 0, duration: f64::NAN, now: 0.0, volume: 1.0, muted: false, speed: 1.0, size: (0, 0), src: String::new(), buffered: vec![], seekable: vec![], played: vec![], error: None, frames: (0, 0) }
+    }
 }
 
 /// Miejsce na stronę: okno karty albo ramka. Trwa dłużej niż strony, które się w nim zmieniają.
@@ -194,6 +247,14 @@ pub trait Host {
     fn place(&self) -> Option<String> {
         self.url().is_http().then(|| self.url().origin())
     }
+    /// The network for a worker that the page starts at this address. `None` when it can't have workers.
+    fn net(&self, _worker: &Url) -> Option<Arc<dyn crate::Net>> {
+        None
+    }
+    /// Wakes the loop that calls [`crate::Runtime::work`], from any thread.
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        Arc::new(|| {})
+    }
     /// Środowisko skryptów strony, jeśli już powstało.
     fn runtime(&self) -> Option<crate::Runtime> {
         None
@@ -246,6 +307,22 @@ pub trait Host {
     fn flush(&mut self);
     /// Stan obrazu `<img>`: `None`, gdy jeszcze nie przyszedł, a zerowy rozmiar, gdy się nie udał.
     fn image(&self, n: NodeId) -> Option<(f32, f32)>;
+    fn film(&self, _: NodeId) -> Film {
+        Film::default()
+    }
+    fn film_ask(&mut self, _: NodeId, _: Play) {}
+    /// The answer of `canPlayType`.
+    fn can_play(&self, _kind: &str) -> &'static str {
+        ""
+    }
+    /// Whether elements of the page may fill the screen.
+    fn may_fill(&self) -> bool {
+        false
+    }
+    /// Asks for the whole screen for an element, or gives it back. `false` means a refusal.
+    fn fill(&mut self, _: Option<NodeId>) -> bool {
+        false
+    }
     /// Powierzchnia, na której rysuje element `<canvas>`.
     fn set_surface(&mut self, _: NodeId, _: Rc<Surface>) {}
     /// Powierzchnia elementu wygląda inaczej niż w ostatniej klatce.

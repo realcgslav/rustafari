@@ -231,7 +231,9 @@
 
   // --- adoptedStyleSheets ---
   const adopted = new WeakMap();
-  const adopt = (scope) => $.adopt(scope, adopted.get(scope).map((s) => (s.media.mediaText ? `@media ${s.media.mediaText} {${text(s)}}` : text(s))).join('\n'));
+  // What `CSS.registerProperty` registered, as rules. They come after all sheets, because a script wins with them.
+  const registered = new Map();
+  const adopt = (scope) => $.adopt(scope, [...(adopted.get(scope) ?? []).map((s) => (s.media.mediaText ? `@media ${s.media.mediaText} {${text(s)}}` : text(s))), ...(scope === document ? registered.values() : [])].join('\n'));
   const watched = (scope, list) => new Proxy(list, {
     set(t, k, v) { t[k] = v; if (k === 'length' || typeof k === 'string' && /^\d+$/.test(k)) { if (v instanceof CSSStyleSheet) scopes(v).add(scope); if (t.every((s) => s)) adopt(scope); } return true; },
     deleteProperty(t, k) { delete t[k]; return true; }
@@ -266,7 +268,17 @@
         return n >= 128 || /[\w-]/.test(c) ? c : `\\${c}`;
       }).join('');
     },
-    registerProperty() {}
+    registerProperty(o) {
+      const bad = (msg, name = 'SyntaxError') => { throw err(`Failed to execute 'registerProperty' on 'CSS': ${msg}`, name); };
+      if (Object(o) !== o || o.name === undefined) throw new TypeError("Failed to execute 'registerProperty' on 'CSS': required member name is undefined.");
+      const name = `${o.name}`, syntax = o.syntax === undefined ? '*' : `${o.syntax}`.trim(), value = o.initialValue === undefined ? undefined : `${o.initialValue}`;
+      if (!/^--[^{};]/.test(name)) bad('The name provided is not a valid custom property name.');
+      if (registered.has(name)) bad('The name provided has already been registered.', 'InvalidModificationError');
+      if (!syntax) bad('The syntax provided is not a valid custom property syntax.');
+      if (value !== undefined && /[{};!]/.test(value)) bad('The initial value provided does not parse for the given syntax.');
+      registered.set(name, `@property ${name}{syntax:${JSON.stringify(syntax)};inherits:${o.inherits === undefined || !!o.inherits}${value === undefined ? '' : `;initial-value:${value}`}}`);
+      adopt(document);
+    }
   };
   for (const u of ['px', 'em', 'rem', 'percent', 'vw', 'vh', 'deg', 's', 'ms', 'number']) CSS[u] = (value) => ({ value, unit: u, toString: () => `${value}${{ percent: '%', number: '' }[u] ?? u}` });
   Object.defineProperty(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });

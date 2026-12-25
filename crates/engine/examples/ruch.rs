@@ -17,6 +17,7 @@ fn cpu() -> f64 {
 }
 
 fn main() {
+    rf_media::decoder::serve_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [count, files @ ..] = &args[..] else { panic!("użycie: ruch KLATKI plik.html...") };
     let count: u32 = count.parse().expect("liczba klatek");

@@ -41,6 +41,7 @@ struct Outcome {
 }
 
 fn main() {
+    rf_media::decoder::serve_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, report, dirs @ ..] = &args[..] else { panic!("użycie: testharness KATALOG_WPT PLIK_Z_BŁĘDAMI KATALOGI...") };
     let root = PathBuf::from(root).canonicalize().expect("katalog WPT");
@@ -110,8 +111,18 @@ fn collect(at: &Path, root: &Path, out: &mut Vec<String>) {
     if path.contains("-manual") || path.contains(".tentative.") || path.contains(".https.") {
         return;
     }
-    if let Some(p) = path.strip_suffix(".js").filter(|p| p.ends_with(".window") || p.ends_with(".any")) {
-        return out.push(format!("{p}.html"));
+    if let Some(p) = path.strip_suffix(".js").filter(|p| p.ends_with(".window") || p.ends_with(".worker") || p.ends_with(".any")) {
+        // A test for any place says in which ones it makes sense: by default in a page and in a worker.
+        let text = std::fs::read_to_string(at).unwrap_or_default();
+        let places = text.lines().find_map(|l| l.strip_prefix("// META: global=")).unwrap_or("window,dedicatedworker");
+        let has = |names: &[&str]| !p.ends_with(".any") || places.split(',').any(|g| names.contains(&g.trim()));
+        if has(&["window"]) {
+            out.push(format!("{p}.html"));
+        }
+        if p.ends_with(".any") && has(&["worker", "dedicatedworker"]) {
+            out.push(format!("{p}.worker.html"));
+        }
+        return;
     }
     let page = [".html", ".htm", ".xht", ".xhtml"].iter().any(|e| path.ends_with(e));
     if page && String::from_utf8_lossy(&std::fs::read(at).unwrap_or_default()).contains("/resources/testharness.js") {

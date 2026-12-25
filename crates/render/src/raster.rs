@@ -754,6 +754,20 @@ impl Lower<'_> {
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture: Texture::Ready(pixels) });
                             }
                         }
+                        Picture::Film(f) if visible => {
+                            f.film.paint(tile.w(), tile.h());
+                            if let Some(pixels) = f.film.pixels() {
+                                let pixels = surface::shrunk(&pixels, Rect::ALL, (tile.w() / pixels.w as f32).max(tile.h() / pixels.h as f32)).0;
+                                add(shape.rect, OpKind::Image { shape, tile, tiling, texture: Texture::Ready(pixels) });
+                            }
+                        }
+                        Picture::Controls(f) if visible => {
+                            if let Some(s) = &*f.controls.borrow() {
+                                let mut ops = self.picture(s, size, &tile, tiling, &area);
+                                ops.iter_mut().for_each(|op| op.rounded = rounded.clone());
+                                out.extend(ops);
+                            }
+                        }
                         Picture::Frame(key) if !tile.is_empty() => {
                             let (ops, bare) = self.inside(*key, &tile, m, &zones.map(|z| z.and(&shape.rect)));
                             let mut ops = if bare && let Some(bounds) = union(&ops) {
@@ -1351,7 +1365,7 @@ fn nodes(list: &[Node], m: &Matrix, clip: &Rect, room: f32, out: &mut Vec<Op>) {
                         nodes(&s.nodes, &mul(&full, &s.matrix(*w, *h)), &place.and(clip), room, out);
                         continue;
                     }
-                    Picture::Frame(_) | Picture::Canvas(_) | Picture::Wait(_) => continue,
+                    _ => continue,
                 };
                 let straight = full[1] == 0.0 && full[2] == 0.0 && full[0] > 0.0 && full[3] > 0.0;
                 let (sx, sy) = (full[0].hypot(full[1]), full[2].hypot(full[3]));
@@ -1740,7 +1754,7 @@ impl<'a> Canvas<'a> {
                     let r = shape.rect.and(&op.clip);
                     let whole = r.and(tile) == r && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.fract() == 0.0);
                     if exact && whole && op.rounded.is_empty() && !shape.rounded() {
-                        // Piksel w piksel: kopiujemy całe wiersze.
+                        // Pixel for pixel: whole rows are copied.
                         self.rows(op, &r, |y, x0, row| {
                             let start = (y - tile.y0 as i32) as usize * pixels.w as usize + (x0 - tile.x0 as i32) as usize;
                             lay_row(row, &pixels.data[start..start + row.len()], 255);

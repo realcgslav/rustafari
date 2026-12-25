@@ -69,6 +69,8 @@ const CORNER: f32 = 16.0;
 const LINES: [u32; 2] = [0x00c9_c9c5, 0x0042_4240];
 
 pub fn run(start: Option<&str>) {
+    // Only a window with a person in front of it may make sounds. Screenshots and tests stay silent.
+    rf_media::sound::allow();
     let (tx, events) = channel();
     let waiting = Arc::new(AtomicBool::new(false));
     let mut front = Front { browser: tx.clone(), waiting: waiting.clone(), window: false };
@@ -213,8 +215,9 @@ impl Screen {
     fn resized(&mut self, b: &mut Browser) {
         if let Some((_, w)) = &self.window {
             let (s, k) = (w.inner_size(), w.scale_factor() as f32);
-            b.fill(w.fullscreen().is_some());
             b.resize((s.width as f32 / k, s.height as f32 / k), k);
+            // The page hears about the full screen when its size is known already.
+            b.fill(w.fullscreen().is_some());
         }
     }
 

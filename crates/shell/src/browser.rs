@@ -588,7 +588,22 @@ impl Browser {
         if self.full != full {
             (self.full, self.peek) = (full, false);
             self.stale = [true; 2];
+            self.tell_full(full);
         }
+    }
+
+    /// The page learns that the screen is all its own, or not any more.
+    fn tell_full(&mut self, full: bool) {
+        if self.held(self.at) {
+            return self.put_off(move |b| b.tell_full(full));
+        }
+        let view = self.view(self.at);
+        self.busy(self.at, |p, fonts| {
+            // Scripts measure the page as soon as they hear about it.
+            p.work(view, fonts);
+            p.filled(full);
+        });
+        self.tabs[self.at].due = Some(Instant::now());
     }
 
     // --- Tabs ---
@@ -993,16 +1008,22 @@ impl Browser {
                 }
                 (t.due, t.loaded) = (None, None);
                 if let Some(old) = std::mem::replace(&mut t.page, page) {
+                    // The new page hasn't asked for the whole screen.
+                    if self.full && old.is_full() {
+                        self.wants.push(Want::Fullscreen);
+                    }
                     self.loader.cancel(old.id());
                     system::trim_memory();
                 }
                 self.keep_tabs();
             } else if t.page.is_some() {
                 // A picture decoded ahead of time needs no new frame.
+                // A film speaks many times a second, and the bar has nothing to say about it.
+                let film = matches!(e.done, Done::Media(_));
                 let loader = self.loader.clone();
                 let changed = self.busy(i, |p, _| p.accept(e, &loader)).unwrap_or(false);
                 let Some(t) = self.tabs.get_mut(i) else { continue };
-                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, true);
+                (self.stale[0], self.stale[1]) = (self.stale[0] || changed && i == self.at, self.stale[1] || !film);
                 t.due = Some(Instant::now());
                 continue;
             }
@@ -1157,6 +1178,14 @@ impl Browser {
                 }
             }
             Some(Act::Pick(n)) if i == self.at => self.open_field(n),
+            Some(Act::Full(on)) if i == self.at => {
+                if self.full == on {
+                    self.tell_full(on);
+                } else {
+                    self.wants.push(Want::Fullscreen);
+                }
+            }
+            Some(Act::Full(_)) => {}
             Some(Act::Note(s)) => self.note = Some(Note { text: s.to_owned(), field: true }),
             Some(Act::Done | Act::Pick(_)) | None => {}
         }
