@@ -16,12 +16,13 @@ use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
 use rf_render::{Picture, Surface, css_transform};
-use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Note, Reply, Runtime, Travel};
+use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Reply, Runtime, Travel};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -256,6 +257,12 @@ impl Page {
     /// Czy przed malowaniem trzeba zawołać [`Page::frame`].
     pub fn wants_frame(&self) -> bool {
         self.asks_frame() || self.moves_in() == Some(Duration::ZERO)
+    }
+
+    /// Whether workers of the page or of its frames can still send something.
+    pub(super) fn has_workers(&self) -> bool {
+        let own = |p: &Page| p.live.as_ref().and_then(|l| l.run.as_ref()).is_some_and(Runtime::has_workers);
+        own(self) || self.any_kid(own)
     }
 
     /// Czy na klatkę czekają skrypty.
@@ -884,6 +891,13 @@ impl Host for Stage {
     }
     fn place(&self) -> Option<String> {
         self.0.storage()
+    }
+    fn net(&self, worker: &Url) -> Option<Arc<dyn Net>> {
+        let p = &self.0;
+        Some(p.live.as_ref()?.loader.net(&p.sender(), &p.within(), worker))
+    }
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.0.live.as_ref().map_or_else(|| Arc::new(|| {}) as _, |l| l.loader.waker(self.0.id))
     }
     fn runtime(&self) -> Option<Runtime> {
         self.0.runtime()

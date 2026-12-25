@@ -28,10 +28,23 @@ impl Waiting {
     }
 }
 
-fn send(vm: &Vm, f: Fetch, who: Waiting) {
+fn send(vm: &mut Vm, f: Fetch, who: Waiting) {
     let w = world(vm);
     w.waiting.borrow_mut().insert(f.id, who);
+    if f.url.scheme == "blob" {
+        let reply = blob(vm, &f.url).ok_or_else(|| "Failed to fetch".into());
+        return w.timers.borrow_mut().reply(f.id, reply);
+    }
     w.host.borrow_mut().fetch(f);
+}
+
+/// What is under a `blob:` address, as if a server gave it.
+pub(crate) fn blob(vm: &mut Vm, url: &Url) -> Option<Response> {
+    let args = [vm.string(url.to_string())];
+    let data = crate::call_export(vm, "blobData", &args).ok()?.as_obj()?;
+    let body = vm.bytes(data)?.into();
+    let kind = crate::call_export(vm, "blobType", &args).ok()?;
+    Some(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), vm.to_text(kind).ok()?)], body })
 }
 
 fn get(vm: &Vm, url: Url, cors: bool, urgent: bool) -> Fetch {
@@ -39,13 +52,13 @@ fn get(vm: &Vm, url: Url, cors: bool, urgent: bool) -> Fetch {
 }
 
 /// Skrypt z atrybutu `src`. `cors` oznacza atrybut `crossorigin`.
-pub(crate) fn script(vm: &Vm, url: Url, id: u64, cors: bool, urgent: bool) {
+pub(crate) fn script(vm: &mut Vm, url: Url, id: u64, cors: bool, urgent: bool) {
     let name = url.to_string();
     let f = get(vm, url, cors, urgent);
     send(vm, f, Waiting::Script { id, name });
 }
 
-pub(crate) fn module(vm: &Vm, u: Url, url: String, ty: String) {
+pub(crate) fn module(vm: &mut Vm, u: Url, url: String, ty: String) {
     let f = get(vm, u, true, false);
     send(vm, f, Waiting::Module { url, ty });
 }

@@ -966,34 +966,59 @@ fn call(vm: &mut Vm, callback: Value, this: Value, e: ObjId, name: &str, handler
 
 // --- Błędy ---
 
-/// Zgłasza niezłapany wyjątek jako zdarzenie `error` okna. Przerwanie skryptu idzie dalej.
+/// An uncaught exception as another thread can see it.
+pub(crate) struct Failure {
+    message: String,
+    file: String,
+    line: u32,
+    column: u32,
+    /// The text for the console.
+    shown: String,
+}
+
+impl Failure {
+    /// One with no place in the code.
+    pub fn plain(message: &str) -> Failure {
+        Failure { message: message.into(), file: String::new(), line: 0, column: 0, shown: message.into() }
+    }
+}
+
+/// The event `error` with an uncaught exception. Tells whether nobody handled it.
+pub(crate) fn fail(vm: &mut Vm, target: Value, f: &Failure, error: Value) -> R<bool> {
+    let fields = [("message", vm.string(&*f.message)), ("filename", vm.string(&*f.file)), ("lineno", Value::int(f.line as i32)), ("colno", Value::int(f.column as i32)), ("error", error)];
+    fire(vm, target, "ErrorEvent", "error", (false, true, false), &fields)
+}
+
+/// Reports a failure to the window, and what a worker doesn't handle to the page that started it.
+pub(crate) fn failed(vm: &mut Vm, f: Failure, error: Value) -> R<()> {
+    let w = world(vm);
+    // An error in the handler of errors only goes to the console.
+    if !w.reporting.replace(true) {
+        let window = vm.global().into();
+        let out = fail(vm, window, &f, error);
+        w.reporting.set(false);
+        if !out? {
+            return Ok(());
+        }
+    }
+    w.print("error", &f.shown);
+    if let (Some(inside), Some(agent)) = (w.worker.get(), w.agent.upgrade()) {
+        crate::messages::send(&agent, inside.port, crate::messages::Parcel::Error(f));
+    }
+    Ok(())
+}
+
+/// Reports an uncaught exception as the event `error` of the window. An interruption of the script goes on.
 pub(crate) fn report(vm: &mut Vm, t: Throw) -> R<()> {
     if t.is_termination() {
         return Err(t);
     }
-    let w = world(vm);
     let value = t.value();
     let info = vm.describe(t);
-    let shown = if info.stack.is_empty() { info.message.clone() } else { info.stack.clone() };
-    let mut quiet = false;
-    if !w.reporting.replace(true) {
-        let file = if info.file.starts_with(INTERNAL) { "" } else { &info.file };
-        let fields = [
-            ("message", vm.string(format!("Uncaught {}", info.message))),
-            ("filename", vm.string(file)),
-            ("lineno", Value::int(info.line as i32)),
-            ("colno", Value::int(info.column as i32)),
-            ("error", value),
-        ];
-        let window = vm.global().into();
-        let out = fire(vm, window, "ErrorEvent", "error", (false, true, false), &fields);
-        w.reporting.set(false);
-        quiet = !out?;
-    }
-    if !quiet {
-        w.print("error", &format!("Uncaught {shown}"));
-    }
-    Ok(())
+    let shown = if info.stack.is_empty() { &info.message } else { &info.stack };
+    let file = if info.file.starts_with(INTERNAL) { "" } else { &info.file };
+    let f = Failure { message: format!("Uncaught {}", info.message), file: file.to_owned(), line: info.line, column: info.column, shown: format!("Uncaught {shown}") };
+    failed(vm, f, value)
 }
 
 /// Rozsyła zdarzenia, które strona wywołała sama. Środek skryptu widzi od razu tylko zmianę fokusu, reszta czeka na koniec zadania.

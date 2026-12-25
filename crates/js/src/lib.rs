@@ -498,6 +498,7 @@ impl Vm {
         } else if let Some(s) = e.0.as_obj().and_then(|o| self.own(o, atoms::stack)).and_then(|p| p.v.as_str()) {
             // `DOMException` is not a built-in error, but it also knows where it came from.
             info.stack = self.text(s);
+            info.message = info.stack.lines().next().unwrap_or_default().to_owned();
         }
         info
     }
