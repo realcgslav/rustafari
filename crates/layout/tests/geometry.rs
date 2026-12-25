@@ -408,6 +408,14 @@ fn blok_w_elemencie_srodliniowym() {
     assert!(parts[0].1 > parts[1].1 + 5.0, "lewe dopełnienie ma tylko pierwsza część: {parts:?}");
 }
 
+#[test]
+fn a_closed_details_shows_only_its_summary() {
+    let css = "<style>details * { display: block !important }</style>";
+    for (open, h) in [("", 20.), ("open", 80.)] {
+        check(&format!("{css}<details id=a {open}><i>x</i>text<summary id=s>x</summary><summary>y</summary></details>"), &[("a", [0., 0., 800., h])]);
+    }
+}
+
 /// What stands next to a split inline element shares lines with its first and last part, whatever the element looks like.
 #[test]
 fn neighbours_of_a_split_inline_element_share_its_lines() {

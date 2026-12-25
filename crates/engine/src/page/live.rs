@@ -771,7 +771,7 @@ impl Page {
         let motion = cascade.motion.clone();
         for n in path.into_iter().rev() {
             // Nothing moves in a hidden part, and an animation started by a mere question would draw frames for ever.
-            if top.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) {
+            if top.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) || self.doc.is_folded(n) {
                 cascade.motion = None;
             }
             top = Some(cascade.style(&self.doc, n, top.as_ref(), &self.state));
@@ -806,7 +806,7 @@ impl Page {
         // W ukrytej części strony nic się nie rusza.
         let motion = cascade.motion.clone();
         for n in path.into_iter().rev() {
-            if style.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) {
+            if style.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) || self.doc.is_folded(n) {
                 cascade.motion = None;
             }
             let known = l.asked.1.get(&n).cloned();

@@ -669,7 +669,7 @@ impl Builder<'_> {
             }
         } else {
             let doc = self.doc;
-            for c in doc.flat_children(n) {
+            for c in doc.flat_children(n).filter(|&c| !doc.is_folded(c)) {
                 if self.elements >= self.most {
                     break;
                 }
