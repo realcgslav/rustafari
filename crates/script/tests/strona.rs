@@ -668,7 +668,7 @@ fn attributes_are_on_the_prototype() {
             MutationRecord: 'type target addedNodes oldValue', PerformanceEntry: 'name startTime toJSON', PerformanceMark: 'detail', PerformanceResourceTiming: 'initiatorType responseEnd', PerformanceNavigationTiming: 'type domComplete',
             DOMPointReadOnly: 'x w', DOMMatrixReadOnly: 'a f m11 m44 is2D flipX skewY', DOMMatrix: 'invertSelf rotateAxisAngleSelf', NodeIterator: 'root filter', TreeWalker: 'whatToShow', Notification: 'body onclick',
             GeolocationCoordinates: 'latitude', StyleSheet: 'href disabled', SecurityPolicyViolationEvent: 'sample', TextTrack: 'mode', FontFace: 'family status', SVGTransform: 'SVG_TRANSFORM_SCALE setSkewX', SVGTransformList: 'removeItem',
-            HTMLImageElement: 'x y', ShadowRoot: 'getHTML', Selection: 'baseNode', PointerEvent: 'altitudeAngle', HTMLLinkElement: 'sizes', HTMLOutputElement: 'htmlFor', DOMException: 'VALIDATION_ERR INUSE_ATTRIBUTE_ERR', FontFaceSet: 'keys' };
+            SVGSVGElement: 'suspendRedraw unsuspendRedraw', HTMLImageElement: 'x y', ShadowRoot: 'getHTML', Selection: 'baseNode', PointerEvent: 'altitudeAngle', HTMLLinkElement: 'sizes', HTMLOutputElement: 'htmlFor', DOMException: 'VALIDATION_ERR INUSE_ATTRIBUTE_ERR', FontFaceSet: 'keys' };
         Object.entries(want).flatMap(([c, l]) => l.split(' ').filter((k) => !Object.hasOwn(window[c].prototype, k)).map((k) => `${c}.${k}`)).join()";
     assert_eq!(t.run.eval(has).as_deref(), Ok(""));
     let used = "const m = new DOMMatrix('translate(10px, 5px) rotate(90deg)'), d = new DOMMatrix([1, 2, 3, 4, 5, 6]), bad = (f) => { try { f(); return 'ok' } catch (e) { return e.name } };
