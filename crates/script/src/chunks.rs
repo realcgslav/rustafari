@@ -1,7 +1,7 @@
 //! Interfejsy napisane w JavaScripcie. Plik wczytuje się przy pierwszym użyciu czegokolwiek z niego.
 
 use crate::{
-    locks, media, motion, mse, storage, window,
+    locks, media, motion, mse, storage, window, windows,
     world::{R, world},
 };
 use rf_js::{Args, INTERNAL, Value, Vm};
@@ -61,7 +61,7 @@ WritableStreamDefaultController TransformStream TransformStreamDefaultController
         "platform.js",
         "DataTransferItem DataTransferItemList DataTransfer ClipboardItem Clipboard GeolocationPositionError GeolocationPosition GeolocationCoordinates Geolocation MediaDevices PermissionStatus Permissions StorageManager UserActivation \
 Lock LockManager Scheduler scheduler",
-        "clipboard geolocation mediaDevices permissions storage userActivation locks opened"
+        "clipboard geolocation mediaDevices permissions storage userActivation locks windowOf"
     ),
     chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports state"),
     chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
@@ -131,7 +131,7 @@ pub(crate) fn forward(vm: &mut Vm, a: Args, name: &str) -> R {
 /// Obiekt `$`: to, czego pliki JS nie zrobią same.
 fn primitives(vm: &mut Vm) -> Value {
     let o = vm.object();
-    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(storage::PRIMITIVES).chain(locks::PRIMITIVES).chain(media::PRIMITIVES).chain(mse::PRIMITIVES) {
+    for &(name, len, f) in window::PRIMITIVES.iter().chain(motion::PRIMITIVES).chain(storage::PRIMITIVES).chain(locks::PRIMITIVES).chain(media::PRIMITIVES).chain(mse::PRIMITIVES).chain(windows::PRIMITIVES) {
         vm.add_method(o, name, len, f);
     }
     let f = vm.native_fn("use", 1, |vm, a| {

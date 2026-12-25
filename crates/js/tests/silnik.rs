@@ -135,6 +135,7 @@ fn names_of_languages_regions_and_currencies() {
         (&of("en", "dateTimeField", "era"), "era"),
         (&of("en", "region", "QQ"), "QQ"),
         ("new Intl.DisplayNames('en', {type: 'region', fallback: 'none'}).of('QQ') === undefined", "true"),
+        ("let n = new Intl.DisplayNames('en', {type: 'currency', fallback: 'none'}), c = Intl.supportedValuesOf('currency'); c.includes('SEK') && c.every(x => n.of(x))", "true"),
         ("try { new Intl.DisplayNames('en', {type: 'region'}).of(2 ** 50) } catch (e) { e.name }", "RangeError"),
         ("try { Intl.DisplayNames.prototype.resolvedOptions.call(new Intl.ListFormat()) } catch (e) { e.name }", "TypeError"),
     ]);

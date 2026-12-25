@@ -2400,6 +2400,18 @@ So neither the interpreter, nor storage, nor cloning had become dearer. The 2% c
 
 The rest of the live difference is not work we added. The consent script of that page goes ten times over some 700 vendors with a search inside a search, and does exactly the same ten passes in the browser from before round 1, in the one after it, and in Chrome. A pass takes about 250 ms here and 80 ms in Chrome. The profile of the loop is flat (47% interpreter, 16% searching, 9% calls back), so there was nothing cheap to win. The saved copy of onet.pl has the page's HTML, sheets and inline scripts, but no outside scripts, so it says nothing about those.
 
+At the end of the second round, with everything merged from others, release builds on the same saved copies (million instructions, best of 5):
+
+| | before round 1 | with round 1 | now |
+|---|---:|---:|---:|
+| gazeta.pl without scripts | 759 | 735 | 710 |
+| gazeta.pl with its own scripts | 1200 | 1226 | 1093 |
+| onet.pl | 340 | 338 | 336 |
+| program size, bytes | 30,810,136 | 31,134,808 | 32,010,656 |
+| memory of an empty window, MB (PSS, middle of 3) | 21.9 | 21.9 | 23.2 |
+
+The first number moved by 3% against the table above although the program is the same, so differences of that size say nothing here. The size and the memory grew with the work of everybody, not of this round alone.
+
 **Twelve new pages:** meteo.pl, e-podroznik.pl, biedronka.pl, castorama.pl, mbank.pl, podatki.gov.pl, um.warszawa.pl, elektroda.pl, kwestiasmaku.com, geoportal.gov.pl, otomoto.pl, pepper.pl. What they showed:
 
 - *Hidden inputs were seen* when a page gives all inputs a `display`, as Bootstrap does: seven white squares above the search on e-podroznik.pl, a search form in pieces on um.warszawa.pl. The specification has `!important` there.
@@ -2528,7 +2540,106 @@ The `findIndex` loop took 432 to 458 ms in five runs, against 771 to 871 before,
 
 **What is left.** Against node `--jitless` we still need 6.5 times the instructions for `Array.from` of a string, 4 times for a spread call and `for-in`, 3 times for `split('')`, `freeze` and `concat`. On wp.pl an advert sorts elements with `getComputedStyle` in the comparator, about 80 ms.
 
-## 116. Synchronous requests, frames that keep their page, and `arguments` without an object
+## 116. Signing in
+
+**The question.** Everybody signs in somewhere every day, and nobody had tested it. No real site was used: a local server plays a site (`localhost`) and an identity provider (`127.0.0.1` on another port, so another site). The same clicks and keys go to our browser and to Chrome 159, and both the pages and the log of requests are compared.
+
+**What already worked like in Chrome:** a form with a hidden token, a refusal with 422, a redirect with 303 and 307, cookies with `SameSite`, `Secure`, `HttpOnly`, `__Host-` and `__Secure-`, a session that lasts after the program is closed and one that must not, a token kept by a script with a rotated refresh cookie, sign-in through another site with a code and PKCE, the same with the answer sent by a form (`form_post`), a dialog, `XMLHttpRequest` with a token from a cookie.
+
+**What didn't:**
+
+| Pattern | Before | Now |
+|---|---|---|
+| "Show password" and back | the caret jumped to the start, so `sec` + `ret` became `retsec` | the caret stays |
+| `autofocus`, two-step forms | no focus, typed text was lost | like Chrome |
+| Sign-in in a small window (`window.open`, `opener`, `postMessage`, `close`) | the window opened, but the two never heard of each other | works, 1 click = 1 window |
+| `BroadcastChannel` and `storage` events between tabs | only inside one tab, `storage` never | works |
+| `Clear-Site-Data` on signing out | ignored | removes the cookies of the site |
+| A form sent to a named window, as payments do | opened in the same tab | goes to that window |
+
+**How windows talk.** Tabs don't share a JavaScript engine, so a page never gets the other window, only an object that can send a message, go to an address, close, and say whether it is closed. The address of the other page can be read from the same origin only. `Cross-Origin-Opener-Policy` and `noopener` cut the tie. A new window starts with a copy of `sessionStorage`, because the page that comes back with the code looks for its verifier there. A tab that waits for a window it opened doesn't go to sleep.
+
+Channels between tabs made one new leak possible: a foreign frame could have recognised itself on two sites. Channels are therefore kept apart by the site on top, like storage.
+
+**What the first version got wrong.** A tab stood there for all the pages in it, and a review found two faults with that one cause:
+
+- An advertisement in a frame could call `open('https://false', 'login')`, or send a form with `target=login`, and so lead the sign-in window of the page around it to a false address. Now a window remembers the origin that opened it. Only a page of that origin in that tab finds it by its name, leads it or closes it. An opaque origin has a number of its own, so it equals only itself.
+- When a frame opened the window, as embedded sign-in buttons do, `opener` was the page around the frame, and the answer went there. Now it is the frame: its inbox, its origin, its address, and `null` once the frame is gone. Another page in the same frame leaves the tie, but gets no power over the window if its origin differs.
+
+A frame can also be led by the window it opened, if both are of one origin. That order goes to the frame by mail, because sending it to the tab would have moved the whole page.
+
+**On purpose different from Chrome:**
+
+- Cookies of a foreign site in a frame are not sent, so signing in silently in a hidden frame answers "login required", as in Safari. Sites then use a redirect.
+- A window can't lead its opener to another address, unless they are of one origin. Chrome allows it, and it is used for phishing.
+
+**What is left.** A window can't call functions of its opener or write into the other document, even from the same origin (`opener.done()`, `w.document.write()`). HTTP Basic, which routers use, only shows the page of the refusal. There are no passkeys (`PublicKeyCredential`), and no saved passwords. `Clear-Site-Data` clears cookies only, not storage. Requests carry no `Sec-Fetch-*` headers.
+
+## 117. Keys, areas inside the page and letters while the page is busy
+
+**The question.** The wheel no longer waited for scripts and layouts (section 109). Everything else a reader does still did: arrow keys and Page Down, scrolling an area inside the page, typing in a search field.
+
+**What was done.**
+
+- *Keys scroll at once, during scripts and layouts.* A page may want a key for itself, and it can't be asked in the middle of its own script. So its last answer counts: a key that nobody listens for, or that the page let scroll the last time, scrolls now, and the page hears about it afterwards. A key it has not answered yet waits. So does every key while a field has the focus.
+- *Areas inside the page scroll during a layout.* The layout has already asked where they are, so they move only in the picture, go back before it continues, and are moved for good at its end.
+- *The page hears about the wheel* that moved it during a script: one event for all the movements. Before, it heard nothing.
+- *A letter is painted before the page's own reaction to it.* The scripts that answer a letter can take many times longer than the letter.
+- *What moves on a page costs its own boxes.* Every animated frame walked the whole tree to find them. They are now remembered until the next layout.
+- *No second layout after a layout forced by a script.* The list of a forced layout has no paint commands yet. An animation took that for a list it could not change, and asked for a new one. On Wikipedia, where a dot pulses, every forced layout was paid for with another 14 to 27 ms.
+- *The element under the wheel* is looked up only when somebody listens for the wheel.
+
+**The live pages**, 1280x860, profile `pomiar`, on a shared computer, `main` and this work in turns. Wait from the movement to the finished picture, medians of the rounds:
+
+| | arrow held, 95% before | now | worst before | now | wheel, worst before | now |
+|---|---|---|---|---|---|---|
+| gazeta.pl (4 rounds) | 290 ms | 21 ms | 423 ms | 46 ms | 80 ms | 34 ms |
+| onet.pl (4) | 31 ms | 21 ms | 56 ms | 37 ms | 121 ms | 31 ms |
+| wp.pl (4) | 38 ms | 39 ms | 62 ms | 79 ms | 134 ms | 34 ms |
+| Wikipedia, "Polska" (8) | 78 ms | 56 ms | 108 ms | 77 ms | 86 ms | 85 ms |
+
+The arrow on wp.pl got no better: the worst waits were 61, 77, 63, 51 ms before and 45, 113, 155, 40 ms now. The portals were measured just before the last change (the element under the wheel), Wikipedia after it.
+
+**Letters**, eight a second, wait until each is seen, medians of 4 rounds:
+
+| | median before | now | worst before | now |
+|---|---|---|---|---|
+| onet.pl | 40 ms | 19 ms | 106 ms | 46 ms |
+| gazeta.pl | 157 ms | 194 ms | 441 ms | 719 ms |
+| Wikipedia | 1,082 ms | 1,111 ms | 1,457 ms | 1,194 ms |
+
+Only onet.pl gained. On Wikipedia a letter waits for the scripts of the letters before it: the first ones load the search, and then each makes several layouts of the whole page (36,000 boxes, 45 to 80 ms each) because a hidden element changes its style. That needs layouts that cost as much as the change.
+
+**At rest.** Wikipedia with its dot: 3.5 to 4.5% of a core, before 10 to 12%. For 20 s after the ride and the letters: gazeta.pl 35% (before 50%), Wikipedia 21% (23%), wp.pl 19% (20%), onet.pl 11% (11%).
+
+**Chrome**, headless, without a graphics card, one run each (on Wikipedia the arrow and the letters were measured twice), consent dialogs removed by a script. Its times end when the picture is presented, ours when it is finished in memory, so ours leave out a part of the way, and small differences mean nothing:
+
+| | arrow, 95% | arrow, worst | letters, median | at rest, 20 s |
+|---|---|---|---|---|
+| gazeta.pl | 52 ms | 63 ms | not reported | 12% |
+| onet.pl | 56 ms | 64 ms | 26 ms | 18% |
+| wp.pl | 89 ms | 107 ms | no field found | 64% |
+| Wikipedia | 38, 55 ms | 45, 70 ms | 42, 59 ms | 9% |
+
+The scripts and adverts of a portal differ from visit to visit and between browsers, so the numbers at rest don't show who is better at the same work. Typing on Wikipedia is where Chrome is far ahead, and gazeta.pl at rest takes us three times as much.
+
+**What got worse.** A page that changes its mind about a key sees one step of scrolling before its answer counts. A script that measures the scroll position in its own `wheel` listener hears about the movements made during another script late, and all at once.
+
+**What it costs.** Nothing measurable. An empty window holds 25.7 MB with and without this work and shows its first frame after 33 to 43 ms on the loaded computer. Loading and scrolling copies without scripts takes 2,394 M instructions on Wikipedia (before 2,394), 2,809 on onet.pl (2,792) and 3,303 on bbc.com (3,398). The pictures of Wikipedia and bbc.com are the same to the bit; on onet.pl `main` differs from itself as much, where the page moves.
+
+**What still waits.** The browser's bar, and frames that scroll by themselves, wait for the end of a layout that is being made: mostly under 100 ms, several hundred for the first ones of a very long page. Clicks on the page wait for its script, because the script may be changing what is under the mouse.
+
+**Together with section 114**, which shows a page moved by the wheel before its scripts hear about it. The tables above come from before the two were put together. Six rounds each, worst wait with the arrow held, medians: onet.pl 65 ms apart and 53 ms together, wp.pl 129 and 73 ms, gazeta.pl 52 and 66 ms.
+
+**Tried and not taken.** The same order, picture first and scripts after, for every frame of a glide, which is how keys scroll. The worst wait with the arrow held went from 53 to 41 ms on onet.pl and from 66 to 44 ms on gazeta.pl, but from 73 to 80 ms on wp.pl. Six rounds are too few to tell this from noise.
+
+**Measurements that were wrong at first.**
+
+- *Keys that a script held up were not counted* by the drive command, which took "no new picture" for the end of the page. The older browser looked better than this work until that was put right.
+- *Chrome on gazeta.pl looked perfect*, because the consent dialog had locked the page and nothing moved.
+- *Three rounds on Wikipedia said that the wheel got worse* (worst 111 to 151 ms, before 67 to 98). Eight short rounds in changing order said that nothing had changed.
+
+## 118. Synchronous requests, frames that keep their page, and `arguments` without an object
 
 **The long tasks of gazeta.pl.** The goal of 500 ms is still missed. Processor time of the two longest tasks, the previous build and this one in turns, `--profile pomiar`, a shared computer with a load of 5 to 9:
 

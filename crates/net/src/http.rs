@@ -562,6 +562,10 @@ impl Client {
     pub(crate) fn keep(&self, req: &Request, headers: &Headers) {
         if req.access().is_some() {
             let mut jar = self.jar();
+            let clears = |v: &str| v.split(',').any(|t| matches!(t.trim(), "\"cookies\"" | "\"*\""));
+            if headers.iter().any(|h| h.0.eq_ignore_ascii_case("clear-site-data") && clears(&h.1)) {
+                jar.forget(&req.url);
+            }
             for (_, v) in headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
                 jar.store(&req.url, v, false, date::now());
             }

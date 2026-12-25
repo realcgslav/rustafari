@@ -139,10 +139,22 @@ pub enum Travel {
     State { url: Url, replace: bool, scroll: bool },
     Submit { form: NodeId, button: Option<NodeId> },
     Open(Url),
+    /// Something for a window opened by a script, by the number of its tab.
+    Window(u64, Order<Url>),
     /// Text for the system clipboard.
     Copy(String),
     /// Okienko pola: wybór plików, koloru, dnia albo pozycji listy.
     Pick(NodeId),
+}
+
+/// What a page asks of another window. `Open` makes a new one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order<T> {
+    Open(T),
+    Go(T),
+    Reload,
+    Focus,
+    Close,
 }
 
 /// Zdarzenie, które strona wywołała w odpowiedzi na działanie skryptu, np. zmianę fokusu.
