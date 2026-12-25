@@ -4,12 +4,13 @@
 //! costs only its own bytes, however much the site keeps. Whoever owns the disk takes the changes from [`changes`]
 //! and appends them, so that scripts never wait for it. Without a folder everything lasts until the program exits.
 
+use crate::{locks::Table, messages::lock};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     ops::Bound,
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::{Arc, Mutex},
 };
 
 type Map = BTreeMap<Vec<u8>, Vec<u8>>;
@@ -23,60 +24,82 @@ pub(crate) struct Shelf {
     log: Option<Vec<u8>>,
 }
 
-pub(crate) type Place = Rc<RefCell<Shelf>>;
+pub(crate) type Place = Arc<Mutex<Shelf>>;
+
+/// The shelves of all sites. Workers use those of the pages that started them.
+#[derive(Default)]
+pub(crate) struct Shelves {
+    /// By the name of the place and the tab. What outlives a tab has the tab 0.
+    places: Mutex<HashMap<(String, u64), Place>>,
+    /// Locks of the sites that have used any.
+    locks: Mutex<HashMap<String, Arc<Table>>>,
+    dir: Mutex<Option<PathBuf>>,
+}
 
 thread_local! {
-    /// By the name of the place and the tab. What outlives a tab has the tab 0.
-    static PLACES: RefCell<HashMap<(String, u64), Place>> = RefCell::default();
-    static DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static MINE: RefCell<Arc<Shelves>> = RefCell::default();
+}
+
+pub(crate) fn mine() -> Arc<Shelves> {
+    MINE.with_borrow(Arc::clone)
+}
+
+/// Makes this thread use the shelves of another one.
+pub(crate) fn share(all: Arc<Shelves>) {
+    MINE.set(all);
 }
 
 /// The folder for the data of sites. Set before the first page.
 pub fn keep_sites(dir: PathBuf) {
-    DIR.set(Some(dir));
+    *lock(&mine().dir) = Some(dir);
 }
 
 /// The shelf of a site, shared by all its pages.
 pub(crate) fn open(name: String, tab: u64) -> Place {
-    PLACES.with_borrow_mut(|p| {
-        p.entry((name, tab))
-            .or_insert_with_key(|(name, tab)| {
-                let path = DIR.with_borrow(|d| d.as_ref().filter(|_| *tab == 0).map(|d| d.join(file(name))));
-                let map = path.as_ref().and_then(|p| std::fs::read(p).ok()).map(|b| replay(&b)).unwrap_or_default();
-                let used = map.iter().map(|(k, v)| k.len() + v.len()).sum();
-                Rc::new(RefCell::new(Shelf { map, used, log: path.map(|_| vec![]) }))
-            })
-            .clone()
-    })
+    let all = mine();
+    let mut places = lock(&all.places);
+    let made = places.entry((name, tab)).or_insert_with_key(|(name, tab)| {
+        let path = lock(&all.dir).as_ref().filter(|_| *tab == 0).map(|d| d.join(file(name)));
+        let map = path.as_ref().and_then(|p| std::fs::read(p).ok()).map(|b| replay(&b)).unwrap_or_default();
+        let used = map.iter().map(|(k, v)| k.len() + v.len()).sum();
+        Arc::new(Mutex::new(Shelf { map, used, log: path.map(|_| vec![]) }))
+    });
+    made.clone()
+}
+
+/// The shelf with the databases of a site.
+pub(crate) fn records(site: String) -> Place {
+    open(site + " db", 0)
+}
+
+/// The locks of a site.
+pub(crate) fn locks(site: &str) -> Arc<Table> {
+    lock(&mine().locks).entry(site.to_owned()).or_default().clone()
 }
 
 /// Forgets the session data of a closed tab.
 pub fn forget_tab(tab: u64) {
-    PLACES.with_borrow_mut(|p| p.retain(|k, _| k.1 != tab || tab == 0));
+    lock(&mine().places).retain(|k, _| k.1 != tab || tab == 0);
 }
 
 /// Empties the storage of every site, in open pages too. The files are deleted by whoever writes them.
 pub fn forget_sites() {
-    PLACES.with_borrow(|p| {
-        for s in p.values() {
-            let mut s = s.borrow_mut();
-            let log = s.log.take().map(|_| vec![]);
-            *s = Shelf { log, ..Shelf::default() };
-        }
-    });
+    for s in lock(&mine().places).values() {
+        let mut s = lock(s);
+        let log = s.log.take().map(|_| vec![]);
+        *s = Shelf { log, ..Shelf::default() };
+    }
 }
 
 /// Changes since the last call: the file and what to append to it.
 pub fn site_changes() -> Vec<(PathBuf, Vec<u8>)> {
-    PLACES.with_borrow(|p| {
-        let log = |((name, _), s): (&(String, u64), &Place)| Some((PathBuf::from(file(name)), std::mem::take(s.borrow_mut().log.as_mut().filter(|l| !l.is_empty())?)));
-        p.iter().filter_map(log).collect()
-    })
+    let log = |((name, _), s): (&(String, u64), &Place)| Some((PathBuf::from(file(name)), std::mem::take(lock(s).log.as_mut().filter(|l| !l.is_empty())?)));
+    lock(&mine().places).iter().filter_map(log).collect()
 }
 
 /// Whether [`site_changes`] would give anything.
 pub fn sites_changed() -> bool {
-    PLACES.with_borrow(|p| p.values().any(|s| s.borrow().log.as_ref().is_some_and(|l| !l.is_empty())))
+    lock(&mine().places).values().any(|s| lock(s).log.as_ref().is_some_and(|l| !l.is_empty()))
 }
 
 /// Appends changes to a file, and writes it anew when most of it is history.
@@ -215,35 +238,35 @@ mod tests {
         keep_sites(dir.clone());
         let place = || open("https://a.pl:80 w b".into(), 0);
         let save = || site_changes().into_iter().for_each(|(p, b)| write_site(&dir.join(p), &b, |p| std::fs::File::create(p)).unwrap());
-        let restart = || PLACES.with_borrow_mut(HashMap::clear);
+        let restart = || lock(&mine().places).clear();
         for i in 0..5000_u32 {
-            place().borrow_mut().put(b"often", Some(i.to_string().into_bytes()));
+            lock(&place()).put(b"often", Some(i.to_string().into_bytes()));
             if i % 1000 == 0 {
                 save();
             }
         }
-        place().borrow_mut().put(b"b", Some(vec![0; 9]));
-        place().borrow_mut().put(b"gone", Some(vec![1]));
-        place().borrow_mut().put(b"gone", None);
+        lock(&place()).put(b"b", Some(vec![0; 9]));
+        lock(&place()).put(b"gone", Some(vec![1]));
+        lock(&place()).put(b"gone", None);
         assert!(sites_changed());
         save();
         assert!(!sites_changed());
         restart();
-        assert_eq!((place().borrow().len(), place().borrow().used()), (2, 5 + 4 + 1 + 9));
+        assert_eq!((lock(&place()).len(), lock(&place()).used()), (2, 5 + 4 + 1 + 9));
         // The history of the key is not kept forever.
         let path = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
         assert!(std::fs::metadata(&path).unwrap().len() < 70_000);
         // An interrupted save costs only what it was writing.
         std::fs::write(&path, [std::fs::read(&path).unwrap(), vec![5, 0, 0, 0, 1]].concat()).unwrap();
         restart();
-        assert_eq!(place().borrow().get(b"often"), Some(&b"4999"[..]));
-        place().borrow_mut().put(b"later", Some(vec![7]));
+        assert_eq!(lock(&place()).get(b"often"), Some(&b"4999"[..]));
+        lock(&place()).put(b"later", Some(vec![7]));
         save();
         restart();
-        assert_eq!(place().borrow().get(b"later"), Some(&[7][..]));
-        place().borrow_mut().put(b"x", None);
+        assert_eq!(lock(&place()).get(b"later"), Some(&[7][..]));
+        lock(&place()).put(b"x", None);
         forget_sites();
-        assert_eq!(place().borrow().len(), 0);
+        assert_eq!(lock(&place()).len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

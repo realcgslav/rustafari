@@ -4,6 +4,7 @@ use crate::{
     Agent,
     host::{Change, Note, Shared},
     iface,
+    locks::Holder,
     messages::{self, Inbox},
     mutate::{Observers, Reactions},
     scripts::Scripts,
@@ -111,6 +112,8 @@ pub struct World {
     pub(crate) pictures: Cell<bool>,
     /// Open objects `BroadcastChannel` by their numbers.
     pub(crate) channels: RefCell<Vec<(u32, ObjId)>>,
+    /// Locks held here or waited for, since the first one.
+    pub(crate) locks: RefCell<Option<Holder>>,
     /// Mail from other threads, once something can send it.
     inbox: OnceCell<Arc<Inbox>>,
     /// What only a worker has.
@@ -217,6 +220,7 @@ impl World {
             films: Cell::new(false),
             pictures: Cell::new(false),
             channels: RefCell::default(),
+            locks: RefCell::default(),
             inbox: OnceCell::new(),
             worker: OnceCell::new(),
             workers: RefCell::default(),
@@ -418,6 +422,7 @@ impl Embedder for World {
         self.reactions.borrow().values().into_iter().for_each(|v| m.value(v));
         m.value(self.event.get());
         self.channels.borrow().iter().for_each(|c| m.obj(c.1));
+        self.locks.borrow().iter().for_each(|h| h.trace(|o| m.obj(o)));
         if let Some(agent) = self.agent.upgrade() {
             agent.ports.borrow().values().filter(|p| std::ptr::eq(p.world.as_ptr(), self) && messages::expects(&agent, p)).for_each(|p| m.obj(p.object));
         }

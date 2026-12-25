@@ -16,6 +16,7 @@ mod html;
 mod iface;
 mod lists;
 mod media;
+mod locks;
 mod messages;
 mod motion;
 mod mse;
@@ -256,6 +257,10 @@ impl Runtime {
                 let t: Throw = t;
                 w.strikes.set(w.strikes.get() + 1);
                 w.dead.set(w.strikes.get() >= STRIKES);
+                if w.dead.get() {
+                    // Other pages must not wait for it.
+                    w.locks.take();
+                }
                 let info = vm.in_realm(w.realm, |vm| vm.describe(t));
                 w.print("error", &format!("{} after {} s or {} MB{}{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", scripts are off" } else { "" }, info.stack));
                 None
@@ -497,6 +502,7 @@ impl Runtime {
             w.timers.take();
             w.workers.take();
             messages::leave(&agent, &w);
+            w.locks.take();
             match agent.vm.try_borrow_mut() {
                 Ok(mut vm) => vm.release_realm(w.realm),
                 Err(_) => agent.left.borrow_mut().push(w.realm),

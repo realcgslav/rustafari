@@ -1,0 +1,99 @@
+<!doctype html>
+<!-- Databases and locks shared by a page and its workers. -->
+<div id=w></div>
+<script>
+const worker = (f) => new Worker(URL.createObjectURL(new Blob([`(${f})()`])));
+const ask = (w, m) => new Promise((done) => { w.onmessage = (e) => done(e.data); w.postMessage(m); });
+const answer = (r) => new Promise((done, fail) => { r.onsuccess = () => done(r.result); r.onerror = () => fail(r.error); });
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const body = () => {
+  const answer = (r) => new Promise((done, fail) => { r.onsuccess = () => done(r.result); r.onerror = () => fail(r.error); });
+  let db, free, log = [];
+  self.onmessage = async ({ data: [what, ...a] }) => {
+    try {
+      if (what === 'open') {
+        const r = indexedDB.open('shared', a[0]);
+        r.onupgradeneeded = () => r.result.createObjectStore('s');
+        r.onblocked = () => log.push('blocked');
+        db = await answer(r);
+        db.onversionchange = (e) => { log.push(`change ${e.oldVersion} ${e.newVersion}`); if (a[1]) db.close(); };
+        postMessage(db.version);
+      }
+      if (what === 'add') {
+        for (let i = 0; i < a[0]; i++) {
+          const t = db.transaction('s', 'readwrite'), s = t.objectStore('s');
+          s.put((await answer(s.get('n')) ?? 0) + 1, 'n');
+          await new Promise((done) => { t.oncomplete = done; });
+        }
+        postMessage('added');
+      }
+      if (what === 'half') {
+        const s = db.transaction('s', 'readwrite').objectStore('s');
+        s.put('torn', 'n');
+        await answer(s.put('torn', 'm'));
+        postMessage('half');
+        for (;;) await answer(s.get('n'));
+      }
+      if (what === 'hold') { navigator.locks.request('door', () => new Promise((done) => { free = done; postMessage('held'); })); }
+      if (what === 'free') { free(); postMessage('freed'); }
+      if (what === 'log') postMessage(log.join());
+    } catch (e) { postMessage(`${e}`); }
+  };
+};
+(async () => {
+  const a = worker(body), b = worker(body);
+  check('a worker makes the database', await ask(a, ['open', 1]), 1);
+  check('another opens it', await ask(b, ['open', 1, true]), 1);
+  const db = await answer(indexedDB.open('shared'));
+  db.onversionchange = () => db.close();
+  // No addition is lost, although three threads read and write the same record.
+  const mine = (async () => {
+    for (let i = 0; i < 40; i++) {
+      const t = db.transaction('s', 'readwrite'), s = t.objectStore('s');
+      s.put((await answer(s.get('n')) ?? 0) + 1, 'n');
+      await new Promise((done) => { t.oncomplete = done; });
+    }
+  })();
+  await Promise.all([ask(a, ['add', 40]), ask(b, ['add', 40]), mine]);
+  check('nothing lost', await answer(db.transaction('s').objectStore('s').get('n')), 120);
+  // A worker stopped in the middle of a transaction leaves no trace of it, and nobody waits for it.
+  check('half', await ask(a, ['half']), 'half');
+  const read = answer(db.transaction('s').objectStore('s').getAll());
+  a.terminate();
+  check('taken back', (await read).join(), '120');
+  // A new version asks the other connections to close.
+  const up = indexedDB.open('shared', 2);
+  up.onupgradeneeded = () => up.result.createObjectStore('t');
+  check('new version', (await answer(up)).objectStoreNames.length, 2);
+  check('told', await ask(b, ['log']), 'change 1 2');
+  // One that stays blocks it.
+  up.result.onversionchange = () => {};
+  const gone = indexedDB.deleteDatabase('shared');
+  await new Promise((done) => { gone.onblocked = done; });
+  up.result.close();
+  await answer(gone);
+  check('deleted', (await indexedDB.databases()).length, 0);
+
+  check('held', await ask(b, ['hold']), 'held');
+  check('taken', await navigator.locks.request('door', { ifAvailable: true }, (l) => l), null);
+  const { held, pending } = await navigator.locks.query();
+  check('query', [held.map((l) => l.name).join(), pending.length], ['door', 0]);
+  let order = '';
+  const waiting = navigator.locks.request('door', async (l) => { order += l.name; });
+  await pause(20);
+  check('waits', order, '');
+  await ask(b, ['free']);
+  await waiting;
+  check('comes in', order, 'door');
+  check('held again', await ask(b, ['hold']), 'held');
+  const after = navigator.locks.request('door', () => 'free');
+  b.terminate();
+  check('a lock goes with its worker', await after, 'free');
+  const slow = navigator.locks.request('x', () => new Promise(() => {}));
+  check('stolen', [await navigator.locks.request('x', { steal: true }, () => 1), await slow.catch((e) => e.name)], [1, 'AbortError']);
+  const stop = new AbortController(), never = navigator.locks.request('y', () => new Promise(() => {}));
+  const late = navigator.locks.request('y', { signal: stop.signal }, () => 1).catch((e) => e.name);
+  stop.abort();
+  check('given up', await late, 'AbortError');
+})();
+</script>
