@@ -1,4 +1,4 @@
-//! `Promise` i jego kombinatory.
+//! `Promise` and its combinators.
 
 use super::*;
 
@@ -143,7 +143,7 @@ fn finally(vm: &mut Vm, a: Args) -> JsResult {
                 let r = vm.call(f, Value::UNDEFINED, &[])?;
                 let Some(c) = c.as_obj() else { return Ok(v) };
                 let p = promise_resolve(vm, c, r)?;
-                // Po zakończeniu funkcji wraca pierwotna wartość lub błąd.
+                // After the function ends, the original value or error comes back.
                 let back: NativeFn = |vm, a| {
                     let v = vm.captured(a.callee, 0);
                     if vm.captured(a.callee, 1) == Value::TRUE { Err(Throw(v)) } else { Ok(v) }

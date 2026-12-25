@@ -1453,9 +1453,15 @@ impl Heap {
         self.bigs.reuse();
         self.envs.reuse();
         self.stale = weak_maps.into_iter().map(|o| Part { what: What::Weak, id: o.0, at: 0 }).collect();
-        if self.stale.is_empty() {
-            self.objs.reuse();
-            self.strs.reuse();
+        // As long as this lasts, new entries go to the end of the tables and make them grow. So all but the biggest maps
+        // are done at once, except in tests of the engine.
+        let now = Instant::now();
+        let end = if self.verify { Some(now) } else { self.until.map(|t| t.max(now) + SLICE_TIME / 2) };
+        loop {
+            self.clean_step();
+            if self.stale.is_empty() || end.is_some_and(|t| Instant::now() >= t) {
+                break;
+            }
         }
         self.debt = 0;
         self.last_step = 0;
