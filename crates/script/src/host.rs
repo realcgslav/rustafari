@@ -1,5 +1,6 @@
 //! Granica między skryptami a stroną. Silnik strony daje to, czego skrypt nie policzy sam: układ, sieć i nawigację.
 
+use crate::flow::Flow;
 use rf_dom::{Document, NodeId};
 use rf_css::Style;
 use rf_net::{Response, Url};
@@ -102,6 +103,8 @@ pub struct Fetch {
     pub stay: bool,
     /// Skrypt blokujący parser jest ważniejszy niż reszta.
     pub urgent: bool,
+    /// Where the content may go while it comes, instead of into the answer.
+    pub flow: Option<Arc<Flow>>,
 }
 
 /// Wynik żądania. `Err` to błąd sieci albo brak zgody serwera.

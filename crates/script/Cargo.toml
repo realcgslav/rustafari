@@ -15,3 +15,4 @@ rf-net.workspace = true
 rf-render.workspace = true
 rf-text.workspace = true
 encoding_rs.workspace = true
+flate2.workspace = true

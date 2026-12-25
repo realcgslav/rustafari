@@ -4,7 +4,7 @@ use crate::{
     call_export, enter, events,
     host::Change,
     mutate,
-    net,
+    net, worker,
     world::{R, Stage, World, world, wrap},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns};
@@ -52,6 +52,8 @@ pub(crate) struct Scripts {
     /// Skrypt z kodu ustawił `async`, więc sam decyduje o kolejności.
     pub ordered_flag: HashSet<NodeId>,
     pub current: Option<NodeId>,
+    /// The script that runs now for the first time is from another server that did not allow the page to read it.
+    pub quiet: bool,
     parser: Option<Parser>,
     /// Opened by `document.open()` and not closed yet.
     pub opened: bool,
@@ -520,7 +522,10 @@ fn run(vm: &mut Vm, i: Item) -> R<()> {
             let shadowed = w.doc(|d| d.root(i.node) != NodeId::ROOT);
             let old = std::mem::replace(&mut w.scripts.borrow_mut().current, Some(i.node).filter(|_| !shadowed));
             let start = Instant::now();
+            let quiet = w.is_muted(&name);
+            let before = std::mem::replace(&mut w.scripts.borrow_mut().quiet, quiet);
             let out = enter(vm, |vm| vm.eval(&src, &name).map(drop));
+            w.scripts.borrow_mut().quiet = before;
             trace(Some(start), || format!("script {} B {name}", src.len()));
             w.scripts.borrow_mut().current = old;
             out?;
@@ -649,6 +654,11 @@ pub(crate) fn module_arrived(vm: &mut Vm, url: String, ty: String, reply: Result
                 "css" => {
                     let s = vm.string(text);
                     call_export(vm, "sheetModule", &[s]).map(|v| vm.value_module(&key, v))
+                }
+                // A file has no type. Anything else has to say that it is a script.
+                _ if r.url.scheme != "file" && !worker::scripty(&r) => {
+                    let kind = r.header("content-type").unwrap_or_default();
+                    Err(vm.type_error(&format!("Failed to load module script: {url} has the type \"{kind}\" and not that of a script")))
                 }
                 _ => vm.compile_module(&text, &r.url.to_string()),
             }

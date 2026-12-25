@@ -1470,7 +1470,7 @@ impl Host for Stage {
         }
         let loader = l.loader.clone();
         let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: p.within(), ..Request::part(f.url, &p.sender()) };
-        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent });
+        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent, flow: f.flow });
     }
     fn abort(&mut self, id: u64) {
         let page = self.0.id;

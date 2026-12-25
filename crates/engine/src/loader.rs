@@ -9,7 +9,7 @@ use rf_dom::NodeId;
 use rf_media::stream::{self, Part};
 use rf_net::{Cancel, Client, Rank, Request, Response, Sink, Url};
 use rf_render::{Photo, Pixels, shrink};
-use rf_script::{Fetch, Net, Reply};
+use rf_script::{Fetch, Flow, Net, Reply};
 use std::{
     collections::{HashMap, VecDeque},
     io::Cursor,
@@ -97,9 +97,9 @@ pub enum Job {
     /// Adres i jego zapis z arkusza.
     Font(Url, String),
     /// Żądanie skryptu, jego numer i to, czy czeka na nie parser.
-    Fetch { id: u64, request: Request, urgent: bool },
+    Fetch { id: u64, request: Request, urgent: bool, flow: Option<Arc<Flow>> },
     /// The same for a worker, which takes the answer by itself.
-    Direct { id: u64, request: Request, done: Box<dyn FnOnce(Reply) + Send> },
+    Direct { id: u64, request: Request, flow: Option<Arc<Flow>>, done: Box<dyn FnOnce(Reply) + Send> },
     /// Something the page will need in a moment.
     Ahead(Ahead),
     /// Obraz i zmniejszenie, jak w `Photo::level`.
@@ -257,6 +257,8 @@ pub struct Loader {
 /// Wątki głównie czekają na sieć, a HTTP/2 przyjmuje wiele żądań naraz. Osiem zostaje zawsze dla stylów i fontów.
 const THREADS: usize = IMAGES + DECODERS + 8;
 const IMAGES: usize = 56;
+/// An answer of this size comes to a script in one piece.
+const SMALL: usize = 64 << 10;
 /// Tyle obrazów naraz pobieramy z jednego serwera: przez HTTP/1.1, który ma tyle połączeń, i przez HTTP/2.
 const PER_HOST: usize = 6;
 const PER_MANY: usize = IMAGES - 8;
@@ -430,7 +432,7 @@ impl Net for Line {
             return done(Err("Failed to fetch".into()));
         }
         let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: self.within.clone(), ..Request::part(f.url, &self.from) };
-        self.shared.push(self.page, &self.from, &self.within, Job::Direct { id: f.id, request, done });
+        self.shared.push(self.page, &self.from, &self.within, Job::Direct { id: f.id, request, flow: f.flow, done });
     }
     fn abort(&self, id: u64) {
         self.shared.abort(self.page, id);
@@ -541,6 +543,21 @@ impl Shared {
         (d, Sink::File(sink))
     }
 
+    /// Asks for something for a script. What is long or of unknown length goes into `flow` as it comes.
+    fn ask(&self, request: Request, flow: Option<Arc<Flow>>, cancel: &Arc<Cancel>) -> Reply {
+        let head = request.method == "HEAD";
+        let r = self.client.save(request, cancel, &mut |url, status, headers| {
+            let flow = flow.as_ref().filter(|_| url.is_http() && !head && !matches!(status, 204 | 205))?;
+            let size = headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-length")).and_then(|h| h.1.trim().parse::<usize>().ok());
+            if size.is_some_and(|n| n <= SMALL) {
+                return None;
+            }
+            flow.begin(Response { url: url.clone(), status, headers: headers.to_vec(), body: Arc::default() });
+            Some(Sink::Page(Box::new(Pour(flow.clone(), cancel.clone()))))
+        });
+        r.map_err(|e| e.to_string())
+    }
+
     /// Wynik pracy albo nic, jeśli okno wie już wszystko.
     fn run(self: &Arc<Self>, Task { page, from, within, job, cancel }: Task) -> Option<Done> {
         let part = |url: Url| Request { within: within.clone(), ..Request::part(url, &from) };
@@ -592,9 +609,9 @@ impl Shared {
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
-            Job::Fetch { id, request, .. } => Done::Fetch { id, reply: self.client.send(request, &cancel).map_err(|e| e.to_string()) },
-            Job::Direct { request, done, .. } => {
-                let reply = self.client.send(request, &cancel).map_err(|e| e.to_string());
+            Job::Fetch { id, request, flow, .. } => Done::Fetch { id, reply: self.ask(request, flow, &cancel) },
+            Job::Direct { request, flow, done, .. } => {
+                let reply = self.ask(request, flow, &cancel);
                 if !cancel.cancelled() {
                     done(reply);
                 }
@@ -619,6 +636,18 @@ impl Shared {
                 Done::Decoded(photo)
             }
         })
+    }
+}
+
+/// Passes on content that a script reads as it comes.
+struct Pour(Arc<Flow>, Arc<Cancel>);
+
+impl std::io::Write for Pour {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes, || self.1.cancelled()).map(|_| bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
 }
 
