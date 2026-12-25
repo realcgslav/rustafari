@@ -85,10 +85,11 @@ fn run() -> io::Result<()> {
     let mut out = asks.try_clone()?;
     let lib = Ffmpeg::load();
     // From here on nothing from the network has been looked at, and nothing outside can be touched.
-    if !sandbox::close(SLOT * SLOTS as u64) {
-        eprintln!("the decoder runs without a sandbox");
+    let closed = sandbox::close(SLOT * SLOTS as u64);
+    if !closed {
+        eprintln!("the decoder can't close itself in a sandbox, so it won't decode anything");
     }
-    let Some(lib) = lib else { return Answer::Hello { codecs: 0 }.send(&mut out) };
+    let Some(lib) = lib.filter(|_| closed) else { return Answer::Hello { codecs: 0 }.send(&mut out) };
     Answer::Hello { codecs: lib.codecs() }.send(&mut out)?;
     let shared = Arc::new(Shared { state: Mutex::new(State { free: (0..SLOTS as u32).rev().collect(), ..State::default() }), moved: Condvar::new(), out: Mutex::new(out) });
     let mut started = [false; 2];

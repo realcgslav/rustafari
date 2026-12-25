@@ -1,6 +1,6 @@
 //! The walls around the decoder: after [`close`] the process can compute, use its two open files, get memory and start
 //! threads, and nothing else. It can't open a file, reach the network, start a program or make memory executable.
-//! The lists are for Linux on x86-64 and ARM64. Elsewhere the decoder still has its own process, but no walls.
+//! The lists are for Linux on x86-64 and ARM64. Elsewhere [`close`] fails, and films don't play.
 
 use std::{
     ffi::{c_int, c_long, c_ulong, c_void},
