@@ -34,6 +34,7 @@ const next = (w) => new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.one
   // Failures.
   check('no script', [await next(new Worker('/none.js')), await next(new Worker('https://open.example/dir/a.js')), await next(new Worker('/dir/data.txt'))], ['error ', 'error ', 'error ']);
   check('error', await next(make('null.x')), "error Uncaught TypeError: Cannot read properties of null (reading 'x')");
+  check('unreadable', await next(make('celowy błąd')), 'error ');
   check('handled error', await next(make('onerror = (m) => { postMessage(m); return true; }; throw "own"')), 'Uncaught own');
   throws('address', () => new Worker('http://a b'), 'SyntaxError');
 

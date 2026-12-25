@@ -973,7 +973,7 @@ pub(crate) struct Failure {
     line: u32,
     column: u32,
     /// The text for the console.
-    shown: String,
+    pub shown: String,
 }
 
 impl Failure {
@@ -1014,11 +1014,15 @@ pub(crate) fn report(vm: &mut Vm, t: Throw) -> R<()> {
         return Err(t);
     }
     let value = t.value();
+    let f = describe(vm, t);
+    failed(vm, f, value)
+}
+
+pub(crate) fn describe(vm: &mut Vm, t: Throw) -> Failure {
     let info = vm.describe(t);
     let shown = if info.stack.is_empty() { &info.message } else { &info.stack };
     let file = if info.file.starts_with(INTERNAL) { "" } else { &info.file };
-    let f = Failure { message: format!("Uncaught {}", info.message), file: file.to_owned(), line: info.line, column: info.column, shown: format!("Uncaught {shown}") };
-    failed(vm, f, value)
+    Failure { message: format!("Uncaught {}", info.message), file: file.to_owned(), line: info.line, column: info.column, shown: format!("Uncaught {shown}") }
 }
 
 /// Rozsyła zdarzenia, które strona wywołała sama. Środek skryptu widzi od razu tylko zmianę fokusu, reszta czeka na koniec zadania.

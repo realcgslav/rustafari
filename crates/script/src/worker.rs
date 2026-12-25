@@ -205,7 +205,16 @@ fn run(s: Start) {
             let args = [vm.string(&*address)];
             return call_export(vm, "loadModule", &args).map(drop);
         };
-        crate::enter(vm, |vm| vm.eval(&source, &address).map(drop))?;
+        let script = match vm.compile(&source, &address) {
+            Ok(s) => s,
+            // A script that can't be read is the same as one that isn't there.
+            Err(t) => {
+                world(vm).print("error", &events::describe(vm, t).shown);
+                messages::send(&agent, inside.port, Parcel::Failed);
+                return Ok(());
+            }
+        };
+        crate::enter(vm, |vm| vm.run(&script).map(drop))?;
         messages::start(vm, inside.port);
         Ok(())
     });
