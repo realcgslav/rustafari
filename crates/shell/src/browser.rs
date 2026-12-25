@@ -1043,10 +1043,10 @@ impl Browser {
             if let Some(url) = t.pending.take() {
                 // A page that couldn't be opened is replaced by an explanation with a way out.
                 let e = match e {
-                    Event { page, done: Done::Document(Err(why)) } => {
+                    Event { page, at, done: Done::Document(Err(why)) } => {
                         let body = ui::failed(&url, &why, ui::ENGINES[self.settings.engine].1).into_bytes().into();
                         let headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
-                        Event { page, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
+                        Event { page, at, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
                     }
                     e => e,
                 };

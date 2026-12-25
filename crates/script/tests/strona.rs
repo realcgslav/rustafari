@@ -302,7 +302,7 @@ fn load_into(page: Page, html: &str, files: &HashMap<&str, String>) -> Tab {
     let mut turns = 0;
     while turns < 40_000 {
         turns += if run.has_workers() { 1 } else { 20 };
-        let wait = run.work(Duration::from_millis(50));
+        let wait = run.work(Duration::from_millis(50), || None);
         if run.wants_frame() {
             run.frame(run.clock());
         }
@@ -431,7 +431,7 @@ fn workers_end_with_the_page() {
     let made = "w = new Worker(URL.createObjectURL(new Blob(['postMessage(1); for (;;);']))); w.onmessage = () => { w.came = true; }; ''";
     t.run.eval(made).unwrap();
     while t.run.eval("!!w.came").unwrap() == "false" {
-        t.run.work(Duration::from_millis(5));
+        t.run.work(Duration::from_millis(5), || None);
         std::thread::sleep(Duration::from_millis(1));
     }
     // Every worker holds a copy of the network of its page.

@@ -830,6 +830,17 @@ fn a_page_starved_in_the_background_loads_again() {
     assert_eq!(loads(), 2);
 }
 
+/// Answers that came during a long task are heard before a timer set at its end, even if hearing each of them takes long.
+#[test]
+fn what_came_first_is_heard_first() {
+    let (mut d, _, _) = open("/busy");
+    js(&mut d, "out = []; hold = (ms) => { const t = performance.now(); while (performance.now() - t < ms); }; \
+        ask = (i) => { const x = new XMLHttpRequest; x.open('GET', '/nap/' + i); x.onload = () => { hold(60); out.push(i) }; x.send() }; \
+        setTimeout(() => { for (let i = 1; i < 7; i++) ask(i); hold(700); setTimeout(() => out.push('timer'), 100) }, 0); 0");
+    until(&mut d, "out.length == 7");
+    assert_eq!(js(&mut d, "out.at(-1)"), "timer");
+}
+
 /// The reader goes elsewhere while a page waits: to another tab, to a new one, or behind another window. A frame of another
 /// origin follows the page around it.
 #[test]

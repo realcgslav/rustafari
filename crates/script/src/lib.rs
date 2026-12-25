@@ -368,7 +368,9 @@ impl Runtime {
     }
 
     /// Posuwa stronę naprzód: parsowanie, skrypty, zegary. Kończy po upływie `budget` i mówi, za ile trzeba wrócić.
-    pub fn work(&self, budget: Duration) -> Option<Duration> {
+    /// `queued`: since when an answer has been waiting to be delivered. A timer set for a later moment waits behind it, because
+    /// a page may count on hearing about things in the order in which they happened.
+    pub fn work(&self, budget: Duration, queued: impl Fn() -> Option<Instant>) -> Option<Duration> {
         let end = Instant::now() + budget;
         let w = self.world()?;
         loop {
@@ -376,7 +378,7 @@ impl Runtime {
                 let done = messages::sort(&w, i.take());
                 done.into_iter().for_each(|(id, r)| w.timers.borrow_mut().reply(id, r));
             }
-            let more = self.task(|vm| Ok(scripts::step(vm)? || timers::run_one(vm)?));
+            let more = self.task(|vm| Ok(scripts::step(vm)? || timers::run_one(vm, queued())?));
             if w.dead.get() {
                 // Po wyłączeniu skryptów reszta strony ma się jeszcze doczytać.
                 scripts::finish_quietly(&w);

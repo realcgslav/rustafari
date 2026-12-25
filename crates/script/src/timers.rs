@@ -210,7 +210,8 @@ pub(crate) fn task(vm: &mut Vm, a: Args) -> R {
 }
 
 /// Uruchamia jedno zadanie, na które przyszedł czas. Zwraca, czy jakieś było.
-pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
+/// `queued`: when something else came that hasn't had its turn yet.
+pub(crate) fn run_one(vm: &mut Vm, queued: Option<Instant>) -> R<bool> {
     let w = world(vm);
     let next = w.timers.borrow_mut().tasks.pop_front();
     match next {
@@ -231,7 +232,7 @@ pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
     let now = w.now();
     let (f, args) = {
         let mut t = w.timers.borrow_mut();
-        let Some((&due, _)) = t.list.first_key_value().filter(|e| left(&w, *e.0).is_zero()) else { return Ok(false) };
+        let Some((&due, _)) = t.list.first_key_value().filter(|e| left(&w, *e.0).is_zero() && queued.is_none_or(|q| w.start + Duration::from_micros(e.0.0) <= q)) else { return Ok(false) };
         let timer = t.list.remove(&due).unwrap();
         t.due.remove(&due.1);
         let out = (timer.f, timer.args.clone());

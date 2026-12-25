@@ -271,7 +271,7 @@ impl Page {
                 if !quiet {
                     r.flush();
                 }
-                let wait = r.work(end.saturating_duration_since(Instant::now()));
+                let wait = r.work(end.saturating_duration_since(Instant::now()), || loader.events.oldest());
                 // Obrazy poznajemy dopiero z układu, a `load` ma na nie poczekać.
                 (wait, !r.is_loaded() && !r.is_parsing() && !r.is_dead())
             });
