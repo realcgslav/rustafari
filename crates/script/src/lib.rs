@@ -79,6 +79,19 @@ pub fn pause() {
     }
 }
 
+static SHOW: OnceLock<fn()> = OnceLock::new();
+
+/// `f` shows the page as it is, before its scripts begin something that may take long.
+pub fn on_show(f: fn()) {
+    let _ = SHOW.set(f);
+}
+
+pub fn show() {
+    if let Some(f) = SHOW.get() {
+        f();
+    }
+}
+
 /// What a script stops for until the reader answers: `alert`, `confirm`, or `prompt` with the text that is there at first.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Question {

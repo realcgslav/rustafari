@@ -85,6 +85,7 @@ pub fn run(start: Option<&str>) {
         }
     });
     rf_engine::on_pause(meanwhile::pause);
+    rf_engine::on_show(meanwhile::show);
     rf_engine::on_ask(meanwhile::ask);
     rf_engine::on_release(system::trim_memory);
     let mut browser = Browser::new(Loader::new(move || {
@@ -307,6 +308,8 @@ fn quick(m: &Msg, b: &mut Browser) -> bool {
     match m {
         Msg::Wake | Msg::Event(WindowEvent::RedrawRequested) => true,
         Msg::Event(WindowEvent::MouseWheel { .. }) => b.can_glance(),
+        Msg::Event(WindowEvent::CursorMoved { .. }) => !b.is_dragging(),
+        Msg::Event(WindowEvent::KeyboardInput { event, .. }) => key(event.clone(), b.mods).is_none_or(|k| b.can_glance_key(&k)),
         _ => false,
     }
 }

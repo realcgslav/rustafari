@@ -825,7 +825,7 @@ impl Page {
     }
 
     /// Whether the point lies in an embedded frame that scrolls on its own there.
-    pub(super) fn frame_scrolls(&self, at: (f32, f32)) -> bool {
+    pub fn frame_scrolls(&self, at: (f32, f32)) -> bool {
         let Some((tree, _)) = &self.view else { return false };
         self.hit_ready(at).and_then(|h| Some((h.at, &tree.boxes[h.id], self.kid(tree.boxes[h.id].node?)?))).is_some_and(|(p, b, k)| {
             let at = (p.0 - b.x - b.border.left - b.padding.left, p.1 - b.y - b.border.top - b.padding.top);

@@ -37,6 +37,8 @@ pub struct Meanwhile {
     running: Option<(u64, Lent)>,
     /// Whether the window has only a still of that page.
     still: bool,
+    /// How far the wheel has moved the page that has yet to hear about it.
+    pub wheeled: Option<(f32, f32)>,
     /// What has to wait for the end of the script.
     later: Vec<Box<dyn FnOnce(&mut Browser)>>,
     /// What the reader has answered to a script.
@@ -57,6 +59,17 @@ pub fn pause() -> bool {
     let Some(b) = PARKED.take() else { return false };
     let mut b = Parked(Some(b));
     b.0.as_mut().is_some_and(|b| b.attend())
+}
+
+/// The page has something to show before its scripts go on.
+pub fn show() {
+    let mut b = Parked(PARKED.take());
+    if let Some(b) = &mut b.0 {
+        b.with_page(|b, desk| {
+            b.stale[0] = true;
+            desk(b, false);
+        });
+    }
 }
 
 /// A script asks the reader and waits for the answer. The browser goes on meanwhile.
@@ -136,10 +149,10 @@ impl Browser {
         self.meanwhile.still
     }
 
-    /// Whether the wheel moves the page itself, so that it doesn't have to wait even for a layout.
+    /// Whether the wheel moves the page or an area inside it, so that it doesn't have to wait even for a layout. A frame does.
     pub fn can_glance(&mut self) -> bool {
         let l = self.layer();
-        l == Layer::Page && !self.mods.ctrl && self.popup.is_none() && self.target(l).is_some_and(|(p, at)| p.is_bare(at))
+        l == Layer::Page && !self.mods.ctrl && self.popup.is_none() && self.target(l).is_some_and(|(p, at)| !p.frame_scrolls(at))
     }
 
     pub fn put_off(&mut self, f: impl FnOnce(&mut Browser) + 'static) {

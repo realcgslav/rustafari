@@ -1738,6 +1738,11 @@ impl Browser {
         self.held(self.at) && self.focus == Focus::Page && self.popup.as_ref().is_none_or(Popup::is_of_page)
     }
 
+    /// Whether the key can be taken even during a layout: it scrolls, or it waits for the page and not for the browser.
+    pub fn can_glance_key(&self, key: &Key) -> bool {
+        self.keys_wait() && !self.is_shortcut(key)
+    }
+
     /// Repeats an action after the script, with the mouse where it was.
     fn redo(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
         let was = (self.mouse, self.mods);
@@ -1749,6 +1754,11 @@ impl Browser {
             (b.mouse, b.mods) = now;
             b.rest = Some(Instant::now());
         });
+    }
+
+    /// Whether a button of the mouse is down and moves something.
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.grabbed.is_some() || self.carried.is_some() || self.dragged.is_some()
     }
 
     fn mark(&mut self, l: Layer) {
@@ -2078,6 +2088,17 @@ impl Browser {
         let idle = !self.gliding();
         // The page may listen for the wheel and take its time, and the next movements don't wait for that.
         let Some(moved) = self.reach(l, |p, at| if smooth { p.scroll_now(at, dx, dy) } else { p.wheel(at, dx, dy) }) else { return };
+        if l == Layer::Page && self.held(self.at) {
+            let old = self.meanwhile.wheeled.replace((dx, dy));
+            if let Some(d) = old {
+                self.meanwhile.wheeled = Some((d.0 + dx, d.1 + dy));
+            } else {
+                self.put_off(|b| {
+                    let (dx, dy) = b.meanwhile.wheeled.take().unwrap_or_default();
+                    b.reach(Layer::Page, |p, at| p.hear_wheel(at, dx, dy));
+                });
+            }
+        }
         if smooth {
             self.slid = moved;
             self.rest = Some(Instant::now() + STILL);
@@ -2173,6 +2194,15 @@ impl Browser {
 
     pub fn key(&mut self, key: Key) {
         if self.keys_wait() && !self.is_shortcut(&key) {
+            let (mods, idle) = (self.mods, !self.gliding());
+            if self.pinched.is_none() && self.page_mut().is_some_and(|p| p.key_ahead(&key, mods)) {
+                self.typed = Instant::now();
+                if idle {
+                    self.frame = self.typed;
+                }
+                self.stale[0] = true;
+                return self.redo(move |b| _ = b.busy(b.at, |p, _| p.hear_key(&key, mods)));
+            }
             return self.redo(move |b| b.key(key));
         }
         self.unpinch();
