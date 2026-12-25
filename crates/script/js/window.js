@@ -1,4 +1,4 @@
-// Drobne interfejsy okna: navigator, performance, crypto, matchMedia, wiadomości.
+// Drobne interfejsy okna: navigator, performance, matchMedia, wiadomości.
 (function ($, window) {
   'use strict';
   const only = (key) => { if (key !== $) throw new TypeError('Illegal constructor'); };
@@ -37,16 +37,17 @@
     requestMediaKeySystemAccess() { return Promise.reject(new ($.use('DOMException'))('Unsupported keySystem or supportedConfigurations.', 'NotSupportedError')); }
     get mediaCapabilities() { return $.use('mediaCapabilities'); }
     sendBeacon(url, data) { $.use('fetch')(url, { method: 'POST', body: data, mode: 'no-cors', credentials: 'include' }).catch(() => {}); return true; }
-    get clipboard() { return clipboard; }
-    get permissions() { return permissions; }
-    get mediaDevices() { return undefined; }
-    get connection() { return undefined; }
-    get serviceWorker() { return undefined; }
+    get clipboard() { return $.use('clipboard'); }
+    get geolocation() { return $.use('geolocation'); }
+    get locks() { return $.use('locks'); }
+    get mediaDevices() { return $.use('mediaDevices'); }
+    get permissions() { return $.use('permissions'); }
+    get storage() { return $.use('storage'); }
+    get userActivation() { return $.use('userActivation'); }
+    getGamepads() { return []; }
   }
-  for (const k of ['mediaDevices', 'connection', 'serviceWorker']) delete Navigator.prototype[k];
+  if (!window.isSecureContext) for (const k of ['clipboard', 'locks', 'mediaDevices', 'storage']) delete Navigator.prototype[k];
   const plugins = new PluginArray();
-  const clipboard = { writeText: () => Promise.reject(err('Write permission denied.', 'NotAllowedError')), readText: () => Promise.reject(err('Read permission denied.', 'NotAllowedError')) };
-  const permissions = { query: ({ name }) => Promise.resolve(Object.assign(new EventTarget(), { name, state: 'denied', onchange: null })) };
 
   class Screen {
     constructor(key) { only(key); }
@@ -154,110 +155,6 @@
   }
   const { offer } = PerformanceObserver;
   delete PerformanceObserver.offer;
-
-  // --- crypto ---
-  // SHA-1 i SHA-2 na 32-bitowych słowach; SHA-384 i 512 na BigInt, bo są rzadkie.
-  const primes = [];
-  for (let n = 2; primes.length < 80; n++) if (primes.every((p) => n % p)) primes.push(n);
-  const root = (p, k, bits) => {
-    // Część ułamkowa pierwiastka k-tego stopnia, policzona dokładnie na liczbach całkowitych.
-    const x = BigInt(p) << BigInt(bits * k);
-    let lo = 0n, hi = 1n << BigInt(bits + 10);
-    while (lo < hi) { const m = lo + hi + 1n >> 1n; if (m ** BigInt(k) <= x) lo = m; else hi = m - 1n; }
-    return lo & (1n << BigInt(bits)) - 1n;
-  };
-  const pad = (data, block) => {
-    const size = block / 8, n = Math.ceil((data.length + 1 + size) / block) * block, out = new Uint8Array(n);
-    out.set(data);
-    out[data.length] = 128;
-    new DataView(out.buffer).setBigUint64(n - 8, BigInt(data.length) * 8n);
-    return new DataView(out.buffer);
-  };
-  const rot = (x, n) => x >>> n | x << 32 - n;
-  const sha1 = (data) => {
-    const v = pad(data, 64), h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0], w = new Int32Array(80);
-    for (let at = 0; at < v.byteLength; at += 64) {
-      for (let i = 0; i < 80; i++) w[i] = i < 16 ? v.getInt32(at + 4 * i) : rot(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 31);
-      let [a, b, c, d, e] = h;
-      for (let i = 0; i < 80; i++) {
-        const [f, k] = i < 20 ? [b & c | ~b & d, 0x5A827999] : i < 40 ? [b ^ c ^ d, 0x6ED9EBA1] : i < 60 ? [b & c | b & d | c & d, 0x8F1BBCDC] : [b ^ c ^ d, 0xCA62C1D6];
-        [a, b, c, d, e] = [rot(a, 27) + f + e + k + w[i] | 0, a, rot(b, 2), c, d];
-      }
-      [a, b, c, d, e].forEach((x, i) => { h[i] = h[i] + x | 0; });
-    }
-    return h;
-  };
-  let k256, h256;
-  const sha256 = (data) => {
-    k256 ??= primes.slice(0, 64).map((p) => Number(root(p, 3, 32)) | 0);
-    h256 ??= primes.slice(0, 8).map((p) => Number(root(p, 2, 32)) | 0);
-    const v = pad(data, 64), h = [...h256], w = new Int32Array(64);
-    for (let at = 0; at < v.byteLength; at += 64) {
-      for (let i = 0; i < 64; i++) {
-        if (i < 16) { w[i] = v.getInt32(at + 4 * i); continue; }
-        const x = w[i - 15], y = w[i - 2];
-        w[i] = w[i - 16] + (rot(x, 7) ^ rot(x, 18) ^ x >>> 3) + w[i - 7] + (rot(y, 17) ^ rot(y, 19) ^ y >>> 10);
-      }
-      let [a, b, c, d, e, f, g, j] = h;
-      for (let i = 0; i < 64; i++) {
-        const t = j + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + (e & f ^ ~e & g) + k256[i] + w[i] | 0;
-        const u = (rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
-        j = g; g = f; f = e; e = d + t | 0; d = c; c = b; b = a; a = t + u | 0;
-      }
-      [a, b, c, d, e, f, g, j].forEach((x, i) => { h[i] = h[i] + x | 0; });
-    }
-    return h;
-  };
-  const sha512 = (data, short) => {
-    const U = (x) => BigInt.asUintN(64, x), r = (x, n) => U(x >> n | x << 64n - n);
-    const k = primes.map((p) => root(p, 3, 64)), v = pad(data, 128), w = [];
-    const h = (short ? primes.slice(8, 16) : primes.slice(0, 8)).map((p) => root(p, 2, 64));
-    for (let at = 0; at < v.byteLength; at += 128) {
-      for (let i = 0; i < 80; i++) {
-        if (i < 16) { w[i] = v.getBigUint64(at + 8 * i); continue; }
-        const x = w[i - 15], y = w[i - 2];
-        w[i] = U(w[i - 16] + (r(x, 1n) ^ r(x, 8n) ^ x >> 7n) + w[i - 7] + (r(y, 19n) ^ r(y, 61n) ^ y >> 6n));
-      }
-      let [a, b, c, d, e, f, g, j] = h;
-      for (let i = 0; i < 80; i++) {
-        const t = U(j + (r(e, 14n) ^ r(e, 18n) ^ r(e, 41n)) + (e & f ^ U(~e) & g) + k[i] + w[i]);
-        const u = U((r(a, 28n) ^ r(a, 34n) ^ r(a, 39n)) + (a & b ^ a & c ^ b & c));
-        j = g; g = f; f = e; e = U(d + t); d = c; c = b; b = a; a = U(t + u);
-      }
-      [a, b, c, d, e, f, g, j].forEach((x, i) => { h[i] = U(h[i] + x); });
-    }
-    return h.slice(0, short ? 6 : 8);
-  };
-  const bytesOf = (b) => ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b);
-  class SubtleCrypto {
-    constructor(key) { only(key); }
-    async digest(algorithm, data) {
-      const name = `${algorithm?.name ?? algorithm}`.toUpperCase(), d = bytesOf(data);
-      if (name === 'SHA-384' || name === 'SHA-512') {
-        const h = sha512(d, name === 'SHA-384'), v = new DataView(new ArrayBuffer(h.length * 8));
-        h.forEach((x, i) => v.setBigUint64(8 * i, x));
-        return v.buffer;
-      }
-      if (name !== 'SHA-1' && name !== 'SHA-256') throw err('Unrecognized name.', 'NotSupportedError');
-      const h = name === 'SHA-1' ? sha1(d) : sha256(d), v = new DataView(new ArrayBuffer(h.length * 4));
-      h.forEach((x, i) => v.setInt32(4 * i, x));
-      return v.buffer;
-    }
-  }
-  class Crypto {
-    constructor(key) { only(key); }
-    get subtle() { return subtle; }
-    getRandomValues(a) {
-      if (!ArrayBuffer.isView(a) || a instanceof DataView || a instanceof Float32Array || a instanceof Float64Array) throw err("Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView is of the wrong type.", 'TypeMismatchError');
-      if (a.byteLength > 65536) throw err(`Failed to execute 'getRandomValues' on 'Crypto': The ArrayBufferView's byte length (${a.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`, 'QuotaExceededError');
-      bytesOf(a).set($.random(a.byteLength));
-      return a;
-    }
-    randomUUID() {
-      return $.use('uuid')();
-    }
-  }
-  const subtle = new SubtleCrypto($);
 
   // --- matchMedia ---
   const queries = new Set();
@@ -381,11 +278,11 @@
   const bar = { visible: true };
 
   if (!window.document) { delete Performance.prototype.timing; delete Performance.prototype.navigation; }
-  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, Performance, PerformanceObserver, SubtleCrypto, Crypto, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
+  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
   const navigator = new Navigator($);
   return {
-    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, crypto: new Crypto($), Crypto,
-    SubtleCrypto, matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
+    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming,
+    matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
     reportError: (e) => $.report(e), external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar, Notification, Image, Audio, Option,
     newPort, mediaTick, paintTick, lastModified
   };

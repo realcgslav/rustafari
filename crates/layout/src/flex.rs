@@ -455,7 +455,7 @@ impl Layout<'_> {
                 item.max = l.limit_width(c, f32::MAX, width);
                 item.min = l.limit_width(c, 0.0, width);
                 if st.min_width == Size::Auto && !hidden(st.overflow_x) {
-                    let least = l.min_content(c) - less;
+                    let least = if l.gives_way(c) { l.extra(c).0 } else { l.min_content(c) - less };
                     item.min = item.min.max(specified.map_or(least, |w| least.min(w)).min(item.max));
                 }
             });

@@ -209,6 +209,6 @@
   $.brand(DOMRectReadOnly, DOMRect, DOMRectList, DOMPointReadOnly, DOMPoint, DOMMatrixReadOnly, DOMMatrix, IntersectionObserver, IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry, ResizeObserverSize);
   return {
     DOMRectReadOnly, DOMRect, DOMRectList, DOMPointReadOnly, DOMPoint, DOMMatrixReadOnly, DOMMatrix, IntersectionObserver, IntersectionObserverEntry, ResizeObserver, ResizeObserverEntry, ResizeObserverSize, layoutTick,
-    rectList: (list) => new DOMRectList($, list), svgMatrix: (x, y) => new DOMMatrix([1, 0, 0, 1, x, y])
+    rectList: (list) => new DOMRectList($, list)
   };
 })

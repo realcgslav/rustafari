@@ -10,7 +10,7 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{Reach, stir}, style::{Display, Overflow}};
+use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{Reach, stir}, style::{Display, Float, Overflow, Position, Size}};
 use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
@@ -66,6 +66,8 @@ pub(super) struct Live {
     asked: ((u64, u64), HashMap<NodeId, Rc<Style>>),
     /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
     gesture: Option<Instant>,
+    /// Whether there has been one at any time.
+    acted: bool,
     pub(super) apart: bool,
     /// Pole z fokusem i jego wartość z chwili, gdy fokus dostało.
     before: Option<(NodeId, String)>,
@@ -124,6 +126,7 @@ impl Live {
             near: HashSet::new(),
             asked: Default::default(),
             gesture: None,
+            acted: false,
             apart: false,
             before: None,
             referrer,
@@ -369,7 +372,7 @@ impl Page {
     pub(crate) fn gesture(&mut self, apart: bool) {
         self.free_sound();
         if let Some(l) = &mut self.live {
-            (l.gesture, l.apart) = (Some(Instant::now()), apart);
+            (l.gesture, l.apart, l.acted) = (Some(Instant::now()), apart, true);
         }
     }
 
@@ -558,7 +561,7 @@ impl Page {
                     && let Some((_, Some((href, (cors, credentials), rank)))) = lookahead::link(|a| doc.attr(n, a))
                     && let Some(url) = base.join(href.trim()).filter(Url::is_http)
                 {
-                    wanted.push(Request { cors, credentials, rank, within: within.clone(), ..Request::part(url, &sender) });
+                    wanted.push(Request { cors, credentials, rank, awaited: rank == rf_net::Rank::Now, within: within.clone(), ..Request::part(url, &sender) });
                 }
             }
         }
@@ -726,6 +729,22 @@ impl Page {
         if matches!(b.kind, Kind::Inline | Kind::Break) {
             return None;
         }
+        // A block's automatic margins are what is left of the block around it.
+        let auto = match name {
+            "margin-left" => style.margin_left == Size::Auto,
+            "margin-right" => style.margin_right == Size::Auto,
+            _ => false,
+        };
+        if auto && style.float == Float::None && !matches!(style.position, Position::Absolute | Position::Fixed) {
+            let around = self.doc.flat_parent(n).and_then(|p| self.box_id(p));
+            let tree = &self.view.as_ref()?.0;
+            if let Some(o) = around.map(|o| &tree.boxes[o]).filter(|o| o.kind == Kind::Block) {
+                let b = &tree.boxes[id];
+                let free = if name == "margin-left" { b.x - o.x - o.border.left - o.padding.left } else { o.x + o.w - o.border.right - o.padding.right - b.x - b.w };
+                return Some(free.max(0.0));
+            }
+        }
+        let b = &self.view.as_ref()?.0.boxes[id];
         let inner = |v: f32, around: f32| if style.border_box { v } else { (v - around).max(0.0) };
         Some(match name {
             "width" | "inline-size" => inner(b.w, b.border.h() + b.padding.h()),
@@ -734,6 +753,8 @@ impl Page {
             "margin-right" => b.margin.right,
             "margin-bottom" => b.margin.bottom,
             "margin-left" => b.margin.left,
+            // The inner margins of a native list are no padding.
+            _ if b.widget == rf_layout::Widget::Select => return None,
             "padding-top" => b.padding.top,
             "padding-right" => b.padding.right,
             "padding-bottom" => b.padding.bottom,
@@ -887,7 +908,7 @@ impl Page {
                 self.soft.0.push(n);
             }
             "dir" | "lang" | "xml:lang" | "width" | "height" | "bgcolor" | "color" | "face" | "size" | "align" | "valign" | "border" | "nowrap" | "background" | "text" | "href" | "open"
-            | "cellpadding" | "cellspacing" => self.restyle.push(n),
+            | "cellpadding" | "cellspacing" | "frameborder" | "leftmargin" | "marginwidth" | "topmargin" | "marginheight" => self.restyle.push(n),
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }
@@ -915,6 +936,12 @@ impl Host for Stage {
     }
     fn site(&self) -> Url {
         self.0.site()
+    }
+    fn secure(&self) -> bool {
+        self.0.secure()
+    }
+    fn may_copy(&self) -> bool {
+        self.0.may_copy()
     }
     fn place(&self) -> Option<String> {
         self.0.storage()
@@ -1046,6 +1073,7 @@ impl Host for Stage {
             Change::Field(n) => p.stale.push(n),
             Change::Child { .. } => {}
             Change::Sheets => {
+                p.read_base();
                 if let Some(l) = &mut p.live {
                     l.sheets = true;
                 }
@@ -1137,8 +1165,24 @@ impl Host for Stage {
         self.0.fresh();
         self.0.node_at(at)
     }
+    fn caret_box(&mut self, place: (NodeId, usize)) -> Option<[f32; 3]> {
+        self.0.fresh();
+        self.0.caret_box(place)
+    }
+    fn place_at(&mut self, at: (f32, f32), inside: Option<NodeId>) -> Option<(NodeId, usize)> {
+        self.0.fresh();
+        self.0.place_near(at, inside)
+    }
+    fn range_boxes(&mut self, ends: [(NodeId, usize); 2]) -> Vec<[f32; 4]> {
+        self.0.fresh();
+        self.0.range_boxes(ends)
+    }
 
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String> {
+        if matches!(name, "margin" | "padding") {
+            let sides = ["top", "right", "bottom", "left"].map(|side| self.css(n, pseudo, &format!("{name}-{side}")));
+            return Some(rf_css::four(sides.map(Option::unwrap_or_default))).filter(|v| !v.trim().is_empty());
+        }
         let p = &mut self.0;
         let early = if p.behind() && !USED.contains(&name) { p.style_now(n) } else { None };
         let now = early.is_some();
@@ -1382,6 +1426,7 @@ impl Host for Stage {
     }
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>) {
         let p = &mut self.0;
+        p.marked.caret = range.filter(|r| r.0[0] == r.0[1]).map(|r| r.0[0]);
         match range {
             Some(_) => p.marked.chosen = range,
             None => {
@@ -1484,6 +1529,11 @@ impl Host for Stage {
         l.loader.converse(p.id, Request { within: p.within(), ..Request::part(s.url.clone(), &p.sender()) }, s);
     }
 
+    fn active(&self, ever: bool) -> bool {
+        let l = self.live();
+        if ever { l.acted } else { l.gesture.is_some_and(|t| t.elapsed() <= GESTURE) }
+    }
+
     fn travel(&mut self, t: Travel) {
         let act = match t {
             Travel::Go { url, replace } => return self.leave(url.into(), Some("_self"), false, replace),
@@ -1517,6 +1567,7 @@ impl Host for Stage {
                 }
                 Act::Pick(n)
             }
+            Travel::Copy(text) => Act::Copy(text),
             Travel::Open(url) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
                 if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {

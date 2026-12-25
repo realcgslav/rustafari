@@ -3,7 +3,8 @@
 //! `testharness KATALOG_WPT PLIK_Z_BŁĘDAMI dom html/dom domparsing css/selectors ...`
 //!
 //! Our own server knows only files. Tests that need scripts on the server or WebSocket want the one from WPT: with
-//! `WPT_SERVER=PORT` the tests come from it, and its `browser_host` has to be `web-platform.localhost`.
+//! `WPT_SERVER=HOST:PORT` the tests come from it. On a name outside `.localhost` the pages are no secure contexts, as the
+//! tests expect, but then the computer has to know the name.
 
 #[path = "wpt/server.rs"]
 mod server;
@@ -50,12 +51,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, report, dirs @ ..] = &args[..] else { panic!("użycie: testharness KATALOG_WPT PLIK_Z_BŁĘDAMI KATALOGI...") };
     let root = PathBuf::from(root).canonicalize().expect("katalog WPT");
-    let port = match std::env::var("WPT_SERVER") {
-        Ok(port) => {
+    let at = match std::env::var("WPT_SERVER") {
+        Ok(at) => {
             std::fs::write(root.join("resources/testharnessreport.js"), REPORT).expect("the report script");
-            port.parse().expect("a port")
+            at
         }
-        Err(_) => server::serve(root.clone(), REPORT),
+        Err(_) => format!("{}:{}", server::HOST, server::serve(root.clone(), REPORT)),
     };
     let mut tests = Vec::new();
     dirs.iter().for_each(|d| collect(&root.join(d), &root, &mut tests));
@@ -72,7 +73,7 @@ fn main() {
                 while let Some(path) = tests.get(next.fetch_add(1, Ordering::Relaxed)) {
                     turn += 1;
                     let start = Instant::now();
-                    let run = catch_unwind(AssertUnwindSafe(|| check(port, path, &tools, turn)));
+                    let run = catch_unwind(AssertUnwindSafe(|| check(&at, path, &tools, turn)));
                     let out = run.unwrap_or_else(|_| {
                         tools = fresh();
                         Outcome { path: path.clone(), passed: 0, total: 0, broken: Some("PANIKA"), log: String::new() }
@@ -141,9 +142,9 @@ fn collect(at: &Path, root: &Path, out: &mut Vec<String>) {
     }
 }
 
-fn check(port: u16, path: &str, (fonts, loader): &(Fonts, Loader), turn: u64) -> Outcome {
+fn check(server: &str, path: &str, (fonts, loader): &(Fonts, Loader), turn: u64) -> Outcome {
     let start = Instant::now();
-    let url = Url::parse(&format!("http://{}:{port}/{path}", server::HOST)).unwrap();
+    let url = Url::parse(&format!("http://{server}/{path}")).unwrap();
     let size = (800.0, 600.0);
     let mut page = Page::load(turn, &url, size, fonts, loader).expect("serwer odpowiada");
     // Strona, która ucichła, już nic nie dopowie.

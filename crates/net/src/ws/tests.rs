@@ -52,7 +52,11 @@ fn serve(more: &'static str, run: impl FnOnce(TcpStream) + Send + 'static) -> (U
         }
         let head = String::from_utf8(head).unwrap();
         let key = head.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap();
-        write!(s, "HTTP/1.1 101 Switching\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: {}\r\n{more}\r\n", proof(key)).unwrap();
+        // The first message comes together with the answer when `more` ends with it.
+        let (more, first) = more.split_once("\r\n\r\n").unwrap_or((more, ""));
+        let more = more.trim_end();
+        let more = if more.is_empty() { String::new() } else { format!("{more}\r\n") };
+        write!(s, "HTTP/1.1 101 Switching\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Accept: {}\r\n{more}\r\n{first}", proof(key)).unwrap();
         tx.send(head).unwrap();
         run(s);
     });
@@ -79,7 +83,7 @@ fn lost() -> News {
 #[test]
 fn numbers_from_the_specification() {
     assert_eq!(proof("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
-    assert_eq!([base64(b"a"), base64(b"ab"), base64(b"abc")], ["YQ==", "YWI=", "YWJj"]);
+    assert_eq!([&b"a"[..], b"ab", b"abc"].map(encode64), ["YQ==", "YWI=", "YWJj"]);
 }
 
 #[test]
@@ -117,6 +121,12 @@ fn a_conversation() {
 }
 
 #[test]
+fn a_message_together_with_the_greeting() {
+    let (url, _head) = serve("X: y\r\n\r\n\u{1}\u{1}a", |mut s| s.write_all(&server_frame(0x80, b"b")).unwrap());
+    assert_eq!(listen(&Client::default(), url, &[], &Outbox::default(), |_| {})[1], News::Text("ab".into()));
+}
+
+#[test]
 fn servers_that_break_the_rules() {
     for (what, frame, code) in [
         ("masked", vec![0x81, 0x80, 0, 0, 0, 0], 1002),
@@ -139,6 +149,9 @@ fn servers_that_break_the_rules() {
         let (kind, data) = rx.recv().unwrap().unwrap();
         assert_eq!((kind, u16::from_be_bytes([data[0], data[1]])), (0x88, code), "{what}");
     }
+    // A protocol that is not among those the page proposed.
+    let (url, _head) = serve("Sec-WebSocket-Protocol: other\r\n", |_| {});
+    assert_eq!(listen(&Client::default(), url, &["chat", "news"], &Outbox::default(), |_| {}), [lost()]);
     // Answers to the greeting that nobody asked for.
     for more in ["Sec-WebSocket-Protocol: chat\r\n", "Sec-WebSocket-Extensions: permessage-deflate\r\n"] {
         let (url, _head) = serve(more, |_| {});

@@ -122,6 +122,18 @@ fn wbudowane() {
     ]);
 }
 
+/// `await` in the body of a function that is a default value belongs to that function, not to the parameters.
+#[test]
+fn await_in_parameters() {
+    let mut vm = Vm::new();
+    vm.eval("var out; (async (a, b = async () => { await 1; return a + 1; }, c = async function () { await 2; return 3; }) => { out = [await b(), await c()].join(); })(1)", "t.js").unwrap();
+    vm.run_microtasks().unwrap();
+    assert_eq!(text(&mut vm, "out"), "2,3");
+    for bad in ["async (a = await 1) => a", "async (a = () => { await 1; }) => a", "async (a = async () => { await 1; }, b = await 2) => a"] {
+        assert!(vm.eval(bad, "t.js").is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn obietnice() {
     let mut vm = Vm::new();
@@ -503,4 +515,12 @@ fn stara_strona_ramki_znika() {
     }
     vm.collect_garbage();
     assert_eq!((vm.realms_alive(), kept.obj(&vm)), (2, Some(window)));
+}
+
+/// Inside a function `var` may repeat the name of a function, in a module as well. Only at the top of a module it may not.
+#[test]
+fn var_and_function_of_one_name_in_a_module() {
+    let mut vm = Vm::new();
+    assert!(vm.compile_module("export function f(t) { var r = t; function t() {} var t = 1; return r }", "a.js").is_ok());
+    assert!(vm.compile_module("function t() {} var t = 1", "b.js").is_err());
 }

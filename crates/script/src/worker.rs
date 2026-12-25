@@ -124,6 +124,8 @@ struct Start {
     name: String,
     module: bool,
     origin: String,
+    /// Whether the page that starts it is a secure context: a worker is one exactly then.
+    secure: bool,
     net: Arc<dyn Net>,
     hub: Arc<Hub>,
     end: End,
@@ -156,7 +158,8 @@ pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
         let control = Arc::new(Control { stop: AtomicBool::new(false), interrupt: OnceLock::new(), inbox });
         // A worker from `data:` belongs to no server.
         let origin = if url.scheme == "data" { url.origin() } else { mine.to_string() };
-        let s = Start { url, source, name, module, origin, net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
+        let secure = w.host.borrow().secure();
+        let s = Start { url, source, name, module, origin, secure, net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
         let Some(seat) = Seat::take(&agent.hub) else { return false };
         let made = std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
             // Until the last word is said, the worker counts as running.
@@ -208,7 +211,7 @@ fn run(s: Start) -> usize {
     if s.control.stopped() {
         return 0;
     }
-    let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
+    let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), secure: s.secure, net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
     let host: Shared = Rc::new(RefCell::new(place));
     let (end, control, module, name) = (s.end, s.control.clone(), s.module, s.name);
     let w = agent.vm.borrow_mut().scope(|vm| {
@@ -310,7 +313,7 @@ fn block(w: &World, id: u64) -> Reply {
 /// Asks for a script and waits. With `stay` only the server asked may answer.
 fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
-    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, credentials: Credentials::Include, asks: false, redirects: if stay { Redirects::Near } else { Redirects::Follow }, urgent: true, flow: None });
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, credentials: Credentials::Include, asks: false, redirects: if stay { Redirects::Near } else { Redirects::Follow }, urgent: false, flow: None });
     block(w, id).ok()
 }
 
@@ -433,7 +436,7 @@ EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent Prog
 DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \
 ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest \
 WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy \
-TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch WebSocket EventSource XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
+TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto CryptoKey MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch WebSocket EventSource XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
 TextEncoder TextDecoder ImageData Worker";
 
 /// Names of the global object that differ from those of a window, or `None` when it has no such name.
@@ -451,6 +454,7 @@ struct Place {
     doc: Document,
     url: Url,
     origin: Rc<str>,
+    secure: bool,
     net: Arc<dyn Net>,
     inbox: Arc<Inbox>,
     /// Requests on their way, so that one given up doesn't come back.
@@ -460,6 +464,9 @@ struct Place {
 impl Host for Place {
     fn origin(&self) -> Rc<str> {
         self.origin.clone()
+    }
+    fn secure(&self) -> bool {
+        self.secure
     }
     /// The address of the server, which `blob:` hides.
     fn site(&self) -> Url {

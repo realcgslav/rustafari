@@ -35,6 +35,8 @@ pub enum Kind {
     Menu(Vec<MenuItem>),
     Panel { section: Section, sites: Vec<Site>, armed: Option<String> },
     Files(Vec<Arc<Download>>),
+    /// The question of a script that waits for the answer.
+    Ask,
     /// Settings, and the button that has asked its question.
     Settings(Option<String>),
 }
@@ -52,7 +54,7 @@ pub struct Popup {
 impl Popup {
     /// Whether the popup has a field of its own to type in.
     pub fn types(&self) -> bool {
-        matches!(self.kind, Kind::Panel { .. } | Kind::Files(_) | Kind::Colors(_) | Kind::Chooser(_) | Kind::Settings(_))
+        matches!(self.kind, Kind::Panel { .. } | Kind::Files(_) | Kind::Colors(_) | Kind::Chooser(_) | Kind::Settings(_) | Kind::Ask)
     }
 
     /// Whether the popup belongs to a field of the page.
@@ -195,11 +197,13 @@ impl Browser {
             _ if p.is_hints() => return false,
             Key::Escape => self.close_list(),
             // The buttons of the settings are pressed like any others.
-            Key::Text(t) if t == " " && matches!(p.kind, Kind::Settings(_)) => _ = self.popup_key(&Key::Enter),
+            Key::Text(t) if t == " " && matches!(p.kind, Kind::Settings(_)) || matches!(p.kind, Kind::Ask) && self.list.as_ref().is_some_and(|l| !l.page.typing()) => _ = self.popup_key(&Key::Enter),
             Key::Enter => {
                 let own = self.list.as_ref().and_then(|l| l.page.focus().and_then(|(n, _)| l.page.id_of(n)).map(str::to_owned));
                 let (at, count) = (p.at, p.count);
+                let own_is_field = own.as_deref().is_none_or(|id| id == "query");
                 match (own, at) {
+                    _ if self.asks() && own_is_field => self.answer_question("ok"),
                     (Some(id), _) if id != "query" => self.popup_click(&id, false),
                     _ if self.chooser_enter() => {}
                     (_, Some(i)) => self.choose_row(i, self.mods.ctrl, !self.mods.ctrl),
@@ -223,6 +227,7 @@ impl Browser {
     pub fn popup_click(&mut self, id: &str, middle: bool) {
         match self.popup.as_ref().map(|p| &p.kind) {
             Some(Kind::Settings(_)) => return self.settings_click(id),
+            Some(Kind::Ask) => return self.answer_question(id),
             Some(Kind::Calendar(_)) => return self.calendar_click(id),
             Some(Kind::Colors(_)) => return self.colors_click(id),
             Some(Kind::Chooser(_)) if !id.starts_with('o') || id == "ok" => return self.chooser_click(id),

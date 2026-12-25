@@ -178,7 +178,7 @@ impl Lookahead {
         let Some(url) = self.base.join(href.trim()).filter(Url::is_http) else { return };
         if let Some((_, (cors, credentials), rank)) = want {
             if self.seen.insert(url.to_string()) {
-                out.push(Ahead::Fetch(Request { cors, credentials, rank, within: self.within.clone(), ..Request::part(url, &self.page) }));
+                out.push(Ahead::Fetch(Request { cors, credentials, rank, awaited: rank == Rank::Now, within: self.within.clone(), ..Request::part(url, &self.page) }));
             }
         } else if url.origin() != self.page.origin() && (tag.name == "link" || self.hosts.len() < HOSTS) && self.hosts.insert(url.origin()) {
             out.push(Ahead::Connect(url));

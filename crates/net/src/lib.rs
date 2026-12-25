@@ -14,6 +14,7 @@ mod http;
 pub mod record;
 mod site;
 mod trace;
+pub mod crypto;
 mod url;
 mod ws;
 
@@ -21,7 +22,7 @@ pub use body::{Body, Part};
 pub use cancel::{Cancel, Watch};
 pub use cookies::Changes;
 pub use cors::{Credentials, REFUSED, Redirects, is_simple, listed};
-pub use http::{Client, Rank, Request, Response, Sink, agent, percent_decode};
+pub use http::{Client, Rank, Request, Response, Sink, agent, encode64, percent_decode};
 pub use site::site;
 pub use trace::trace;
 pub use url::Url;

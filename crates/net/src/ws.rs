@@ -8,8 +8,8 @@
 
 use crate::{
     cancel::Cancel,
-    date,
-    http::{Client, HEAD, Request, bad, find, read_head, sender},
+    crypto,
+    http::{Client, HEAD, Request, bad, encode64, find, key, read_head, sender},
 };
 use std::{
     collections::VecDeque,
@@ -216,20 +216,10 @@ fn farewell(data: &[u8]) -> Result<(u16, String), Fault> {
     Ok((code, String::from_utf8(reason.to_vec()).map_err(|_| (1007, "a goodbye is not UTF-8"))?))
 }
 
-fn base64(data: &[u8]) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for three in data.chunks(3) {
-        let n = three.iter().fold(0u32, |n, b| n << 8 | *b as u32) << (8 * (3 - three.len()));
-        out.extend((0..4).map(|i| if i <= three.len() { CHARS[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' }));
-    }
-    out
-}
-
 /// What the server has to answer to prove that it knows WebSocket.
 fn proof(key: &str) -> String {
     let text = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    base64(ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, text.as_bytes()).as_ref())
+    encode64(&crypto::sha("SHA-1", text.as_bytes()).unwrap())
 }
 
 /// A connection after the greeting, and what the server managed to send together with it.
@@ -299,8 +289,8 @@ impl Line {
 }
 
 impl Client {
-    /// Talks with the server at `req.url`, where `http` stands for `ws` and `https` for `wss`, until either side has enough, and tells `hear` what comes. The page that
-    /// asks is `req.from`. When `hear` returns `false`, nobody listens any more.
+    /// Talks with the server at `req.url`, where `http` stands for `ws` and `https` for `wss`, until either side has
+    /// enough, and tells `hear` what comes. The page that asks is `req.from`. When `hear` returns `false`, nobody listens any more.
     pub fn converse(&self, req: Request, protocols: &[String], outbox: &Outbox, cancel: &Cancel, hear: &mut dyn FnMut(News) -> bool) {
         let (code, reason, clean) = self.talk(req, protocols, outbox, cancel, hear).unwrap_or((1006, String::new(), false));
         outbox.change(|w| w.over = true);
@@ -326,13 +316,13 @@ impl Client {
     fn greet(&self, req: &Request, protocols: &[String], cancel: &Cancel) -> io::Result<(Line, Vec<u8>, String)> {
         cancel.check()?;
         // A connection of its own, without HTTP/2.
-        let (sock, mut tls) = self.connect(&(req.url.host.clone(), req.url.port_or_default(), req.url.scheme == "https"), &self.plain)?;
+        let (sock, mut tls) = self.connect(&key(&req.url), &self.plain)?;
         sock.set_read_timeout(Some(HEAD))?;
         let same = sock.try_clone()?;
         let _watch = cancel.watch(move || drop(same.shutdown(Shutdown::Both)))?;
         let mut key = [0; 16];
         crate::random(&mut key);
-        let key = base64(&key);
+        let key = encode64(&key);
         let origin = req.from.as_ref().map(sender).unwrap_or_default();
         let mut head = format!("GET {} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: {origin}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n", req.url.path, req.url.authority());
         if !protocols.is_empty() {
@@ -353,7 +343,7 @@ impl Client {
         let (status, headers, _) = read_head(&mut from)?;
         let early = from.buffer().to_vec();
         drop(from);
-        self.take_cookies(req, &headers, date::now());
+        self.keep(req, &headers);
         let says = |name: &str, what: &str| find(&headers, name).is_some_and(|v| v.split(',').any(|p| p.trim().eq_ignore_ascii_case(what)));
         if status != 101 || !says("upgrade", "websocket") || !says("connection", "upgrade") || find(&headers, "sec-websocket-accept") != Some(&proof(&key)) {
             return Err(bad("the server doesn't speak WebSocket here"));

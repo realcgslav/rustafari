@@ -226,6 +226,7 @@ impl Vm {
             stack_budget: STACK_BUDGET,
             entered: 0,
             deadline: None,
+            stopped: Vec::new(),
             interrupt: Arc::new(AtomicBool::new(false)),
             pause: None,
             handles: slab(),
@@ -399,6 +400,13 @@ impl Vm {
     pub fn set_pause(&mut self, f: Option<fn() -> bool>) {
         self.pause = f;
     }
+    /// Does something outside of the script, whose limit of time stands still meanwhile.
+    pub fn apart<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        let began = std::time::Instant::now();
+        let out = f();
+        self.deadline = self.deadline.map(|d| d + began.elapsed());
+        out
+    }
     /// The limit of memory of the heap in bytes (1 GB by default). A script that crosses it is interrupted.
     pub fn set_memory_limit(&mut self, bytes: usize) {
         self.heap.limit = bytes;
@@ -502,7 +510,8 @@ impl Vm {
     /// The message, place and stack of an exception. Does not run code of the page.
     pub fn describe(&mut self, e: Throw) -> ErrorInfo {
         if e.is_termination() {
-            return ErrorInfo { message: "Script terminated".into(), ..ErrorInfo::default() };
+            let trace = std::mem::take(&mut self.stopped);
+            return ErrorInfo { message: "Script terminated".into(), stack: self.frames_text(&trace), ..ErrorInfo::default() };
         }
         let mut info = ErrorInfo { message: self.error_text(e.0), ..ErrorInfo::default() };
         if let Some(o) = e.0.as_obj()

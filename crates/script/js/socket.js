@@ -27,6 +27,7 @@
       this.#url = p[0];
       this.#origin = p[1];
       this.#id = $.socket((what, ...a) => [this.#open, this.#message, this.#end][what].apply(this, a), p[0].replace('ws', 'http'), list);
+      if (this.#id === null) throw err("Failed to construct 'WebSocket': An insecure WebSocket connection may not be initiated from a secure page.", 'SecurityError');
     }
     #open(protocol) {
       if (this.#state) return;

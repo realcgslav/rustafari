@@ -1404,7 +1404,6 @@ dependencies = [
  "rf-media",
  "rf-net",
  "rf-text",
- "ring",
  "smithay-clipboard",
  "softbuffer",
  "winit",

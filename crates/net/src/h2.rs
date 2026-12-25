@@ -664,7 +664,7 @@ impl Connection {
             wake.notify_all();
             c.slots.notify_all();
         }).map_err(|_| Fail::cancelled())?;
-        let mut s = self.slot(req.rank == Rank::Late, cancel)?;
+        let mut s = self.slot(req.rank == Rank::Late, req.patience(), cancel)?;
         let id = s.next;
         s.next += 2;
         let length = req.body.len().to_string();
@@ -759,7 +759,7 @@ impl Connection {
                 continue;
             }
             // After the head only the end of the connection ends the waiting.
-            let mut wait = if st.head.is_some() && left == 0 { HEAD } else { HEAD.saturating_sub(st.progress.elapsed()) };
+            let mut wait = if st.head.is_some() && left == 0 { HEAD } else { req.patience().saturating_sub(st.progress.elapsed()) };
             if wait.is_zero() {
                 self.expire(&mut s, id);
                 break;
@@ -811,7 +811,7 @@ impl Connection {
     }
 
     /// Czeka na miejsce wśród równoczesnych żądań. Obrazy przepuszczają przodem style i fonty.
-    fn slot(&self, late: bool, cancel: &Cancel) -> Result<MutexGuard<'_, State>, Fail> {
+    fn slot(&self, late: bool, patience: Duration, cancel: &Cancel) -> Result<MutexGuard<'_, State>, Fail> {
         let start = Moment::now();
         let mut s = self.lock();
         s.used = start;
@@ -826,7 +826,7 @@ impl Connection {
             if s.streams.len() < s.max_streams && !(late && s.urgent > 0) {
                 break Ok(());
             }
-            if start.elapsed().min(s.heard.elapsed()) >= HEAD {
+            if start.elapsed().min(s.heard.elapsed()) >= patience {
                 break Err(Fail::new(Again::Never, ErrorKind::TimedOut, "serwer nie przyjmuje żądań"));
             }
             if !late && !waits {

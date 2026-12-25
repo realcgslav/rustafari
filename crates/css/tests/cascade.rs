@@ -211,6 +211,11 @@ fn atrybuty_wygladu() {
     assert_eq!((px(&s.width), s.padding_left.resolve(0.0), s.border_top_width), (20.0, 3.0, 1.0));
     // Atrybut przegrywa z dowolną regułą autora.
     assert_eq!(style("<table><tr><td id=t bgcolor=red>", "*{background:lime}").bg_color, Paint::Color(LIME));
+    let frame = |a: &str| style(&format!("<iframe id=t {a}></iframe>"), "").border_top_width;
+    assert_eq!(["", "frameborder=1", "frameborder=0", "FrameBorder=no", "border=0"].map(frame), [2.0, 2.0, 0.0, 0.0, 2.0]);
+    let body = |a: &str| { let s = style(&format!("<body id=t {a}>"), ""); (px(&s.margin_left), px(&s.margin_right), px(&s.margin_top), px(&s.margin_bottom)) };
+    assert_eq!(body("leftmargin=0 topmargin=0"), (0.0, 0.0, 0.0, 0.0));
+    assert_eq!(body("leftmargin=5 marginwidth=7 marginheight=x"), (7.0, 7.0, 8.0, 8.0));
     // Wartość atrybutu nie może przemycić własnych deklaracji.
     assert_eq!(style("<font id=t color='red;display:none'>", "").display, Display::Inline);
 }

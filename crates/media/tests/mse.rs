@@ -125,8 +125,8 @@ fn garbage_is_an_error_and_a_full_buffer_says_so() {
         f.parse(id).unwrap();
         n += 1;
     }
-    // About 15 kB each time, and 64 MB in all.
-    assert!((3000..6000).contains(&n), "{n}");
+    // 64 MB in all. Each time about 16 kB of data come, and over a hundred tiny frames that cost 160 bytes each.
+    assert!((1500..3000).contains(&n), "{n}");
 }
 
 #[test]

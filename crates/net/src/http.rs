@@ -15,7 +15,7 @@ use crate::{
     trace,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap},
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     path::PathBuf,
@@ -28,6 +28,8 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 /// For the status and the headers of an answer. After them a server may be silent as long as it likes: that is how chats
 /// and notifications work. `alive` notices when it is gone.
 pub(crate) const HEAD: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 300 });
+/// The same when the reader of the page waits for the answer: see [`Request::awaited`].
+const BRIEF: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// A connection that nobody used for so long is closed instead of being used again.
 pub(crate) const IDLE: Duration = Duration::from_secs(60);
 pub(crate) const MAX_BODY: u64 = 64 << 20;
@@ -60,6 +62,8 @@ pub struct Request {
     pub navigation: bool,
     /// Tryb CORS, w którym obcy serwer musi się zgodzić na użycie odpowiedzi. Tak działają fonty i `fetch()`.
     pub cors: bool,
+    /// The parser stands still until it comes, so a server that says nothing gets less time.
+    pub awaited: bool,
     pub credentials: Credentials,
     /// Another server has to agree in advance to a method or headers that forms can't send. Scripts ask like this.
     pub asks: bool,
@@ -91,7 +95,7 @@ pub enum Rank {
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, lost: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, awaited: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, lost: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
     }
 }
 
@@ -121,6 +125,11 @@ impl Request {
 
     fn crosses(&self) -> bool {
         self.from.as_ref().is_some_and(|f| f.origin() != self.url.origin())
+    }
+
+    /// How long the server may take for the head of the answer.
+    pub(crate) fn patience(&self) -> Duration {
+        if self.awaited { BRIEF } else { HEAD }
     }
 
     /// Who asks, as servers see it.
@@ -302,7 +311,8 @@ pub struct Client {
     pub(crate) permits: Permits,
     budget: Arc<Budget>,
     /// Responses being fetched ahead of need. A request for the same thing waits for them instead of asking twice.
-    ahead: Mutex<HashSet<String>>,
+    /// With a time: the server said nothing until then.
+    ahead: Mutex<HashMap<String, Option<Instant>>>,
     landed: Condvar,
     /// Woła się, gdy wiadomo już, że serwer ma HTTP/2.
     opened: OnceLock<Box<dyn Fn() + Send + Sync>>,
@@ -367,16 +377,27 @@ impl Client {
     /// Fetches into the cache something the page is about to ask for. What the server doesn't let us keep stays only
     /// for a moment and for one use.
     pub fn prefetch(&self, req: Request, cancel: &Cancel) {
-        self.ahead.lock().unwrap().insert(spot(&req));
-        let _ = self.send(Request { ahead: true, ..req.clone() }, cancel);
-        self.ahead.lock().unwrap().remove(&spot(&req));
+        self.ahead.lock().unwrap().insert(spot(&req), None);
+        let r = self.send(Request { ahead: true, ..req.clone() }, cancel);
+        let mut ahead = self.ahead.lock().unwrap();
+        match r {
+            Err(e) if req.awaited && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => _ = ahead.insert(spot(&req), Some(Instant::now())),
+            _ => _ = ahead.remove(&spot(&req)),
+        }
+        drop(ahead);
         self.landed.notify_all();
     }
 
     /// Waits for `prefetch` of the same thing, if one is running.
     fn join(&self, req: &Request, cancel: &Cancel) -> io::Result<()> {
         let mut ahead = self.ahead.lock().unwrap();
-        while !req.ahead && ahead.contains(&spot(req)) {
+        while !req.ahead {
+            match ahead.get(&spot(req)) {
+                Some(None) => {}
+                // The page has waited long enough already.
+                Some(Some(t)) if req.awaited && t.elapsed() < req.patience() => return Err(io::ErrorKind::TimedOut.into()),
+                _ => break,
+            }
             cancel.check()?;
             ahead = self.landed.wait_timeout(ahead, Duration::from_millis(100)).unwrap().0;
         }
@@ -525,20 +546,23 @@ impl Client {
         if req.from.is_some() && (!req.reads() || req.reader().is_some()) {
             add("Origin", req.origin());
         }
-        if let Some(access) = req.access()
-            && let Some(c) = self.jar().open().read(&req.url, access, false, date::now())
-        {
+        if let Some(c) = self.cookies_for(req) {
             add("Cookie", c);
         }
         out
     }
 
-    /// Keeps the cookies from an answer, if the one who asked may have them.
-    pub(crate) fn take_cookies(&self, req: &Request, headers: &Headers, now: u64) {
+    /// The header `Cookie` of a request.
+    pub(crate) fn cookies_for(&self, req: &Request) -> Option<String> {
+        self.jar().open().read(&req.url, req.access()?, false, date::now())
+    }
+
+    /// Keeps the cookies from the answer to a request.
+    pub(crate) fn keep(&self, req: &Request, headers: &Headers) {
         if req.access().is_some() {
             let mut jar = self.jar();
             for (_, v) in headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
-                jar.store(&req.url, v, false, now);
+                jar.store(&req.url, v, false, date::now());
             }
         }
     }
@@ -568,7 +592,7 @@ impl Client {
         out.packed = cached.then(Vec::new);
         let mut raw = self.request(req, &headers, cancel, share, out)?;
         trace(Some(start), || format!("net {} {} B {}", raw.status, raw.body.len(), req.url));
-        self.take_cookies(req, &raw.headers, now);
+        self.keep(req, &raw.headers);
         let whole = match out.sink {
             Some(Sink::Page(_)) => out.packed.take().map(|p| raw.body = p.into()).is_some(),
             Some(Sink::File(_)) => return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: raw.body }),
@@ -702,7 +726,8 @@ impl Client {
             cancel.check().and(done)
         };
         let done = match reused.map(|c| run(c, out)) {
-            Some(Err(e)) if out.used() || cancel.cancelled() || e.kind() == io::ErrorKind::OutOfMemory => Err(e),
+            // A server that was silent all the time would be silent again.
+            Some(Err(e)) if out.used() || cancel.cancelled() || matches!(e.kind(), io::ErrorKind::OutOfMemory | io::ErrorKind::WouldBlock) => Err(e),
             Some(Ok(done)) => Ok(done),
             _ => first.map_or_else(|| self.connect(key, &self.plain).and_then(|(sock, tls)| buffered(sock, tls)), Ok).and_then(|c| run(c, out)),
         };
@@ -762,7 +787,7 @@ fn buffered(sock: TcpStream, tls: Option<rustls::ClientConnection>) -> io::Resul
     Ok(Conn { io: BufReader::with_capacity(16 << 10, stream), sock: same, used: Moment::now() })
 }
 
-fn key(url: &Url) -> Key {
+pub(crate) fn key(url: &Url) -> Key {
     (url.host.clone(), url.port_or_default(), url.scheme == "https")
 }
 
@@ -773,7 +798,7 @@ fn spot(req: &Request) -> String {
 
 /// Jedno żądanie HTTP/1.1. Oddaje też połączenie, jeśli wolno go użyć ponownie.
 fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share, out: &mut Out) -> io::Result<(Raw, Option<Conn>)> {
-    conn.sock.set_read_timeout(Some(HEAD))?;
+    conn.sock.set_read_timeout(Some(req.patience()))?;
     let c = &mut conn.io;
     let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n", req.method, req.url.path, req.url.authority());
     for (n, v) in headers {
@@ -943,7 +968,7 @@ fn read_line(c: &mut impl BufRead) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
-type Head = (u16, Vec<(String, String)>, bool);
+pub(crate) type Head = (u16, Vec<(String, String)>, bool);
 
 pub(crate) fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
     let first = read_line(c)?;
@@ -1001,6 +1026,16 @@ fn data(url: &Url) -> io::Result<Response> {
     let (kind, base64) = meta.strip_suffix(";base64").map_or((meta, false), |m| (m, true));
     let body = if base64 { decode64(&bytes) } else { bytes };
     Ok(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), kind.to_owned())], body: body.into() })
+}
+
+pub fn encode64(b: &[u8]) -> String {
+    let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = c.iter().fold(0, |n, &b| n << 8 | b as u32) << (8 * (3 - c.len()));
+        out.extend((0..4).map(|i| if i > c.len() { '=' } else { digits[(n >> (18 - 6 * i) & 63) as usize] as char }));
+    }
+    out
 }
 
 fn decode64(s: &[u8]) -> Vec<u8> {
@@ -1204,13 +1239,28 @@ pub(crate) mod tests {
         }
         let part = Request::part(url(port, "/a.css"), &page);
         std::thread::scope(|t| {
-            client.ahead.lock().unwrap().insert(spot(&part));
+            client.ahead.lock().unwrap().insert(spot(&part), None);
             let waits = t.spawn(|| client.send(part.clone(), &Cancel::default()).unwrap().body);
             client.prefetch(part.clone(), &Cancel::default());
             assert_eq!(waits.join().unwrap()[..], *b"css");
         });
         assert_eq!(client.send(part, &Cancel::default()).unwrap().body[..], *b"again");
         server.join().unwrap();
+    }
+
+    /// A silent server holds up the page only once and only for a short while.
+    #[test]
+    fn a_silent_server_and_a_waiting_page() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let far = url(l.local_addr().unwrap().port(), "/a.js");
+        let part = Request { awaited: true, ..Request::part(far.clone(), &far) };
+        let client = Client::default();
+        let start = Instant::now();
+        client.prefetch(part.clone(), &Cancel::default());
+        assert!(client.send(part, &Cancel::default()).is_err());
+        assert!(start.elapsed() >= BRIEF && start.elapsed() < BRIEF * 2, "{:?}", start.elapsed());
+        assert!(client.send(Request::part(far.clone(), &far), &Cancel::default()).is_err());
+        assert!(start.elapsed() >= BRIEF + HEAD, "others may take their time");
     }
 
     #[test]

@@ -5,11 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+ring.workspace = true
 rustls.workspace = true
 webpki-roots.workspace = true
 flate2.workspace = true
 brotli-decompressor.workspace = true
-ring.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix.workspace = true

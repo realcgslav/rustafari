@@ -723,13 +723,13 @@ impl Layout<'_> {
         b.baseline = if b.style.scrolls() { baseline.map(|v| v.clamp(0.0, b.h.max(0.0))) } else { baseline };
     }
 
-    /// Lista mieści swoją najdłuższą pozycję i strzałkę, więc wybór nie zmienia jej rozmiaru.
+    /// A list has room for its longest option, so choosing doesn't change its size.
     pub(crate) fn select_width(&self, id: Id) -> f32 {
         let (b, doc, fonts) = (&self.tree.boxes[id], self.doc, self.fonts);
         // Element, który pisze inaczej niż otoczenie, ma swój kierunek pisma dopiero w środku.
         let style = b.children.first().filter(|_| matches!(b.kind, Kind::Turn(_))).map_or(&b.style, |&c| &self.tree.boxes[c].style);
         let widths = b.node.into_iter().filter(|_| !style.rare.contain.size).flat_map(|n| doc.options(n)).map(|o| fonts.width(&doc.label(o), &spec(style)));
-        widths.fold(0.0, f32::max).ceil() + if b.style.native { 12.0 } else { 0.0 }
+        widths.fold(0.0, f32::max).ceil()
     }
 
     /// Wiersz pola tekstowego nie jest niższy niż `normal`, a systemowa lista rozwijana zawsze ma taki.
@@ -775,6 +775,8 @@ impl Layout<'_> {
             Widget::File => ((34.0 * self.fonts.advance('0', &spec).unwrap_or(b.style.font_size / 2.0)).ceil(), 0.0),
             // Odpowiada `min-height` i dolnemu dopełnieniu pozycji z arkusza przeglądarki.
             Widget::List { rows } => (0.0, rows * (line().max(1.2 * b.style.font_size) + 1.0)),
+            // The parts that the page has styled give the height themselves.
+            Widget::Range { .. } if self.tree.slider_thumb(id).is_some() => (129.0 * b.style.rare.zoomed, 0.0),
             Widget::Range { .. } => (129.0 * b.style.rare.zoomed, 16.0 * b.style.rare.zoomed),
             // 13 px razem z ramką, tak jak w arkuszu przeglądarki.
             Widget::Check { .. } => {
@@ -790,8 +792,19 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let centered = matches!(b.widget, Widget::Field { .. } | Widget::File | Widget::Button | Widget::Select);
         let free = b.h - b.border.v() - b.padding.v() - content;
-        if centered && free > 0.0 && b.kind == Kind::Lines {
-            self.shift_lines(id, 0.0, free / 2.0);
+        if !centered || free <= 0.0 {
+            return;
+        }
+        match b.kind {
+            Kind::Lines => self.shift_lines(id, 0.0, free / 2.0),
+            Kind::Block => {
+                if self.flows.inside {
+                    self.flows.aligned.insert(id, free / 2.0);
+                }
+                let inside: Vec<Id> = b.children.iter().copied().filter(|&c| !self.tree.is_out_of_flow(c)).collect();
+                inside.into_iter().for_each(|c| self.tree.boxes[c].y += free / 2.0);
+            }
+            _ => {}
         }
     }
 
@@ -1601,7 +1614,7 @@ impl Layout<'_> {
         match b.kind {
             // Pudełka bez własnego elementu i części tabeli nie są obszarem odniesienia.
             Kind::Row | Kind::RowGroup | Kind::Inline => outer,
-            Kind::Block | Kind::Lines if b.node.is_none() || b.opened => outer,
+            Kind::Block | Kind::Lines if b.node.is_none() && b.style.content.is_none() || b.opened => outer,
             // Element siatki odnosi się do swojego obszaru, który zwykle wypełnia.
             Kind::Grid => {
                 let c = &self.tree.boxes[c];

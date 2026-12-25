@@ -1,0 +1,85 @@
+<!doctype html>
+<script>
+const wait = (r) => new Promise((ok, bad) => { r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error); });
+const ended = (tx) => new Promise((ok) => { tx.oncomplete = () => ok('complete'); tx.onabort = () => ok(tx.error?.name ?? 'aborted'); });
+const open = (name, version, up) => { const r = indexedDB.open(name, version); r.onupgradeneeded = (e) => up(r.result, r.transaction, e); return wait(r); };
+const walk = (r, f) => new Promise((ok) => { const out = []; r.onsuccess = () => { const c = r.result; if (!c) return ok(out); out.push(f(c)); c.continue(); }; });
+(async () => {
+  const seen = [];
+  const db = await open('books', 2, (db, tx, e) => {
+    seen.push(e.oldVersion, e.newVersion, tx.mode, e.target.result === db);
+    const s = db.createObjectStore('books', { keyPath: 'isbn' });
+    s.createIndex('author', 'author');
+    s.createIndex('title', 'title', { unique: true });
+    s.createIndex('tags', 'tags', { multiEntry: true });
+    db.createObjectStore('log', { autoIncrement: true });
+    s.put({ isbn: 3, title: 'Solaris', author: 'Lem', tags: ['sf', 'pl'] });
+  });
+  check('upgrade', seen, [0, 2, 'versionchange', true]);
+  check('names', [db.version, [...db.objectStoreNames], db.objectStoreNames.contains('log'), db.transaction('books').objectStore('books').indexNames.length], [2, ['books', 'log'], true, 3]);
+  const tx = db.transaction(['books', 'log'], 'readwrite'), books = tx.objectStore('books'), log = tx.objectStore('log');
+  books.add({ isbn: 1, title: 'Lalka', author: 'Prus', tags: ['pl'] });
+  books.add({ isbn: 2, title: 'Eden', author: 'Lem', tags: ['sf', 'sf'] });
+  check('numbers', [await wait(log.add('a')), await wait(log.add('b', 7)), await wait(log.add('c'))], [1, 7, 8]);
+  check('complete', await ended(tx), 'complete');
+  const read = () => db.transaction('books').objectStore('books');
+  check('get', [(await wait(read().get(2))).title, await wait(read().get(9)), await wait(read().count()), await wait(read().index('author').count('Lem'))], ['Eden', undefined, 3, 2]);
+  check('getAll', [(await wait(read().getAll())).map((b) => b.isbn), await wait(read().getAllKeys(IDBKeyRange.lowerBound(1, true))), (await wait(read().getAll(null, 1))).length], [[1, 2, 3], [2, 3], 1]);
+  check('index', [(await wait(read().index('title').get('Lalka'))).isbn, await wait(read().index('tags').getAllKeys('sf')), await wait(read().index('author').getKey('Prus'))], [1, [2, 3], 1]);
+  check('cursor', await walk(read().index('author').openCursor(null, 'prev'), (c) => [c.key, c.primaryKey, c.value.title]), [['Prus', 1, 'Lalka'], ['Lem', 3, 'Solaris'], ['Lem', 2, 'Eden']]);
+  check('unique cursor', await walk(read().index('author').openKeyCursor(null, 'nextunique'), (c) => c.primaryKey), [2, 1]);
+  check('unique cursor back', await walk(read().index('author').openKeyCursor(null, 'prevunique'), (c) => c.primaryKey), [1, 2]);
+  check('cursor.continue(key)', await new Promise((ok) => { const r = read().openCursor(); let first = true; r.onsuccess = () => { if (first) { first = false; r.result.continue(3); } else ok(r.result.key); }; }), 3);
+
+  // A failed request takes its transaction with it, unless somebody prevents that.
+  const bad = db.transaction('books', 'readwrite'), path = [];
+  bad.objectStore('books').put({ isbn: 1, title: 'changed' });
+  const r = bad.objectStore('books').add({ isbn: 2 });
+  r.onerror = (e) => path.push(r.error.name);
+  bad.onerror = (e) => path.push(e.target === r);
+  db.onerror = () => path.push('db');
+  check('abort', [await ended(bad), path, (await wait(read().get(1))).title], ['ConstraintError', ['ConstraintError', true, 'db'], 'Lalka']);
+  const kept = db.transaction('books', 'readwrite');
+  kept.objectStore('books').put({ isbn: 4, title: 'Eden' }).onerror = (e) => { e.preventDefault(); e.stopPropagation(); };
+  kept.objectStore('books').delete(3);
+  check('prevented', [await ended(kept), await wait(read().getAllKeys()), await wait(read().index('tags').getAllKeys('sf'))], ['complete', [1, 2], [2]]);
+  const mine = db.transaction('books', 'readwrite');
+  mine.objectStore('books').clear();
+  mine.abort();
+  check('abort()', [await ended(mine), await wait(read().count())], ['aborted', 2]);
+  throws('inactive', () => mine.objectStore('books'), 'InvalidStateError');
+  throws('read-only', () => read().put({ isbn: 5 }), 'ReadOnlyError');
+  throws('no store', () => db.transaction('nothing'), 'NotFoundError');
+  throws('bad key', () => read().get({}), 'DataError');
+  throws('function', () => db.transaction('log', 'readwrite').objectStore('log').add(() => {}), 'DataCloneError');
+
+  // Values come back as they were.
+  const self = { d: new Date(5), m: new Map([[1, new Set(['ą', '\ud800'])]]), b: new Uint8Array([1, 2, 3]).subarray(1), n: 12345678901234567890n, r: /x/gi, e: new RangeError('oj'), f: new File(['abc'], 'a.txt', { type: 'text/plain' }), u: undefined, z: -0, l: [1, , 3] };
+  self.self = self;
+  const put = db.transaction('log', 'readwrite');
+  put.objectStore('log').put(self, 'x');
+  await ended(put);
+  const got = await wait(db.transaction('log').objectStore('log').get('x'));
+  check('values', [got.self === got, got.d.getTime(), got.m.get(1).has('\ud800'), [...got.b], got.n, String(got.r), got.e instanceof RangeError, got.e.message, got.f.name, await got.f.text(), 'u' in got, Object.is(got.z, -0), 1 in got.l, got.l.length], [true, 5, true, [2, 3], 12345678901234567890n, '/x/gi', true, 'oj', 'a.txt', 'abc', true, true, false, 3]);
+
+  const order = [[], [1, 'a'], [1], new Uint8Array([0]), new Uint8Array([0, 0]), 'b', 'a\0', 'a', '', new Date(3), Infinity, 1.5, 0, -1, -1.5, -Infinity];
+  check('cmp', order.toSorted(indexedDB.cmp).map((x) => order.indexOf(x)), [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 3, 4, 0, 2, 1]);
+  check('round trip', await (async () => { const t = db.transaction('log', 'readwrite').objectStore('log'); t.clear(); for (const k of [-1.5, 'a\0\x01b', new Date(7), [1, ['x']]]) t.put(0, k); return (await wait(t.getAllKeys())).map((k) => k instanceof Date ? k.getTime() : k); })(), [-1.5, 7, 'a\0\x01b', [1, ['x']]]);
+
+  // A newer version waits until the old connection goes away.
+  const events = [];
+  db.onversionchange = () => { events.push('versionchange'); setTimeout(() => db.close(), 5); };
+  const newer = indexedDB.open('books', 3);
+  newer.onblocked = () => events.push('blocked');
+  newer.onupgradeneeded = () => { events.push('upgrade'); newer.result.deleteObjectStore('log'); newer.transaction.objectStore('books').deleteIndex('tags'); };
+  const db3 = await wait(newer);
+  check('versions', [events, [...db3.objectStoreNames], (await indexedDB.databases()).map((d) => d.name + d.version)], [['versionchange', 'blocked', 'upgrade'], ['books'], ['books3']]);
+  check('older', await open('books', 1).catch((e) => e.name), 'VersionError');
+  const broken = indexedDB.open('broken');
+  broken.onupgradeneeded = () => { broken.result.createObjectStore('a'); broken.transaction.abort(); };
+  check('aborted upgrade', [await wait(broken).catch((e) => e.name), (await indexedDB.databases()).length], ['AbortError', 1]);
+  db3.close();
+  await wait(indexedDB.deleteDatabase('books'));
+  check('deleted', (await indexedDB.databases()).length, 0);
+})().catch((e) => check('exception', e.stack, ''));
+</script>

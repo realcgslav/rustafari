@@ -17,6 +17,3 @@ softbuffer.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard.workspace = true
 x11-clipboard.workspace = true
-
-[dev-dependencies]
-ring.workspace = true

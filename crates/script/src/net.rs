@@ -3,7 +3,7 @@
 use crate::{
     enter,
     flow::{Flow, Handset, Sip, Tap, Wire},
-    host::{Fetch, Reply, Socket},
+    host::{Fetch, Reply, Socket, trustworthy},
     scripts,
     worker::{self, Inside},
     world::{R, World, arg_opt, arg_text, world},
@@ -320,24 +320,23 @@ pub(crate) fn pull(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// Whether nobody on the way can listen: the network of the computer itself never leaves it.
-pub(crate) fn safe(u: &Url) -> bool {
-    u.scheme == "https" || u.host == "localhost" || u.host.ends_with(".localhost") || u.host == "[::1]" || u.host.parse().is_ok_and(|ip: std::net::Ipv4Addr| ip.is_loopback())
-}
-
 /// `$.socket(function, address, protocols)` opens a WebSocket at an address with the scheme of HTTP and gives its number.
-/// The function gets `(0, protocol)`, then `(1, data)` for every message and at last `(2, code, reason, clean, unsent)`.
+/// `null` means that a secure page asked for a connection that others could listen to. The function gets `(0, protocol)`, then `(1, data)` for every message and at last `(2, code, reason, clean, unsent)`.
 pub(crate) fn socket(vm: &mut Vm, a: Args) -> R {
     let (call, url, list) = (a.at(vm, 0), arg_text(vm, &a, 1, "WebSocket")?, a.at(vm, 2));
     let protocols = vm.iterate(list)?.into_iter().map(|v| vm.to_text(v)).collect::<R<Vec<_>>>()?;
     let w = world(vm);
+    let url = Url::parse(&url);
+    // The host knows who made a page without an address of its own, so `about:blank` and `blob:` can't get around this.
+    if w.host.borrow().secure() && url.as_ref().is_some_and(|u| !trustworthy(u)) {
+        return Ok(Value::NULL);
+    }
     let id = w.new_id();
     let wire = Wire::new(id, w.inbox());
     w.waiting.borrow_mut().insert(id, Waiting::Socket { call, hand: Handset(wire.clone()) });
-    match Url::parse(&url) {
-        // A safe page must not talk in the open.
-        Some(url) if safe(&url) || !w.host.borrow().origin().starts_with("https:") => w.host.borrow_mut().socket(Socket { id, url, protocols, wire }),
-        _ => w.timers.borrow_mut().reply(id, Err("the address is not allowed".into())),
+    match url {
+        Some(url) => w.host.borrow_mut().socket(Socket { id, url, protocols, wire }),
+        None => w.timers.borrow_mut().reply(id, Err("the address is wrong".into())),
     }
     Ok(Value::num(id as f64))
 }

@@ -103,7 +103,7 @@ pub struct Fetch {
     /// Whether another server has to agree in advance to what forms can't send.
     pub asks: bool,
     pub redirects: Redirects,
-    /// Skrypt blokujący parser jest ważniejszy niż reszta.
+    /// The parser waits for this script, so it goes before the rest.
     pub urgent: bool,
     /// Where the content may go while it comes, instead of into the answer.
     pub flow: Option<Arc<Flow>>,
@@ -112,8 +112,8 @@ pub struct Fetch {
 impl Fetch {
     /// The request of the page at `from`, embedded in the pages `within`.
     pub fn request(self, from: &Url, within: Arc<[Url]>) -> Request {
-        let Fetch { method, headers, body, cors, credentials, asks, redirects, .. } = self;
-        Request { method, headers, body: body.into(), cors, credentials, asks, redirects, within, ..Request::part(self.url, from) }
+        let Fetch { method, headers, body, cors, credentials, asks, redirects, urgent, .. } = self;
+        Request { method, headers, body: body.into(), cors, credentials, asks, redirects, awaited: urgent, within, ..Request::part(self.url, from) }
     }
 }
 
@@ -139,6 +139,8 @@ pub enum Travel {
     State { url: Url, replace: bool, scroll: bool },
     Submit { form: NodeId, button: Option<NodeId> },
     Open(Url),
+    /// Text for the system clipboard.
+    Copy(String),
     /// Okienko pola: wybór plików, koloru, dnia albo pozycji listy.
     Pick(NodeId),
 }
@@ -256,6 +258,13 @@ pub fn find_frame(from: Rc<dyn Frame>, name: &str) -> Option<Rc<dyn Frame>> {
 /// Strona, do której skrypty innych stron też mają dostęp.
 pub type Shared = Rc<RefCell<dyn Host>>;
 
+/// Whether nobody on the way could have changed what came from this address or listen to it: the network of the computer
+/// itself never leaves it.
+pub fn trustworthy(u: &Url) -> bool {
+    let own = |h: &str| h == "localhost" || h.ends_with(".localhost") || h == "[::1]" || h.parse().is_ok_and(|ip: std::net::Ipv4Addr| ip.is_loopback());
+    matches!(&*u.scheme, "https" | "file") || own(&u.host)
+}
+
 /// Strona widziana ze skryptu. Metody liczące układ robią to tylko wtedy, gdy coś się zmieniło.
 pub trait Host {
     /// Ramka strony. `None`, gdy strony nie ma już na ekranie.
@@ -269,6 +278,14 @@ pub trait Host {
     /// Adres, od którego zależy dostęp do ciasteczek i pamięci. Pusta ramka ma go po stronie, która ją założyła.
     fn site(&self) -> Url {
         self.url().clone()
+    }
+    /// Whether the page may use what the standards give only to secure contexts.
+    fn secure(&self) -> bool {
+        trustworthy(&self.site())
+    }
+    /// Whether the policies let the page write to the clipboard. It also needs the user's action: `active`.
+    fn may_copy(&self) -> bool {
+        false
     }
     /// Nazwa miejsca na `localStorage`. `None`, gdy strona nie może nic zapisywać.
     fn place(&self) -> Option<String> {
@@ -325,6 +342,18 @@ pub trait Host {
     /// Whether the box of the element cuts what sticks out of it.
     fn cuts(&mut self, n: NodeId) -> bool;
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId>;
+    /// Where the caret stands in a place of the document: x, y and height in the window.
+    fn caret_box(&mut self, _place: (NodeId, usize)) -> Option<[f32; 3]> {
+        None
+    }
+    /// The place nearest to a point of the window, looked for in the element or under the point.
+    fn place_at(&mut self, _at: (f32, f32), _inside: Option<NodeId>) -> Option<(NodeId, usize)> {
+        None
+    }
+    /// The rectangles of the text between two places.
+    fn range_boxes(&mut self, _ends: [(NodeId, usize); 2]) -> Vec<[f32; 4]> {
+        vec![]
+    }
     /// Wartość obliczona. `pseudo` to np. `::before`.
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;
     fn has_box(&mut self, n: NodeId) -> bool;
@@ -422,6 +451,10 @@ pub trait Host {
     fn abort(&mut self, id: u64);
     fn socket(&mut self, s: Socket);
     fn travel(&mut self, t: Travel);
+    /// Whether the user has just done something here, so the page may open a tab or write to the clipboard. With `ever`: whether at any time.
+    fn active(&self, _ever: bool) -> bool {
+        false
+    }
     fn cookies(&self) -> String;
     fn set_cookie(&mut self, s: &str);
     /// Numer karty. Dzieli `sessionStorage` między kartami.

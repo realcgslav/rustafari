@@ -554,7 +554,7 @@ impl<'a> Parser<'a> {
             let top = matches!(kind, ScopeKind::Body | ScopeKind::Script);
             let clash = match old {
                 None | Some(DeclKind::Var) => false,
-                Some(DeclKind::Func) => !top || self.module.is_some(),
+                Some(DeclKind::Func) => !top || kind == ScopeKind::Script && self.module.is_some(),
                 Some(_) => kind != ScopeKind::SimpleCatch,
             };
             if clash {
@@ -658,6 +658,8 @@ impl<'a> Parser<'a> {
             _ => false,
         });
         let labels = std::mem::take(&mut self.labels);
+        // An `await` in here doesn't belong to the parameters which this function may stand in.
+        let awaits = (self.last_await, self.await_name);
         self.ctx.in_params = false;
         self.ctx.param_exprs = f.param_exprs;
         f.body_scope = self.open(ScopeKind::Body);
@@ -681,6 +683,7 @@ impl<'a> Parser<'a> {
         self.close_params(&mut f);
         self.labels = labels;
         self.ctx = saved;
+        (self.last_await, self.await_name) = awaits;
         // Kolejny token czytamy już w kontekście otaczającego kodu.
         if f.expr == 0 {
             self.advance()?;

@@ -665,7 +665,7 @@ impl Shared {
                 return None;
             }
             Job::Sheet { slot, url } => {
-                let r = send(part(url.clone()));
+                let r = send(Request { awaited: true, ..part(url.clone()) });
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, ok: r.is_some(), url: r.map_or(url, |r| r.url), css }
             }
