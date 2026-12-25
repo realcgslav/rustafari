@@ -5,7 +5,7 @@ use std::io::{self, Read, Write};
 
 /// How many pictures can be ready at once, and the room for each in the shared file. It is sparse, so only what is
 /// written takes memory.
-pub const SLOTS: usize = 5;
+pub const SLOTS: usize = 6;
 pub const SLOT: u64 = 256 << 20;
 /// The longest message to the decoder and from it. A frame of sound is the largest thing it has to say.
 const ASK: u32 = 65 << 20;

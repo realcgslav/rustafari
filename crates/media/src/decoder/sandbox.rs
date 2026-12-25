@@ -19,7 +19,7 @@ unsafe extern "C" {
     fn setrlimit(what: c_int, limit: *const [u64; 2]) -> c_int;
 }
 
-/// A part of the shared file that this process writes pictures to.
+/// A part of the file with the pictures. The decoder writes to it, and the browser only copies from it.
 pub struct Mapped {
     at: *mut u8,
     len: usize,
@@ -27,11 +27,14 @@ pub struct Mapped {
 
 // SAFETY: it is plain memory with a single owner.
 unsafe impl Send for Mapped {}
+// SAFETY: through a shared reference it can only be copied from.
+unsafe impl Sync for Mapped {}
 
 impl Mapped {
-    pub fn new(file: &File, from: u64, len: usize) -> io::Result<Mapped> {
-        // SAFETY: a new mapping doesn't touch existing memory. 3 is reading and writing, 1 is sharing.
-        let at = unsafe { mmap(null_mut(), len, 3, 1, file.as_raw_fd(), from as i64) };
+    /// `write` is for the process that makes the pictures.
+    pub fn new(file: &File, from: u64, len: usize, write: bool) -> io::Result<Mapped> {
+        // SAFETY: a new mapping doesn't touch existing memory. 1 is reading, 2 is writing, and the other 1 is sharing.
+        let at = unsafe { mmap(null_mut(), len, if write { 3 } else { 1 }, 1, file.as_raw_fd(), from as i64) };
         if at as isize == -1 { Err(io::Error::last_os_error()) } else { Ok(Mapped { at: at.cast(), len }) }
     }
 
@@ -40,9 +43,17 @@ impl Mapped {
     }
 
     pub fn bytes(&mut self) -> &mut [u8] {
-        // SAFETY: the mapping lives as long as `self`. The browser reads it only through the file, with copies, and only
-        // after it is told that the picture is ready.
+        // SAFETY: the mapping lives as long as `self`. The browser reads it only with copies, and only after it is told that
+        // the picture is ready.
         unsafe { std::slice::from_raw_parts_mut(self.at, self.len) }
+    }
+
+    /// Copies pixels, the first of them number `at`. The other process may be hostile and write at the same time, so nothing here
+    /// makes a slice of this memory: at worst the copy has wrong colours. It can't make the file shorter, see the test below.
+    pub fn read(&self, at: usize, out: &mut [u32]) {
+        assert!((at + out.len()) * 4 <= self.len);
+        // SAFETY: both places are long enough, `out` is ours alone, and any bytes make a number.
+        unsafe { std::ptr::copy_nonoverlapping(self.at.add(at * 4), out.as_mut_ptr().cast::<u8>(), out.len() * 4) };
     }
 }
 
@@ -180,12 +191,16 @@ mod tests {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             return;
         }
+        let shared = crate::decoder::memory().unwrap();
+        shared.set_len(4096).unwrap();
         assert!(close_in(1 << 30));
         assert!(File::open("/etc/passwd").is_err());
         assert!(File::create("/tmp/rustafari-escape").is_err());
         assert!(std::net::TcpStream::connect(("127.0.0.1", 1)).is_err_and(|e| e.raw_os_error() == Some(1)));
         assert!(std::os::unix::net::UnixStream::pair().is_err());
         assert!(Command::new("/bin/true").spawn().is_err());
+        // The browser reads the shared file through its memory, and a shorter file would end it.
+        assert!(shared.set_len(1).is_err());
         // SAFETY: asks for memory with a wish that has to be refused.
         assert_eq!(unsafe { mmap(null_mut(), 4096, 7, 0x22, -1, 0) } as isize, -1);
         // Work goes on.

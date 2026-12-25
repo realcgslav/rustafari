@@ -53,7 +53,7 @@ impl Key {
 }
 
 /// Turns the changed places into disjoint rectangles to paint, each with the area which has to be painted for it to come out right.
-/// `None` when it is most of the picture.
+/// `None` when it is nearly all of the picture.
 pub fn patches(mut found: Vec<Rect>, new: &[Op], screen: &Rect) -> Option<Vec<(Patch, Rect)>> {
     // A backdrop filter carries a change under it as far as it reads.
     let over: Vec<(Rect, Option<f32>)> = new.iter().filter_map(backdrop).map(|(r, far)| (pixels(&r.and(screen)), far)).collect();
@@ -66,7 +66,7 @@ pub fn patches(mut found: Vec<Rect>, new: &[Op], screen: &Rect) -> Option<Vec<(P
     let most = many(new.len());
     merge(&mut found, most);
     let read: Vec<Rect> = found.iter().map(|r| over.iter().rev().fold(*r, |r, o| reached(&r, o))).collect();
-    (total(&read) < area(screen) * 0.6).then(|| found.iter().zip(read).map(|(r, read)| ([r.x0 as usize, r.y0 as usize, r.w() as usize, r.h() as usize], read)).collect())
+    (total(&read) < area(screen) * 0.85).then(|| found.iter().zip(read).map(|(r, read)| ([r.x0 as usize, r.y0 as usize, r.w() as usize, r.h() as usize], read)).collect())
 }
 
 /// Where a filter which reads `far` pixels away changes its result, when its source differs in the places `found`.

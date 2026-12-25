@@ -57,8 +57,19 @@ pub static ALL_MAY_START: AtomicBool = AtomicBool::new(false);
 struct Store(Arc<Film>);
 
 impl Screen for Store {
-    fn show(&self, size: (u32, u32), pixels: Vec<u32>) -> Vec<u32> {
-        self.0.show(size, pixels)
+    fn show(&self, picture: rf_media::picture::Picture) {
+        self.0.show(picture.size, Arc::new(Lent(picture)));
+    }
+    fn keep(&self) {
+        self.0.keep();
+    }
+}
+
+struct Lent(rf_media::picture::Picture);
+
+impl rf_render::Rows for Lent {
+    fn row(&self, x: usize, y: usize, out: &mut [u32]) {
+        self.0.row(x, y, out);
     }
 }
 
@@ -1153,6 +1164,12 @@ impl Page {
             self.set_full(None);
         }
         self.tell(n, "fullscreenchange");
+    }
+
+    /// For tests: whether the first film rests without a decoder, and how many pictures it has shown.
+    pub fn film_rests(&self) -> Option<(bool, u64)> {
+        let s = self.media.as_ref()?.reels.values().find_map(|r| r.player.as_ref())?.status();
+        Some((s.rests, s.shown))
     }
 
     /// Whether some element of the page fills the screen.

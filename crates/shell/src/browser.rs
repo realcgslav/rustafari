@@ -431,7 +431,8 @@ impl Browser {
             files_from: dirs.home.clone(),
             dirs,
             aside: false,
-            frames: Default::default(),
+            // A film goes from the decoder straight to the window.
+            frames: [Frame::lending(), Frame::default()],
             before: None,
             above: vec![],
             stale: [true; 2],
@@ -2785,7 +2786,7 @@ impl Browser {
         for [x, y, pw, ph] in lost.unwrap_or_else(|| vec![[0, 0, w, h]]) {
             for y in y..y + ph {
                 let (frame, own) = if y < top { (&self.frames[1], y) } else { (&self.frames[0], y - top) };
-                out[y * w + x..][..pw].copy_from_slice(&frame.px[own * w + x..][..pw]);
+                frame.row(x, own, &mut out[y * w + x..][..pw]);
             }
         }
         for (o, active, round) in [(&mut self.arrow, false, 20.0), (&mut self.status, false, ui::SMALL), (&mut self.find, self.focus == Focus::Find, ui::ROUND), (&mut self.list, true, ui::ROUND)] {
