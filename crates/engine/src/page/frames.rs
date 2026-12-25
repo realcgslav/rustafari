@@ -11,6 +11,7 @@ use super::{
     live::{Live, SLICE, Stage, console},
 };
 use crate::{
+    download,
     input::{Act, Key, Mods},
     loader::{Done, Event, Job, Loader},
 };
@@ -546,7 +547,7 @@ impl Nook {
     }
 
     /// Przyszedł dokument, na który ramka czekała.
-    fn arrived(self: &Rc<Self>, r: Result<Response, String>) {
+    fn arrived(self: &Rc<Self>, r: Result<Response, String>, paper: Option<super::paper::Opened>) {
         let Some(wait) = self.wait.take() else { return };
         self.turn.set(0);
         let Source::Net(asked) = &wait.source else { return };
@@ -568,12 +569,17 @@ impl Nook {
         if r.as_ref().is_ok_and(|r| matches!(r.status, 204 | 205) || r.header("content-disposition").is_some_and(|d| d.trim_start().to_ascii_lowercase().starts_with("attachment"))) {
             return self.told.set(true);
         }
-        let r = match r {
-            Ok(r) if !self.embeds(&r) => Err(format!("{} doesn't allow this page to be embedded.", r.url.host)),
-            r => r,
+        let (r, paper) = match r {
+            Ok(r) if !self.embeds(&r) => (Err(format!("{} doesn't allow this page to be embedded.", r.url.host)), None),
+            r => (r, paper),
         };
-        let read = Read::from(r, &asked.url);
+        let read = Read::from(r, paper.as_ref(), &asked.url);
         self.install(read, wait);
+        if paper.is_some()
+            && let Some(nest) = self.nest.upgrade()
+        {
+            self.with(|p| p.bring_paper(paper, &nest.loader));
+        }
     }
 
     /// Czy serwer pozwala pokazać stronę w tej ramce: `frame-ancestors`, a bez niego `X-Frame-Options`.
@@ -791,7 +797,7 @@ pub(super) fn referrer(from: &Url, to: &Url) -> String {
 /// Czy treść tego typu pokazujemy jako stronę.
 fn page_like(kind: &str) -> bool {
     let kind = kind.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-    !kind.starts_with("image/") && (kind.contains("html") || kind.contains("xml") || kind.starts_with("text/"))
+    !kind.starts_with("image/") && (kind.contains("html") || kind.contains("xml") || kind.starts_with("text/") || download::is_pdf(&kind))
 }
 
 /// Czy źródło z `frame-ancestors` obejmuje stronę `page`. `own` to adres osadzanej.
@@ -1190,7 +1196,7 @@ impl Page {
         let Some(nest) = self.nest() else { return false };
         let Some(k) = nest.list().into_iter().find(|k| k.turn.get() == e.page || k.shows.get() == e.page) else { return false };
         self.lend(|| match e.done {
-            Done::Document(r) if k.turn.get() == e.page => k.arrived(r),
+            Done::Document(r, paper) if k.turn.get() == e.page => k.arrived(r, paper),
             _ => _ = k.with(|p| p.accept(e, loader)),
         });
         k.zone.get() == Zone::Seen

@@ -1053,15 +1053,15 @@ impl Browser {
             if let Some(url) = t.pending.take() {
                 // A page that couldn't be opened is replaced by an explanation with a way out.
                 let e = match e {
-                    Event { page, at, done: Done::Document(Err(why)) } => {
+                    Event { page, at, done: Done::Document(Err(why), _) } => {
                         let body = ui::failed(&url, &why, ui::ENGINES[self.settings.engine].1).into_bytes().into();
                         let headers = vec![("content-type".into(), "text/html; charset=utf-8".into())];
-                        Event { page, at, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body })) }
+                        Event { page, at, done: Done::Document(Ok(Response { url: url.clone(), status: 599, headers, body }), None) }
                     }
                     e => e,
                 };
-                t.login = if let Done::Document(Ok(r)) = &e.done { Login::wanted(r, t.signing) } else { None };
-                let good = matches!(&e.done, Done::Document(Ok(r)) if r.status < 400);
+                t.login = if let Done::Document(Ok(r), _) = &e.done { Login::wanted(r, t.signing) } else { None };
+                let good = matches!(&e.done, Done::Document(Ok(r), _) if r.status < 400);
                 let mut page = Page::from_event(e, &url, &self.loader);
                 match page.as_mut().and_then(|p| p.refresh.take()) {
                     // A page in between never appears on the screen or in the history.
@@ -1692,10 +1692,35 @@ impl Browser {
         }
     }
 
+    /// Saves the PDF file in the tab.
+    fn save_file(&mut self) -> bool {
+        let act = self.page_mut().and_then(|p| p.save_paper());
+        let any = act.is_some();
+        if any {
+            self.act(self.at, act, false);
+        }
+        any
+    }
+
     fn search(&mut self) {
         let query = self.query.clone();
         self.found = self.page_mut().map_or((0, 0), |p| p.find(&query));
         self.refresh_find();
+    }
+
+    /// More of the text may have come since it was searched.
+    fn recount(&mut self) {
+        if self.find.is_none() || self.query.is_empty() {
+            return;
+        }
+        let now = self.page().map_or(self.found, |p| p.found());
+        if self.found.1 == 0 && now.1 > 0 {
+            // The first match is what the reader wants to see.
+            self.find_step(0);
+        } else if now != self.found {
+            self.found = now;
+            self.refresh_find();
+        }
     }
 
     fn find_step(&mut self, step: isize) {
@@ -2286,6 +2311,7 @@ impl Browser {
                 ("l" | "k", _) => self.enter_field(),
                 ("r", _) => self.reload(),
                 ("f", _) => self.open_find(),
+                ("s", _) => return self.save_file(),
                 ("g", _) if self.find.is_some() => self.find_step(if shift { -1 } else { 1 }),
                 ("+" | "=", _) => self.zoom(1),
                 ("-", _) => self.zoom(-1),
@@ -2769,6 +2795,7 @@ impl Browser {
             let below = |list: &Vec<Patch>| list.iter().map(|&[x, y, w, h]| [x, y + top, w, h]).collect();
             fresh = body.fresh.as_ref().map(below);
         }
+        self.recount();
         // The new layout may have ordered pictures, or found that nothing is left to wait for.
         if !bar_waits && self.tab().loading() != loading {
             self.refresh_bar();

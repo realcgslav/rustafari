@@ -187,7 +187,8 @@ impl Page {
 
     /// Miejsce w tekście najbliższe punktowi okna.
     pub(crate) fn pos_at(&mut self, at: (f32, f32)) -> Option<Pos> {
-        let hit = self.hit(at);
+        // The lines of a PDF file lie under its links.
+        let hit = self.hit(at).filter(|_| self.paper.is_none());
         let (tree, _) = self.view.as_ref()?;
         let (start, (x, y)) = hit.map_or((tree.root, (at.0 + self.scroll.0, at.1 + self.scroll.1)), |h| (h.lines.unwrap_or(h.id), h.at));
         self.nearest_text(start, (x, y)).map(|b| b.1)
@@ -197,6 +198,8 @@ impl Page {
     pub(crate) fn nearest_text(&self, start: Id, (x, y): (f32, f32)) -> Option<((f32, f32), Pos)> {
         let (tree, _) = self.view.as_ref()?;
         let mut best: Option<((f32, f32), Pos)> = None;
+        // Every line of a PDF file stands by itself, so the row of the other column is no better than the one above.
+        let anywhere = self.paper.is_some();
         let mut stack = vec![start];
         while let Some(id) = stack.pop() {
             let b = &tree.boxes[id];
@@ -216,7 +219,7 @@ impl Page {
                     if clusters(runs).is_none() {
                         continue;
                     }
-                    let (o, d) = (&tree.boxes[*owner], (dy, dist(x, (*fx, fx + w))));
+                    let (o, d) = (&tree.boxes[*owner], if anywhere { (dy.hypot(dist(x, (*fx, fx + w))), 0.0) } else { (dy, dist(x, (*fx, fx + w))) });
                     if let Some(node) = o.node.filter(|_| o.style.selectable && o.seen())
                         && best.is_none_or(|b| d < b.0)
                     {

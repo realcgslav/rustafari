@@ -2,6 +2,7 @@
 
 use crate::{page::Page, text::text_of};
 use rf_css::Color;
+use rf_dom::NodeId;
 use rf_layout::{Frag, Id, Kind, Tree};
 use rf_render::Mark;
 use rf_script::Fit;
@@ -16,6 +17,8 @@ pub struct Find {
     /// Dopasowania w kolejności strony, każde złożone z kawałków w kolejnych pudełkach tekstu.
     hits: Vec<Vec<Mark>>,
     at: usize,
+    /// Where the current one starts. More of the page may come, also above it.
+    start: Option<(NodeId, u32)>,
 }
 
 impl Find {
@@ -36,7 +39,9 @@ pub(crate) fn fold(c: char) -> impl Iterator<Item = char> {
 impl Page {
     /// Szuka tekstu od miejsca, które widać. Zwraca numer bieżącego dopasowania i ich liczbę.
     pub fn find(&mut self, query: &str) -> (usize, usize) {
+        self.find.start = None;
         self.find.query = query.chars().flat_map(fold).collect();
+        self.read_paper();
         self.refind();
         let lines = self.view.iter().flat_map(|v| &v.0.boxes).flat_map(|b| &b.lines).filter(|l| l.y >= self.scroll.1);
         let below: HashSet<Id> = lines.flat_map(|l| &l.frags).filter_map(|f| if let Frag::Text { owner, .. } = f { Some(*owner) } else { None }).collect();
@@ -58,8 +63,19 @@ impl Page {
             self.glide = None;
             self.bring(id, clip, r, [Fit::Near(0.0), Fit::Near(self.size.1 * 0.3)]);
         }
+        self.find.start = self.starts(start);
         self.remark();
         (self.find.at + 1, n)
+    }
+
+    /// The number of the current match and how many there are, as the last layout has it.
+    pub fn found(&self) -> (usize, usize) {
+        let n = self.find.hits.len();
+        ((self.find.at + 1).min(n), n)
+    }
+
+    fn starts(&self, m: Mark) -> Option<(NodeId, u32)> {
+        Some((self.view.as_ref()?.0.boxes[m.owner].node?, m.from))
     }
 
     /// Ponawia szukanie, bo po przeliczeniu układu pudełka mają inne numery.
@@ -88,7 +104,8 @@ impl Page {
                 i += query.len();
             }
         }
-        self.find.at = self.find.at.min(hits.len().saturating_sub(1));
+        let same = self.find.start.and_then(|s| hits.iter().position(|h| self.starts(h[0]) == Some(s)));
+        self.find.at = same.unwrap_or(self.find.at).min(hits.len().saturating_sub(1));
         self.find.hits = hits;
     }
 

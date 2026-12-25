@@ -19,6 +19,7 @@ rf-net = { path = "crates/net" }
 rf-js = { path = "crates/js" }
 rf-script = { path = "crates/script" }
 rf-media = { path = "crates/media" }
+rf-pdf = { path = "crates/pdf" }
 rf-engine = { path = "crates/engine" }
 
 # Oddaje gotowy obraz systemowi okien bez GPU. Pomiar w docs/EKSPERYMENTY.md.
@@ -44,6 +45,8 @@ flate2 = "1"
 # Rozpakowuje odpowiedzi `br` i fonty WOFF2.
 brotli-decompressor = { version = "6", default-features = false, features = ["std"] }
 encoding_rs = "0.8"
+# Reads PDF files and says what to paint; painting is ours. It works only in a closed process of its own, see `crates/pdf`.
+hayro-interpret = "0.10"
 
 # Zależności kompilujemy z optymalizacją także w dev: dekodery i rasteryzacja
 # fontów w trybie debug są za wolne, by dało się wygodnie pracować.

@@ -131,7 +131,9 @@ impl Page {
             picked.push((rows.owner, self.shown(n, r.start)..self.shown(n, r.end)));
         }
         self.paint_marks(Pseudo::Selection, 0, picked, &mut HashMap::new(), &mut marks);
-        marks.extend(self.find.marks());
+        // On a PDF file the marks lie over the letters, so they have to be paler.
+        let pale = if self.paper.is_some() { 2 } else { 1 };
+        marks.extend(self.find.marks().map(|m| Mark { color: Color { a: m.color.a / pale, ..m.color }, ..m }));
         marks.sort_by_key(|m| m.owner);
         self.marks = marks;
     }

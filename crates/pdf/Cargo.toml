@@ -1,0 +1,12 @@
+[package]
+name = "rf-pdf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rf-css.workspace = true
+rf-media.workspace = true
+rf-render.workspace = true
+rf-text.workspace = true
+hayro-interpret.workspace = true

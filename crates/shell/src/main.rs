@@ -23,6 +23,7 @@ mod ui;
 fn main() {
     // The browser starts itself again to decode films. That process must stay as small as it can.
     rf_media::decoder::serve_if_asked();
+    rf_pdf::serve_if_asked();
     system::limit_arenas();
     let _ = rf_css::sheet::CALM.set(system::calm);
     // A screenshot must not depend on the user's settings, so only the window asks the system.

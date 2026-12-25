@@ -46,6 +46,7 @@ struct Outcome {
 
 fn main() {
     rf_media::decoder::serve_if_asked();
+    rf_pdf::serve_if_asked();
     // Other browsers run these tests like that too. There is no sound here anyway.
     rf_engine::ALL_MAY_START.store(true, Ordering::Relaxed);
     let args: Vec<String> = std::env::args().skip(1).collect();

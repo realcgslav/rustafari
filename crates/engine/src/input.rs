@@ -404,7 +404,8 @@ impl Page {
         for n in [n].into_iter().chain(self.doc.flat_ancestors(n)).collect::<Vec<_>>() {
             if self.anchor_of(n) == Some(n) {
                 let url = self.link(n)?;
-                if let Some(act) = self.save(n, &url, None) {
+                let file = self.doc.attr(n, "download").and_then(|_| self.paper_file());
+                if let Some(act) = self.save(n, &url, file) {
                     return Some(act);
                 }
                 let target = self.doc.attr(n, "target").map(str::to_owned);
