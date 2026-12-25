@@ -1667,6 +1667,14 @@ fn hints(doc: &Document, n: NodeId, viewport: (f32, f32)) -> String {
                     add("border", &format!("{d} outset gray"));
                 }
             }
+            // Films, maps and advertisements are embedded this way. Whatever isn't a number means zero, also in Chrome.
+            "frameborder" if tag == "iframe" && dim(v).is_none_or(|d| d == "0px") => add("border-width", "0"),
+            // Each stands for both sides, and the last one written wins, as in Chrome.
+            a @ ("leftmargin" | "marginwidth" | "topmargin" | "marginheight") if tag == "body" => {
+                if let Some(d) = dim(v) {
+                    add(if matches!(a, "leftmargin" | "marginwidth") { "margin-inline" } else { "margin-block" }, &d);
+                }
+            }
             "border" if tag == "img" => {
                 if let Some(d) = dim(v) {
                     add("border", &format!("{d} solid"));
