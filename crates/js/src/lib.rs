@@ -227,6 +227,7 @@ impl Vm {
             entered: 0,
             deadline: None,
             interrupt: Arc::new(AtomicBool::new(false)),
+            pause: None,
             handles: slab(),
             weak: slab(),
             rejections: Vec::new(),
@@ -393,6 +394,11 @@ impl Vm {
     pub fn interrupter(&self) -> Arc<AtomicBool> {
         self.interrupt.clone()
     }
+    /// A function called every few thousand instructions of a script with a deadline. In it the host can do something that must
+    /// not wait for the end of the script. It says whether it did anything.
+    pub fn set_pause(&mut self, f: Option<fn() -> bool>) {
+        self.pause = f;
+    }
     /// The limit of memory of the heap in bytes (1 GB by default). A script that crosses it is interrupted.
     pub fn set_memory_limit(&mut self, bytes: usize) {
         self.heap.limit = bytes;
@@ -519,6 +525,13 @@ impl Vm {
     pub fn iterate(&mut self, v: Value) -> JsResult<Vec<Value>> {
         self.collect_iter(v)
     }
+    /// What an array of the browser's own code holds. Unlike [`Vm::iterate`] it runs no script.
+    pub fn elements(&self, v: Value) -> &[Value] {
+        match v.as_obj().map(|o| &self.heap.objs[o.0].kind) {
+            Some(Kind::Array(a)) => a,
+            _ => &[],
+        }
+    }
     pub fn is_function(&self, v: Value) -> bool {
         self.is_callable(v)
     }
@@ -544,7 +557,7 @@ impl Vm {
     fn host_fn(&mut self, name: &str, len: u8, prefix: u8, ctor: bool, f: Rc<object::HostCall>) -> ObjId {
         let name = self.heap.key(name);
         // The field `f` in `Native` is not used here.
-        let n = Native { f: builtins::nothing, name, len, ctor, prefix, realm: self.realm as u16, host: false };
+        let n = Native { f: builtins::nothing, quick: None, name, len, ctor, prefix, realm: self.realm as u16, host: false };
         let proto = self.intr(builtins::I::FunctionProto);
         let o = self.heap.new_obj(proto, Kind::HostFn(Box::new(HostFn { f, n })));
         self.heap.objs[o.0].flags |= Obj::LAZY;

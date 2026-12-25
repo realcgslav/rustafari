@@ -47,8 +47,6 @@ pub struct Rule {
 /// The parsed body of a rule.
 struct Content {
     decls: Box<[Decl]>,
-    /// Whether it sets any variable.
-    vars: bool,
     /// Whether it could make `::before` or `::after` appear.
     shows: bool,
 }
@@ -251,16 +249,10 @@ impl Sheet {
         rule.content.get_or_init(|| {
             let decls = declarations(rule.body.of(&self.src), rule.body.start as usize);
             let any = |f: &dyn Fn(&str) -> bool| decls.iter().any(|d| f(d.name.of(&self.src)));
-            let vars = any(&|n| n.starts_with("--"));
             // An animation may bring the content by itself.
             let shows = any(&|n| !n.starts_with("--") && (n.contains('\\') || ["content", "all", "animation", "transition"].iter().any(|p| n.trim_start_matches("-webkit-").get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p)))));
-            Content { decls: decls.into(), vars, shows }
+            Content { decls: decls.into(), shows }
         })
-    }
-
-    /// Whether the rule sets any variable.
-    pub(crate) fn sets_vars(&self, rule: &Rule) -> bool {
-        self.content(rule).vars
     }
 
     /// Whether the rule could make `::before` or `::after` appear.

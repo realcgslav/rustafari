@@ -152,23 +152,22 @@ impl Known {
     }
 }
 
-type ShareKey = (Same, Vec<u64>, String, [u32; 2]);
+type ShareKey = (Same<Style>, Vec<u64>, String, [u32; 2]);
 /// The style, what it depends on and the rules, for all elements with the same key.
 type Shared = (Rc<Style>, Needs, Option<Rc<[Hit]>>);
 
-/// Styl porównywany po adresie. Trzyma go przy życiu, więc adres nie trafi do innego stylu.
-#[derive(Clone)]
-struct Same(Rc<Style>);
+/// Compared by the address. Keeps the object alive, so the address won't go to another one.
+struct Same<T>(Rc<T>);
 
-impl PartialEq for Same {
-    fn eq(&self, o: &Same) -> bool {
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, o: &Same<T>) -> bool {
         Rc::ptr_eq(&self.0, &o.0)
     }
 }
 
-impl Eq for Same {}
+impl<T> Eq for Same<T> {}
 
-impl Hash for Same {
+impl<T> Hash for Same<T> {
     fn hash<H: Hasher>(&self, h: &mut H) {
         h.write_usize(Rc::as_ptr(&self.0) as usize);
     }
@@ -221,8 +220,9 @@ pub struct Cascade {
     /// Style policzone dla tych samych reguł i tego samego rodzica. Zostają między przeliczeniami, więc element,
     /// którego nic nie dotknęło, dostaje ten sam obiekt.
     shared: FastMap<ShareKey, Shared>,
-    /// Variables already worked out, by the address of the inherited ones and the rules. Each entry keeps its address alive.
-    layers: RefCell<FastMap<(usize, Vec<u64>), (Vars, (Vars, Option<Vars>))>>,
+    /// Variables set by the same declarations of sheets under the same variables of the parent. Pages like to set
+    /// dozens of them on every element. The addresses of the names stand for the declarations.
+    layers: RefCell<FastMap<(Same<Layer>, Vec<usize>), (Vars, Option<Vars>)>>,
     /// Whether the last search for rules asked about the style of the parent.
     asked_parent: Cell<bool>,
     /// What the style being computed has asked for so far.
@@ -305,6 +305,8 @@ struct Matched<'a> {
     value: &'a str,
     /// Ile deklaracji pochodzi ze słabszych warstw. Do nich cofa `revert-layer`.
     from: usize,
+    /// Comes from a sheet, whose text stays in place as long as the cascade does.
+    lasting: bool,
 }
 
 /// Jeden element razem z tym, co na niego działa. Ruch prosi o jego style w innych warunkach.
@@ -794,10 +796,10 @@ impl Cascade {
     /// Zapomina policzone style. Zostają tylko te, których używa układ strony.
     pub fn forget(&mut self) {
         self.path.list.clear();
-        self.layers.get_mut().clear();
         if self.shared.len() > self.keep {
             self.shared.retain(|_, s| Rc::strong_count(&s.0) > 1);
             self.shared.shrink_to_fit();
+            self.layers.take();
             self.keep = 2 * self.shared.len() + 64;
         }
     }
@@ -1044,12 +1046,12 @@ impl Cascade {
         let mut decls: Vec<Matched> = Vec::new();
         // `layer` rozróżnia warstwy, a `from` to początek bieżącej warstwy na liście.
         let (mut layer, mut from) = (None, 0);
-        let mut push = |src: &'a str, ds: &[sheet::Decl], important: bool, next: Option<(Origin, u32)>| {
+        let mut push = |src: &'a str, ds: &[sheet::Decl], important: bool, next: Option<(Origin, u32)>, lasting: bool| {
             if layer != Some((next, important)) {
                 (layer, from) = (Some((next, important)), decls.len());
             }
             let new = ds.iter().filter(|d| d.important == important && (!line || on_line(d.name.of(src))));
-            decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from }));
+            decls.extend(new.map(|d| Matched { name: d.name.of(src), value: d.value.of(src), from, lasting }));
             decls.len()
         };
         let rule = |m: &Hit| {
@@ -1059,27 +1061,27 @@ impl Cascade {
         let (browser, author) = matched.split_at(matched.partition_point(|m| m.origin == Origin::Browser));
         let mut own = 0;
         for (src, ds, layer) in browser.iter().map(rule) {
-            own = push(src, ds, false, layer);
+            own = push(src, ds, false, layer, true);
         }
-        push(hints, &hint_decls, false, Some((Origin::Browser, 0)));
+        push(hints, &hint_decls, false, Some((Origin::Browser, 0)), false);
         for (src, ds, layer) in author.iter().map(rule) {
-            push(src, ds, false, layer);
+            push(src, ds, false, layer, true);
         }
         // Miejsca zapasowe wygrywają ze zwykłymi regułami, ale przegrywają z ruchem.
-        let normal = push(inline, &inline_decls, false, None);
-        push(extra, &extra_decls, false, Some((Origin::Outside, u32::MAX)));
+        let normal = push(inline, &inline_decls, false, None, false);
+        push(extra, &extra_decls, false, Some((Origin::Outside, u32::MAX)), false);
         let mut important: Vec<_> = author.iter().collect();
         important.sort_by_key(|m| std::cmp::Reverse((m.origin, m.layer))); // Stabilne: w warstwie zostaje zwykła kolejność.
         for (src, ds, layer) in important.into_iter().map(rule) {
-            push(src, ds, true, layer);
+            push(src, ds, true, layer, true);
         }
-        push(inline, &inline_decls, true, None);
+        push(inline, &inline_decls, true, None, false);
         for (src, ds, layer) in browser.iter().map(rule) {
-            push(src, ds, true, layer);
+            push(src, ds, true, layer, true);
         }
-        let mut s = self.apply_all(&decls, own, parent, container, here, self.shared_variables(matched, &[hints, inline, extra], &decls, own, parent, here));
+        let mut s = self.apply_all(&decls, own, parent, container, here);
         if s.rare.try_fallbacks.is_some() && matches!(s.position, Position::Absolute | Position::Fixed) {
-            let options = self.options(&s, &decls, normal, |d| self.apply_all(d, own, parent, container, here, self.variables(d, own, parent, here)));
+            let options = self.options(&s, &decls, normal, |d| self.apply_all(d, own, parent, container, here));
             Rc::make_mut(&mut s.rare).options = Some(options);
         }
         s
@@ -1093,7 +1095,7 @@ impl Cascade {
                     let body = self.sheets.iter().rev().find_map(|s| s.definition(Kind::PositionTry, name, self.viewport))?;
                     let extra = sheet::declarations(body, 0);
                     let mut all = decls.to_vec();
-                    splice(&mut all, normal, extra.iter().filter(|d| !d.important).map(|d| Matched { name: d.name.of(body), value: d.value.of(body), from: normal }).collect());
+                    splice(&mut all, normal, extra.iter().filter(|d| !d.important).map(|d| Matched { name: d.name.of(body), value: d.value.of(body), from: normal, lasting: true }).collect());
                     apply(&all)
                 }
                 _ => s.clone(),
@@ -1108,36 +1110,22 @@ impl Cascade {
         s.rare.try_fallbacks.iter().flat_map(|l| l.iter()).filter_map(one).collect()
     }
 
-    /// The variables of elements with the same rules for them and the same inherited ones are one object.
-    /// Some frameworks set dozens of variables on every element, always to the same values.
-    fn shared_variables(&self, matched: &[Hit], texts: &[&str], decls: &[Matched], own: usize, parent: &Style, here: Here) -> (Vars, Option<Vars>) {
-        if texts.iter().any(|t| t.contains("--")) {
-            return self.variables(decls, own, parent, here);
-        }
-        let sets = |m: &&Hit| {
-            let sheet = &self.sheets[m.sheet as usize];
-            sheet.sets_vars(&sheet.rules[m.rule as usize])
-        };
-        let key = (Rc::as_ptr(&parent.vars) as usize, matched.iter().filter(sets).map(|m| self.mark(m)).collect::<Vec<u64>>());
-        if key.1.is_empty() {
-            return (parent.vars.clone(), None);
-        }
-        if let Some(found) = self.layers.borrow().get(&key) {
-            return found.1.clone();
-        }
-        let before = self.private.replace(false);
-        let new = self.variables(decls, own, parent, here);
-        if !self.private.get() {
-            self.layers.borrow_mut().insert(key, (parent.vars.clone(), new.clone()));
-        }
-        self.private.set(before || self.private.get());
-        new
-    }
-
-    /// The variables of an element: those that children inherit and those registered as not inherited.
+    /// The variables of an element: those that its children inherit and those that they don't.
     fn variables(&self, decls: &[Matched], own: usize, parent: &Style, here: Here) -> (Vars, Option<Vars>) {
+        let mut out = (parent.vars.clone(), None);
+        let set: Vec<&Matched> = decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2).collect();
+        if set.is_empty() {
+            return out;
+        }
+        // What `revert` goes back to depends on the other declarations too.
+        let common = set.iter().all(|d| d.lasting && !d.value.get(..6).is_some_and(|v| v.eq_ignore_ascii_case("revert")));
+        let key = common.then(|| (Same(parent.vars.clone()), set.iter().map(|d| d.name.as_ptr() as usize).collect()));
+        if let Some(known) = key.as_ref().and_then(|k| self.layers.borrow().get(k).cloned()) {
+            return known;
+        }
+        let private = self.private.replace(false);
         let mut custom: FastMap<Cow<str>, &str> = FastMap::default();
-        for d in decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2) {
+        for d in set {
             let mut found = Some(d);
             while let Some(d) = found {
                 let end = match d.value {
@@ -1152,28 +1140,32 @@ impl Cascade {
                 None => custom.remove(&unescape(d.name)),
             };
         }
-        if custom.is_empty() {
-            return (parent.vars.clone(), None);
-        }
-        let (mut shared, mut own) = (Vec::new(), Vec::new());
-        let mut search = Search { here: Reader { cascade: self, here }, own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
-        for name in custom.keys() {
-            let value = search.resolve(name);
-            let name = &**name;
-            if self.unshared.contains_key(name) {
-                own.push((name.into(), value));
-            } else {
-                shared.push((name.into(), value.or_else(|| self.root.vars.get(name).cloned())));
+        if !custom.is_empty() {
+            let (mut shared, mut own) = (Vec::new(), Vec::new());
+            let mut search = Search { here: Reader { cascade: self, here }, own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
+            for name in custom.keys() {
+                let value = search.resolve(name);
+                let name = &**name;
+                if self.unshared.contains_key(name) {
+                    own.push((name.into(), value));
+                } else {
+                    shared.push((name.into(), value.or_else(|| self.root.vars.get(name).cloned())));
+                }
             }
+            let unshared = own.iter().any(|v| v.1.is_some()).then(|| Layer::extend(&Vars::default(), own.into_iter()));
+            out = (Layer::extend(&parent.vars, shared.into_iter()), unshared);
         }
-        let own = own.iter().any(|v| v.1.is_some()).then(|| Layer::extend(&Vars::default(), own.into_iter()));
-        (Layer::extend(&parent.vars, shared.into_iter()), own)
+        if let Some(key) = key.filter(|_| !self.private.get()) {
+            self.layers.borrow_mut().insert(key, out.clone());
+        }
+        self.private.set(self.private.get() || private);
+        out
     }
 
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
-    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here, vars: (Vars, Option<Vars>)) -> Style {
+    fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here) -> Style {
         let mut s = Style::inherit(parent);
-        (s.vars, s.own_vars) = vars;
+        (s.vars, s.own_vars) = self.variables(decls, own, parent, here);
         // `revert` cofa właściwość do arkusza przeglądarki, a `revert-layer` do słabszych warstw.
         // Taki stan liczymy tylko wtedy, gdy jest potrzebny.
         let mut bases: Vec<(usize, Style)> = Vec::new();
@@ -1246,7 +1238,7 @@ impl Cascade {
                 };
                 if let Some(end) = end {
                     let at = bases.iter().position(|b| b.0 == end).unwrap_or_else(|| {
-                        bases.push((end, self.apply_all(&decls[..end], own.min(end), origin, container, here, self.variables(&decls[..end], own.min(end), origin, here))));
+                        bases.push((end, self.apply_all(&decls[..end], own.min(end), origin, container, here)));
                         bases.len() - 1
                     });
                     style::apply(&mut s, name, "inherit", &Context { units, parent: &bases[at].1, step: Some(step) });

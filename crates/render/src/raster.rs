@@ -150,12 +150,17 @@ pub struct Glyphs {
     /// Fonty ze stron, których glify są w pamięci.
     web: Vec<Weak<dyn AsRef<[u8]> + Send + Sync>>,
     scenes: Vec<Drawn>,
+    /// Blurred shadows of text. Blurring costs far more than laying the result down, and a shadow that only moves stays the same.
+    shades: HashMap<Shadow, Arc<Pixels>>,
 }
+
+/// What a blurred shadow is made from: its size, glyphs placed from its corner, colour and blur.
+type Shadow = ((u32, u32), Vec<(u32, i32, i32)>, u32, u32);
 
 impl Default for Glyphs {
     fn default() -> Glyphs {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        Glyphs { issue: NEXT.fetch_add(1, Ordering::Relaxed), index: HashMap::new(), list: vec![], web: vec![], scenes: vec![] }
+        Glyphs { issue: NEXT.fetch_add(1, Ordering::Relaxed), index: HashMap::new(), list: vec![], web: vec![], scenes: vec![], shades: HashMap::new() }
     }
 }
 
@@ -783,13 +788,14 @@ impl Lower<'_> {
                         recolored(bounds, *color, &marks).into_iter().for_each(|(r, c)| add(r, OpKind::Glyphs(g.clone(), pack(c))));
                         continue;
                     }
-                    let ink = OpKind::Glyphs(g, pack(*color));
-                    let bounds = bounds.grow(far).and(&clip.grow(far));
-                    if !bounds.is_empty() {
-                        let mut flat = self.flatten(&[Op { clip: bounds, rounded: vec![], bounds, kind: ink }], &bounds);
-                        flat.blur((sigma, sigma), Edge::Clear);
-                        add(bounds, OpKind::Layer { content: Content::Flat(flat), opacity: 1.0, inverse: None, mask: None, blend: Mix::Blend(Blend::Normal) });
+                    let all = bounds.grow(far);
+                    if all.and(&clip).is_empty() {
+                        continue;
                     }
+                    // The whole shadow is good for every next frame. Only a huge one is cut to what can be seen.
+                    let bounds = if all.w() * all.h() <= self.area { all } else { damage::pixels(&all.and(&clip.grow(far))) };
+                    let pixels = self.shade(g, bounds, pack(*color), sigma);
+                    add(bounds, OpKind::Image { shape: bounds.into(), tile: bounds, tiling: Tiling::default(), texture: Texture::Ready(pixels) });
                 }
                 Draw::Caret(id) => {
                     if let Some((_, r)) = self.view.caret.filter(|c| c.0 == *id) {
@@ -1125,6 +1131,24 @@ impl Lower<'_> {
         let mut flat = Flat::empty(&if self.probe { Rect::default() } else { *bounds });
         paint(ops, &self.glyphs.list, 0, (flat.x, flat.y), flat.w, &mut flat.data);
         flat
+    }
+
+    /// The blurred picture of glyphs, taken from an earlier frame when there is one.
+    fn shade(&mut self, mut g: Vec<(u32, i32, i32)>, bounds: Rect, color: u32, sigma: f32) -> Arc<Pixels> {
+        let at = (bounds.x0 as i32, bounds.y0 as i32);
+        g.iter_mut().for_each(|g| (g.1, g.2) = (g.1 - at.0, g.2 - at.1));
+        let key = ((bounds.w() as u32, bounds.h() as u32), g, color, sigma.to_bits());
+        if let Some(p) = self.glyphs.shades.get(&key) {
+            return p.clone();
+        }
+        let own = Rect::new(0.0, 0.0, bounds.w(), bounds.h());
+        let mut flat = self.flatten(&[Op { clip: own, rounded: vec![], bounds: own, kind: OpKind::Glyphs(key.1.clone(), color) }], &own);
+        flat.blur((sigma, sigma), Edge::Clear);
+        let pixels = Arc::new(Pixels { w: flat.w as u32, h: flat.h as u32, data: flat.data });
+        if !self.probe {
+            self.glyphs.shades.insert(key, pixels.clone());
+        }
+        pixels
     }
 
     /// Grupa, która się rusza, ale w środku jest taka sama jak w poprzedniej klatce, maluje swoją treść tylko raz.
@@ -1606,6 +1630,18 @@ fn eights(a: &mut [u32], b: &[u32], f: impl Fn(&mut [u32], &[u32])) {
     f(a_rest, b_rest);
 }
 
+/// Lays a row of ready pixels on another one, with opacity `k` of 255.
+fn lay_row(row: &mut [u32], src: &[u32], k: u32) {
+    eights(row, src, |px, c| {
+        if all(c, !0, 0) {
+        } else if k >= 255 && all(c, 0xFF00_0000, 0xFF00_0000) {
+            px.copy_from_slice(c);
+        } else {
+            px.iter_mut().zip(c).filter(|p| *p.1 != 0).for_each(|(px, &c)| over(px, if k >= 255 { c } else { scale_px(c, k) }));
+        }
+    });
+}
+
 fn erf(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.47047 * x.abs());
     let v = 1.0 - (0.3480242 * t - 0.0958798 * t * t + 0.7478556 * t * t * t) * (-x * x).exp();
@@ -1707,7 +1743,7 @@ impl<'a> Canvas<'a> {
                         // Piksel w piksel: kopiujemy całe wiersze.
                         self.rows(op, &r, |y, x0, row| {
                             let start = (y - tile.y0 as i32) as usize * pixels.w as usize + (x0 - tile.x0 as i32) as usize;
-                            row.iter_mut().zip(&pixels.data[start..]).for_each(|(px, &c)| over(px, c));
+                            lay_row(row, &pixels.data[start..start + row.len()], 255);
                         });
                         continue;
                     }
@@ -1809,14 +1845,7 @@ impl<'a> Canvas<'a> {
             let k = (opacity * 255.0 + 0.5) as u32;
             return self.rows(op, &area, |cy, x0, row| {
                 let from = (cy - y) as usize * w + (x0 - x) as usize;
-                eights(row, &data[from..from + row.len()], |px, c| {
-                    if all(c, !0, 0) {
-                    } else if k >= 255 && all(c, 0xFF00_0000, 0xFF00_0000) {
-                        px.copy_from_slice(c);
-                    } else {
-                        px.iter_mut().zip(c).filter(|p| *p.1 != 0).for_each(|(px, &c)| over(px, if k >= 255 { c } else { scale_px(c, k) }));
-                    }
-                });
+                lay_row(row, &data[from..from + row.len()], k);
             });
         }
         self.each(op, &area, |cx, cy, clip, px| {
@@ -2116,6 +2145,8 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
             });
         }
     }
+    // A shadow no command of this frame uses goes away.
+    glyphs.shades.retain(|_, p| Arc::strong_count(p) > 1);
     // The commands take 40 to 230 KB on large pages, but those with ready pixels, such as blurred groups, may take megabytes.
     if !view.moving && now.ops.iter().map(Op::pixels).sum::<usize>() > SPARE {
         return now.seen;

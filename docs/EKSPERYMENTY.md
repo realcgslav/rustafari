@@ -1758,6 +1758,97 @@ Only Wikipedia is clearly better. The other differences are smaller than the spr
 
 **What is left:** the display list is built whole after every layout (50 to 75 ms on Wikipedia), also when a script only asks for a position and when a lazy picture has other proportions than its attributes said. Then matching styles. A change on `<body>` no longer builds a tree to throw it away, but this was not measured on its own.
 
+## 98. What scripts of gazeta.pl and wp.pl spend their time on: many small things, and no half
+
+The aim was half the script time. It was **not reached**: 11% less on gazeta.pl, 17% less on wp.pl. The longest stop is 26% and 33% shorter.
+
+`--profile pomiar`, on a busy computer. Processor time of the thread, not the clock. Four runs of each program in turns against the live pages, averages; the consent dialog is hidden by a local script and nothing is accepted. "Before" is f356c41. "After" also holds what others merged since then. The pages and their ads differ from run to run, so the spread is large: on gazeta.pl the fourth run after was slower than the one before (9,543 against 8,604 ms).
+
+| CPU, ms | gazeta.pl before | after | wp.pl before | after |
+|---|---:|---:|---:|---:|
+| all script tasks | 9,293 | 8,232 (-11%) | 5,026 | 4,156 (-17%) |
+| layout forced inside them | 3,171 | 3,353 (+6%) | 2,853 | 2,139 (-25%) |
+| the rest | 6,122 | 4,880 (-20%) | 2,172 | 2,017 (-7%) |
+| longest task | 3,119 | 2,320 (-26%) | 967 | 644 (-33%) |
+
+**Where the rest of the time went.** The first guess, `querySelectorAll` and `textContent`, was wrong for this scenario: 1.1% and under 0.3% of the script time on gazeta.pl. The biggest single part is the consent manager, which goes through lists of vendors with `indexOf`, `hasOwnProperty`, `toString` and joined texts.
+
+**What helped**, in millions of instructions:
+
+| | before | after |
+|---|---:|---:|
+| the vendor loop, ids are numbers | 7,211 | 3,640 (-50%) |
+| the vendor loop, ids are texts, as on the real page | 5,732 | 3,502 (-39%) |
+| opening a page of 6,000 elements with 50 variables on `*`, as Tailwind writes them | 1,916 | 657 (-66%), the same picture |
+| 600 observed targets, 16 levels deep, 8 s of scrolling | 23,999 | 4,270 (-82%) |
+| Speedometer 3.1, one round, one run each | 58,584 | 57,304 (-2.2%) |
+
+- **Small built-ins stay in the fast loop.** A built-in may have a second, short entry that can neither throw, run scripts nor collect garbage. It answers, or says "not me" and the ordinary call follows. Strings, `Math`, `Map`, `Set`, `Array.isArray` and `hasOwnProperty` have one.
+- **Elements with the same declarations share one set of variables.** The cascade used to build the set anew for each element.
+- **`IntersectionObserver` is one pass in Rust** over all observers, before any callback. It asked for each box twice and built a computed style for every ancestor of every target in every frame. Such a page took 67% of a core while scrolling and takes 12%. One more WPT test passes.
+- **The estimate of living memory counted arrays twice**, so collections came too late. Peak memory in Speedometer 149 -> 142 MB, with instructions within the noise.
+
+For comparison, node on the vendor loop with numbers: 0.52 to 0.59 s without its JIT and 0.22 to 0.25 s with it. We take 0.55 to 0.75 s, and took 1.26 to 1.54 s.
+
+**What did not work, and mistakes on the way:**
+
+- The first benchmark had numbers as ids. The real page has texts, and there the gain was half of what the benchmark promised. A benchmark cut out of a page has to keep the types of its data.
+- The short `hasOwnProperty` said "no" for `window.hasOwnProperty('setTimeout')`, because the window makes its names when asked. It now answers only when it finds something.
+- The first `IntersectionObserver` in Rust read its lists through the iterator of arrays, which a page may replace: shorter lists than expected would have stopped the program. They are now read directly.
+- The same version kept targets in a list, which made `observe` quadratic: 8,000 targets 11 -> 46 ms, `unobserve` 7 -> 58 ms. It is a `Map` again: 9 and 10 ms.
+- Copying less text while joining helps small texts (320 -> 259) and not one huge text (738 -> 751).
+
+**What got worse:** the program grew by 33 KB from the short entries.
+
+**What is left.** On gazeta.pl 41% and on wp.pl 51% of the script time is now layout that scripts force by asking for sizes, 130 to 142 times in a visit at 29 to 43 ms each. More speed in the JavaScript engine cannot touch that part; layout of only what changed can. The remainder is spread over generators, promises and decoding of consent strings, without one place that stands out. The same tasks in Chromium were not measured.
+
+## 99. News portals: the reader never waits for a script
+
+**The question.** wp.pl and gazeta.pl stuttered so much that they couldn't be read. Earlier checks had the consent window open, which locks the page. Here the page behind it is scrolled, with all its scripts, frames and timers. On gazeta.pl everything was refused ("Nie wyrażam zgody"). wp.pl offers no refusal without paying, so there a local script takes the dialog and its scroll lock away. The same was done on the three control pages.
+
+**The measure.** `roll` waits for the browser before it moves the fingers again, so it hides exactly this problem. The new `ride DY SECONDS` moves them 60 times a second from another thread, whatever the browser is doing, and says how long each movement waited to be seen.
+
+**The cause.** On gazeta.pl single script tasks take 0.6 to 3.8 s, and everything shares one thread, so nobody could scroll in that time. On wp.pl most of the time went to painting: headlines have `text-shadow: 0 1px 4px`, and every shadow was blurred anew in every frame.
+
+**What was done.**
+
+- *Serving the reader in the middle of a script.* Chrome scrolls on another thread, with its own copy of the page's picture. A copy of that kind would cost us an estimated 9 MB and get fixed elements wrong until the next real frame. Our engine stops a script every 5000 calls and jumps to look at its limits, so now it also asks whether input is waiting. If so, the finished layout is moved and painted, and the bar, tabs, menus and shortcuts work. The script sees a page that stands still. What the reader scrolled is added when it ends, also to a place the script itself scrolled to. Clicks and keys meant for the page wait for the end of the script and keep their order.
+- *The window has a thread of its own*, which only passes events on.
+- *A blurred text shadow is kept between frames* as a ready picture, for as long as it is visible.
+- *Drawing runs no scripts.* They have their turn before the frame.
+
+**Live pages**, 1280x860, 15 px 60 times a second for 12 s, base and new build in turns, two rounds, both numbers given. The new build here also holds sections 97 and 98. The computer was shared and loaded, so compare within a round. The wait is from the movement to the frame that shows it.
+
+| | Median wait before | Now | 95% before | Now | Worst before | Now |
+|---|---|---|---|---|---|---|
+| wp.pl | 640, 151 ms | 42, 17 ms | 1204, 392 ms | 98, 35 ms | 1521, 594 ms | 430, 161 ms |
+| gazeta.pl | 836, 319 ms | 21, 18 ms | 2116, 916 ms | 83, 43 ms | 2533, 1132 ms | 148, 77 ms |
+| onet.pl | 16, 12 ms | 7, 7 ms | 602, 32 ms | 24, 24 ms | 1185, 149 ms | 97, 82 ms |
+| interia.pl | 52, 126 ms | 15, 22 ms | 141, 379 ms | 34, 58 ms | 256, 544 ms | 148, 214 ms |
+| bbc.com | 15, 12 ms | 11, 8 ms | 145, 97 ms | 29, 132 ms | 318, 172 ms | 109, 605 ms |
+
+The gap between frames on wp.pl fell from 367 and 86 ms to 27 and 17 ms, on gazeta.pl from 278 and 97 ms to 18 and 18 ms. Without sections 97 and 98 the same change gave medians of 14 to 33 ms on both, so the gain is mostly from here.
+
+bbc.com got no better in its rare long stops: 605 ms in one round, and in an earlier build once 2 s in a single frame, after the page itself was painted. The trace doesn't say where those 2 s went, and they didn't come back in five more runs.
+
+**The price.** In the real window 2 MB more memory (23.7 to 25.7 MB in an empty tab) and one more thread. The time to the first frame differs less than between two measurements. The headless start takes as many instructions as before, 18.5 M. wp.pl at rest still takes most of a core because of its snow: 81% at 38 frames a second before, 87% at 50 now.
+
+**A page that blocks its thread for 1.5 s again and again**, in the real window on a hidden desktop, scrolled for 4 s: 4 frames 1519 ms apart before, 240 frames 17 ms apart now.
+
+**Found on the way.**
+
+- `getBoundingClientRect` of `position: fixed` elements was off by the scroll of the page, and that of elements in a layer inside a scrolled box by the scroll of the box.
+- The processor use shown by `watch` left out painting threads that had already ended, so it was up to twice too low.
+
+**What went wrong on the way,** each caught by a test or a trace:
+
+- Taking the scripts out of drawing also took out the place where a clicked link was followed. A test hung.
+- A key pressed on the page no longer asked for a new frame, so a selection showed one frame late.
+- With two threads the window drew up to 1.8 frames for each one the screen asked for, because the frame's own scripts asked for the next one before this one was drawn.
+- `ride` first counted a movement at the end of the scripts, although frames in the middle had already shown it. That gave waits of 2.4 s that nobody saw.
+
+**What is left.** Layout, a step of the garbage collector, parsing and long native calls such as `querySelectorAll` can't be interrupted, and they make up the worst waits. While a script runs, the keyboard doesn't scroll and the page isn't told about the wheel. A canvas that covers the window behind everything, like the snow on wp.pl, still repaints the whole window in every frame.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

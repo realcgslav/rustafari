@@ -10,8 +10,8 @@ use crate::{
     loader::{Job, Loader},
     lookahead::{self, Ahead},
 };
-use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{Reach, stir}, style::Display};
-use rf_dom::{Control, Document, NodeId, Ns};
+use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{Reach, stir}, style::{Display, Overflow}};
+use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
 use rf_net::{Request, Url};
@@ -58,7 +58,7 @@ pub(super) struct Live {
     fetches: HashSet<u64>,
     refused: Vec<u64>,
     /// Pudełko każdego elementu. Powstaje przy pierwszym pytaniu po zmianie układu.
-    boxes: Option<HashMap<NodeId, Id>>,
+    boxes: Option<FastMap<NodeId, Id>>,
     /// Rodzice zmienionych węzłów, których zmianę może widzieć `:has()`, i przodkowie tych rodziców z chwili zmiany.
     near: HashSet<NodeId>,
     /// Style policzone bez układu oraz wersje drzewa i ruchu, dla których są ważne.
@@ -334,6 +334,10 @@ impl Page {
 
     /// Skrypty mają się dowiedzieć o przewinięciu, a obserwatory sprawdzić, co widać.
     pub(crate) fn scrolled(&mut self, n: Option<NodeId>) {
+        // They learn about the window itself when the running one ends.
+        if self.told.is_some() && n.is_none() {
+            return;
+        }
         self.look();
         self.note(Note::Scroll(n));
     }
@@ -616,7 +620,7 @@ impl Page {
         l.boxes = None;
     }
 
-    fn boxes(&mut self) -> &HashMap<NodeId, Id> {
+    fn boxes(&mut self) -> &FastMap<NodeId, Id> {
         let found = self.live.as_mut().and_then(|l| l.boxes.take());
         let boxes = found.unwrap_or_else(|| {
             let all = self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate());
@@ -736,6 +740,7 @@ impl Page {
         };
         let Some((tree, list)) = &self.view else { return vec![] };
         let b = &tree.boxes[id];
+        let mut holder = id;
         let (rects, clip) = if matches!(b.kind, Kind::Inline | Kind::Break) {
             let mut clip = None;
             let mut out = Vec::new();
@@ -747,6 +752,7 @@ impl Page {
                         let (x, y, w, h) = tree.turn(i).rect((*x, *y, *w, *h));
                         out.push([x, y, w, h]);
                         clip = Some(list.stuck.get(&id).copied().unwrap_or_else(|| list.clip_of(i)));
+                        holder = i;
                     }
                 }
             }
@@ -771,7 +777,9 @@ impl Page {
             })
             .collect();
         let t = list.clips[clip as usize].total;
-        let (dx, dy) = (t.0 - self.scroll.0, t.1 - self.scroll.1);
+        let (by, still) = list.carried(holder);
+        let page = if still { (0.0, 0.0) } else { self.scroll };
+        let (dx, dy) = (t.0 + by.0 - page.0, t.1 + by.1 - page.1);
         rects
             .into_iter()
             .map(|r| {
@@ -1087,6 +1095,12 @@ impl Host for Stage {
         self.0.fresh();
         self.0.parts(n)
     }
+    fn cuts(&mut self, n: NodeId) -> bool {
+        self.0.fresh();
+        let Some(id) = self.0.box_id(n) else { return false };
+        let s = &self.0.view.as_ref().unwrap().0.boxes[id].style;
+        (s.overflow_x, s.overflow_y) != (Overflow::Visible, Overflow::Visible)
+    }
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
         self.0.fresh();
         self.0.node_at(at)
@@ -1206,7 +1220,7 @@ impl Host for Stage {
     }
     fn fonts(&mut self) -> Option<Rc<Fonts>> {
         // Zmienione reguły mogą zawierać nowe fonty.
-        if self.0.dirty || self.live().sheets {
+        if self.0.dirty || self.0.resheet || self.0.new_faces || self.live().sheets {
             self.0.fresh();
         }
         self.0.fonts.clone()

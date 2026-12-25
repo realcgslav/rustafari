@@ -102,6 +102,32 @@ impl List {
         self.targets.iter().find_map(|t| if let Target::Box { id: i, clip } = t { (*i as Id == id).then_some(*clip) } else { None }).unwrap_or(0)
     }
 
+    /// How far the layers around a box have moved it, and whether one of them stands still in the window.
+    /// `clip_of` tells only what happens inside the innermost layer.
+    pub fn carried(&self, id: Id) -> ((f32, f32), bool) {
+        let mut around: Vec<(usize, u32)> = Vec::new();
+        for (i, t) in self.targets.iter().enumerate() {
+            while around.last().is_some_and(|l| l.0 <= i) {
+                around.pop();
+            }
+            match *t {
+                Target::Layer { end, item } => around.push((end as usize, item)),
+                Target::Box { id: b, .. } if b as Id == id => break,
+                _ => {}
+            }
+        }
+        let mut by = (0.0, 0.0);
+        for (_, item) in around.iter().rev() {
+            let item = &self.items[*item as usize];
+            let t = self.clips[item.clip as usize].total;
+            by = (by.0 + t.0, by.1 + t.1);
+            if matches!(item.draw, Draw::Layer { fixed: true, .. }) {
+                return (by, true);
+            }
+        }
+        (by, false)
+    }
+
     /// Obszar przewijania, w którym leżą wiersze kontenera.
     pub fn clip_of_lines(&self, id: Id) -> u32 {
         self.targets.iter().find_map(|t| if let Target::Lines { id: i, clip } = t { (*i as Id == id).then_some(*clip) } else { None }).unwrap_or(0)

@@ -5,9 +5,9 @@ use crate::{
     host::Travel,
     iface::{Attr, Method},
     mutate, serialize,
-    world::{R, arg_text, as_node, dom_err, part, world, wrap, wrap_opt},
+    world::{R, World, arg_text, as_node, dom_err, part, world, wrap, wrap_opt},
 };
-use rf_dom::NodeId;
+use rf_dom::{FastMap, NodeId};
 use rf_js::{Args, HostClass, ObjId, PropKey, Value, Vm};
 use std::rc::Rc;
 
@@ -515,17 +515,104 @@ fn is_node(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
     Ok(frames::is_node(vm, v).into())
 }
-/// Prostokąt obrysu elementu w oknie albo `null`, gdy nie ma go na ekranie.
-fn rect(vm: &mut Vm, a: Args) -> R {
-    let w = world(vm);
-    let Some(n) = as_node(vm, a.at(vm, 0)).filter(|&n| w.doc(|d| d.is_connected(n))) else { return Ok(Value::NULL) };
+/// `$.overlaps(size, observers)`: how much of their targets the observers see. An observer comes as its root (`null`
+/// for the window), four margins with a flag for percents, limits, targets and by the same index the numbers of limits
+/// crossed so far. The answer for each of them is the rectangle of the root and those targets that crossed a limit now:
+/// `[index, limits crossed, ratio, box, what is seen of it]`.
+fn overlaps(vm: &mut Vm, a: Args) -> R {
     crate::save_sheets(vm)?;
-    let r = w.host.borrow_mut().rects(n);
-    if r.is_empty() {
-        return Ok(Value::NULL);
+    // The lists are read without the iterator of arrays, which a page may replace.
+    let (size, observers) = (numbers(vm, a.at(vm, 0)), a.at(vm, 1));
+    let &[width, height] = &size[..] else { return Ok(Value::NULL) };
+    let w = world(vm);
+    let mut cuts = Cuts::default();
+    let mut out = Vec::new();
+    for o in vm.elements(observers).to_vec() {
+        let &[root, margins, limits, targets, levels] = vm.elements(o) else { continue };
+        let (margins, limits, levels) = (numbers(vm, margins), numbers(vm, limits), numbers(vm, levels));
+        let targets = vm.elements(targets).to_vec();
+        if margins.len() != 8 {
+            continue;
+        }
+        let page = root.is_null();
+        let root = as_node(vm, root);
+        let base = match root {
+            None if page => [0.0, 0.0, width, height],
+            root => root.and_then(|n| outline(&w, n)).unwrap_or_default(),
+        };
+        let m = |i: usize, size: f64| if margins[2 * i + 1] != 0.0 { margins[2 * i] * size / 100.0 } else { margins[2 * i] };
+        let (left, top) = (base[0] - m(3, base[2]), base[1] - m(0, base[3]));
+        let view = [left, top, base[0] + base[2] + m(1, base[2]), base[1] + base[3] + m(2, base[3])];
+        let mut found = vec![list(vm, sized(view))];
+        for (i, &t) in targets.iter().enumerate() {
+            let n = as_node(vm, t);
+            let r = n.and_then(|n| outline(&w, n));
+            let inside = |n: NodeId| root.is_none_or(|r| w.doc(|d| d.ancestors(n).any(|p| p == r)));
+            let seen = n.zip(r).filter(|&(n, _)| inside(n)).map(|(n, r)| {
+                let up = w.doc(|d| d.parent(n));
+                common(common(edges(r), up.map_or(EVERYTHING, |p| cuts.above(&w, p, root))), view)
+            });
+            let seen = seen.filter(|c| c[2] >= c[0] && c[3] >= c[1]).map(sized);
+            let r = r.unwrap_or_default();
+            let area = r[2] * r[3];
+            let ratio = seen.map_or(0.0, |s| if area != 0.0 { (s[2] * s[3] / area).min(1.0) } else { 1.0 });
+            let level = seen.map_or(0, |_| 1 + limits.iter().position(|&l| l > ratio).unwrap_or(limits.len()));
+            if levels.get(i) != Some(&(level as f64)) {
+                let (r, seen) = (list(vm, r), list(vm, seen.unwrap_or_default()));
+                found.push(vm.array(vec![Value::int(i as i32), Value::int(level as i32), Value::num(ratio), r, seen]).into());
+            }
+        }
+        out.push(vm.array(found).into());
     }
-    let v = element::bounds(&r).map(|v| Value::num(v as f64)).to_vec();
-    Ok(vm.array(v).into())
+    Ok(vm.array(out).into())
+}
+fn numbers(vm: &Vm, v: Value) -> Vec<f64> {
+    // Percents come with a flag.
+    vm.elements(v).iter().map(|&v| if v == Value::TRUE { 1.0 } else { v.as_num().unwrap_or(0.0) }).collect()
+}
+fn list(vm: &mut Vm, r: [f64; 4]) -> Value {
+    vm.array(r.map(Value::num).to_vec()).into()
+}
+/// The outline of an element in the window: x, y, width, height.
+fn outline(w: &World, n: NodeId) -> Option<[f64; 4]> {
+    let r = if w.doc(|d| d.is_connected(n)) { w.host.borrow_mut().rects(n) } else { vec![] };
+    (!r.is_empty()).then(|| element::bounds(&r).map(|v| v as f64))
+}
+fn edges([x, y, w, h]: [f64; 4]) -> [f64; 4] {
+    [x, y, x + w, y + h]
+}
+fn sized([x0, y0, x1, y1]: [f64; 4]) -> [f64; 4] {
+    [x0, y0, x1 - x0, y1 - y0]
+}
+fn common(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]
+}
+const EVERYTHING: [f64; 4] = [f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY];
+/// What boxes that cut their content leave of it, by the box and the root at which the way up ends.
+#[derive(Default)]
+struct Cuts(FastMap<(NodeId, Option<NodeId>), [f64; 4]>);
+impl Cuts {
+    /// What is left inside `n`, with everything above it up to the root.
+    fn above(&mut self, w: &World, n: NodeId, root: Option<NodeId>) -> [f64; 4] {
+        let mut path = Vec::new();
+        let (mut at, mut left) = (Some(n), EVERYTHING);
+        while let Some(p) = at.filter(|&p| Some(p) != root && w.doc(|d| d.element_name(p).is_some() && !d.is_html(p, "body") && !d.is_html(p, "html"))) {
+            if let Some(&known) = self.0.get(&(p, root)) {
+                left = known;
+                break;
+            }
+            path.push(p);
+            at = w.doc(|d| d.parent(p));
+        }
+        for p in path.into_iter().rev() {
+            let cuts = w.host.borrow_mut().cuts(p);
+            if let Some(r) = cuts.then(|| outline(w, p)).flatten() {
+                left = common(left, edges(r));
+            }
+            self.0.insert((p, root), left);
+        }
+        left
+    }
 }
 /// `$.unsaved()`: arkusze czekają na `saveSheets`.
 fn unsaved(vm: &mut Vm, _: Args) -> R {
@@ -607,7 +694,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("rect", 0, rect), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, frames::join_ports), ("portPost", 0, frames::port_post), ("portStart", 0, frames::port_start), ("portClose", 0, frames::port_close), ("channel", 0, frames::channel), ("broadcast", 0, frames::broadcast),

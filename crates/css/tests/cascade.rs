@@ -136,6 +136,21 @@ fn zmienne_w_glebokim_drzewie() {
     assert!(Rc::ptr_eq(&c.style(&doc, t, Some(&parent), &State::default()).vars, &parent.vars));
 }
 
+/// Elements with the same declarations of variables share one set, unless a value depends on the element.
+#[test]
+fn elements_share_their_variables() {
+    let css = "body{--k:5px} *{--a:1px;--b:calc(var(--a) + var(--k))} .own{--a:2px} p{width:var(--b)} [data-w]{--k:attr(data-w type(<length>), 3px)}";
+    let html = "<p class=x>1</p><p id=t class=y>2</p><p class=own>3</p><p style='--a:7px'>4</p><p data-w=8px>5</p><p data-w=9px>6</p>";
+    let (_, mut c, doc, t) = style_in(html, &[css]);
+    let parent = c.style(&doc, doc.parent(t).unwrap(), None, &State::default());
+    let all: Vec<_> = doc.children(doc.parent(t).unwrap()).filter(|&n| doc.is_html(n, "p")).map(|n| c.style(&doc, n, Some(&parent), &State::default())).collect();
+    assert!(Rc::ptr_eq(&all[0].vars, &all[1].vars));
+    let value = |i: usize, name: &str| all[i].vars.get(name).unwrap().replace("/**/", "");
+    assert_eq!([value(1, "--a"), value(2, "--a"), value(3, "--a")], ["1px", "2px", "7px"]);
+    assert_eq!([value(0, "--k"), value(4, "--k"), value(5, "--k")], ["5px", "8px", "9px"]);
+    assert_eq!(value(5, "--b"), "calc(1px + 9px)");
+}
+
 #[test]
 fn jednostki_i_dziedziczenie() {
     let s = style("<div><p id=t>", "html{font-size:10px} div{font-size:2em;line-height:1.5em} p{font-size:50%;width:2em;height:3rem;margin:1em 10%}");

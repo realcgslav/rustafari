@@ -234,6 +234,8 @@ pub trait Host {
     fn metrics(&mut self, n: NodeId) -> Option<Metrics>;
     /// Prostokąty elementu w oknie strony: x, y, szerokość, wysokość.
     fn rects(&mut self, n: NodeId) -> Vec<[f32; 4]>;
+    /// Whether the box of the element cuts what sticks out of it.
+    fn cuts(&mut self, n: NodeId) -> bool;
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId>;
     /// Wartość obliczona. `pseudo` to np. `::before`.
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;

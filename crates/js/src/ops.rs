@@ -191,10 +191,7 @@ impl Vm {
             return Ok(s);
         }
         if let Some(i) = v.as_int() {
-            if (0..10).contains(&i) {
-                return Ok(self.heap.char_str(48 + i as u16));
-            }
-            return Ok(self.heap.str_from(number::to_js(i as f64)));
+            return Ok(self.heap.int_str(i));
         }
         if let Some(f) = v.as_num() {
             return Ok(self.heap.str_from(number::to_js(f)));
