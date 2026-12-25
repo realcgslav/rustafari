@@ -2664,7 +2664,7 @@ WPT `xhr`, with the server of WPT: 194 → 273 of 416 files pass whole, 1,465 of
 
 **Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
 
-It is still not usable: Poland's own layers and the list of layers are missing, because two tasks were stopped at the limit of 10 s. The page adds 100 boxes to the list and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. That is 7.9 of the 10 s. Measured once with a load of 15.
+It is still not right. The map of Poland itself stays white: the page reads the descriptions of its layers and then never asks for one of their pictures. The cause is not known. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
 
 ## Do zbadania
 
