@@ -308,6 +308,7 @@ fn server_at(address: &str) -> (String, Arc<Mutex<Vec<String>>>) {
                         "/thief" => THIEF.into(),
                         p if p.starts_with("/widget") => WIDGET.into(),
                         "/answers" => ANSWERS.into(),
+                        "/plain" => "<!doctype html><p>No scripts here".into(),
                         p if p.starts_with("/channels") => CHANNELS.into(),
                         "/channel" => CHANNEL.into(),
                         p if p.starts_with("/window") => WINDOW.into(),
@@ -1245,6 +1246,11 @@ fn a_window_opened_by_a_frame_answers_the_frame() {
     // It is still the same frame, until it goes away.
     run(&mut d, "key Ctrl+2\nwait\njs opener.postMessage('again', origin); 1\nkey Ctrl+1\nwatch 0.3");
     assert_eq!(log(&mut d), "widget heard again false true");
+    // So does one that leads a page without scripts of its own. The page around the frame never moves instead of it.
+    run(&mut d, "js f.src = new URL('/plain', f.src); 1\nwatch 0.3\nkey Ctrl+2\nwait");
+    assert_eq!(d.browser.eval("opener.location.pathname").unwrap(), "/plain");
+    run(&mut d, "js opener.location = '/widget?3'; 1\nkey Ctrl+1\nwatch 0.5\nwait");
+    assert_eq!((log(&mut d), url(&d)), ("at ?3".into(), format!("{base}/hostess?/widget?1")));
     run(&mut d, "js f.remove(); 1\nkey Ctrl+2\nwait");
     assert_eq!(d.browser.eval("String(opener)").unwrap(), "null");
 }

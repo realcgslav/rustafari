@@ -292,11 +292,18 @@ fn order(vm: &mut Vm, a: Args) -> R {
         "focus" if w.host.borrow().active(false) => Order::Focus,
         _ => return Ok(Value::UNDEFINED),
     };
-    match (order, t.inbox) {
-        // Only the frame itself knows its way around its tab.
-        (Order::Go(u), Some(i)) if t.framed => i.put(Mail::Lead(Some(u))),
-        (Order::Reload, Some(i)) if t.framed => i.put(Mail::Lead(None)),
-        (order, _) => w.host.borrow_mut().travel(Travel::Window(id, order)),
+    let to = match order {
+        // Only the frame itself knows its way around its tab. Without an inbox nothing happens, because the page around
+        // it must never go there instead.
+        Order::Go(u) if t.framed => Some(u),
+        Order::Reload if t.framed => None,
+        order => {
+            w.host.borrow_mut().travel(Travel::Window(id, order));
+            return Ok(Value::UNDEFINED);
+        }
+    };
+    if let Some(i) = t.inbox {
+        i.put(Mail::Lead(to));
     }
     Ok(Value::UNDEFINED)
 }
