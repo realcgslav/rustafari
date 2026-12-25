@@ -1034,6 +1034,7 @@ impl Host for Stage {
             Change::Field(n) => p.stale.push(n),
             Change::Child { .. } => {}
             Change::Sheets => {
+                p.read_base();
                 if let Some(l) = &mut p.live {
                     l.sheets = true;
                 }

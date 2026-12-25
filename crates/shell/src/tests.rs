@@ -212,6 +212,8 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                             let list: String = (0..6).map(|i| format!("<img loading=lazy src=/obraz/{i} style='flex:none;width:900px;height:300px'>")).collect();
                             format!("<!doctype html><body style='margin:0;overflow:hidden'><div style='overflow:hidden'><div id=belt style='display:flex'>{list}</div></div><script></script>").into()
                         }
+                        "/deep/base" => "<!doctype html><head><base href=/><script type=module src=named></script></head><body><script></script>".into(),
+                        "/named" => "window.got = 'yes'".into(),
                         "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
                         "/w-ramce" => INNER.into(),
@@ -1779,4 +1781,12 @@ fn a_carousel_moved_by_a_transform_gets_its_lazy_pictures() {
     js(&mut d, "belt.style.transform = 'translateX(-1800px)'; 0");
     run(&mut d, "wait");
     assert_eq!(here(&mut d), "111110");
+}
+
+#[test]
+fn a_module_is_fetched_from_the_base_address() {
+    let (mut d, _, log) = open("/deep/base");
+    run(&mut d, "wait");
+    let asked = log.lock().unwrap().join("\n");
+    assert!(asked.contains("/named") && !asked.contains("/deep/named"), "{asked}");
 }

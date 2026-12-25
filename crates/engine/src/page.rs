@@ -296,12 +296,26 @@ impl Page {
         self.id == u64::MAX
     }
 
+    fn base_of(&self, base: NodeId) -> Option<Url> {
+        self.fallback().join(self.doc.attr(base, "href")?).filter(Url::is_http)
+    }
+
+    /// Scripts and pictures ask for the base address before the first layout reads the whole head. It stands in `<head>`; in the
+    /// rare page that has it elsewhere it waits for `read_head`.
+    fn read_base(&mut self) {
+        let doc = &self.doc;
+        let inside = |n: NodeId, tag: &'static str| doc.children(n).find(move |&c| doc.is_html(c, tag));
+        if let Some(b) = inside(NodeId::ROOT, "html").and_then(|h| inside(h, "head")).and_then(|h| inside(h, "base")) {
+            self.base = self.base_of(b);
+        }
+    }
+
     /// Czyta z dokumentu tytuł, adres bazowy i przekierowanie.
     fn read_head(&mut self) {
         let doc = &self.doc;
         let find = |tag: &str| doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, tag));
         self.title = find("title").map(|t| doc.text_content(t).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        self.base = find("base").and_then(|b| doc.attr(b, "href")).and_then(|h| self.fallback().join(h)).filter(Url::is_http);
+        self.base = find("base").and_then(|b| self.base_of(b));
         self.refresh = doc
             .descendants(NodeId::ROOT)
             .filter(|&n| doc.is_html(n, "meta") && doc.attr(n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
