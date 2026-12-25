@@ -470,11 +470,12 @@ impl Vm {
         let Kind::Function(c) = &self.heap.objs[func.0].kind else { return false };
         let (env, realm) = (c.env, c.realm);
         let code = match &*c.tpl.code.borrow() {
-            Some(x) if x.plain => x.clone(),
+            Some(x) if x.plain || x.loose_args => x.clone(),
             _ => return false,
         };
-        let base = at + 2;
-        if self.frames.len() >= MAX_FRAMES || base + argc.max(code.nregs as usize) >= self.stack_end {
+        let mut base = at + 2;
+        let moved = if code.loose_args { argc + 2 } else { 0 };
+        if self.frames.len() >= MAX_FRAMES || base + moved + argc.max(code.nregs as usize) >= self.stack_end {
             return false;
         }
         let this = self.stack[at + 1];
@@ -486,7 +487,14 @@ impl Vm {
         }
         code.used.set(self.heap.gc_count);
         let new_target = Value::UNDEFINED;
+        if moved > 0 {
+            base = self.move_frame(base, argc, code.nparams as usize);
+        }
+        let count = code.args_reg;
         self.open_frame(Frame { code, func, base, pc: 0, env, envs: 0, dst, flags, realm, gen_obj: ObjId::NONE, new_target }, argc);
+        if let Some(r) = count {
+            self.stack[base + r as usize] = Value::int(argc as i32);
+        }
         true
     }
     /// Begins a call. `None`: we entered a new JS frame. `Some`: a native function has already run.
@@ -521,7 +529,8 @@ impl Vm {
                     if self.frames.len() >= MAX_FRAMES {
                         return Err(self.range_error("Maximum call stack size exceeded"));
                     }
-                    self.reserve(base + (code.nregs as usize).max(argc) + 1)?;
+                    let moved = if code.loose_args { argc + 2 } else { 0 };
+                    self.reserve(base + moved + (code.nregs as usize).max(argc) + 1)?;
                     if ctor {
                         if code.derived {
                             self.stack[at + 1] = Value::EMPTY;
@@ -657,7 +666,7 @@ impl Vm {
         &mut self,
         code: Rc<Code>,
         func: ObjId,
-        base: usize,
+        mut base: usize,
         argc: usize,
         env: u32,
         new_target: Value,
@@ -670,7 +679,10 @@ impl Vm {
         // arguments.
         let mut extra = [None, None];
         if code.args_reg.is_some() || code.rest_reg.is_some() {
-            if let Some(r) = code.args_reg {
+            if let (true, Some(r)) = (code.loose_args, code.args_reg) {
+                base = self.move_frame(base, argc, np);
+                extra[0] = Some((r, Value::int(argc as i32)));
+            } else if let Some(r) = code.args_reg {
                 extra[0] = Some((r, self.make_arguments(func, base, argc, code.strict, realm)));
             }
             if let Some(r) = code.rest_reg {
@@ -690,6 +702,37 @@ impl Vm {
         self.stack[f.base + argc.min(f.code.nparams as usize)..self.top].fill(Value::UNDEFINED);
         self.realm = f.realm as usize;
         self.frames.push(std::mem::replace(&mut self.cur, f));
+    }
+    /// `arguments[i]` of the current function that has no such object. In a sloppy function it is the parameter itself.
+    pub(crate) fn loose_arg(&self, argc: usize, i: usize) -> Value {
+        let (f, code) = (&self.cur, &self.cur.code);
+        if code.strict || i >= code.nparams as usize {
+            return self.stack[f.base - 2 - argc + i];
+        }
+        match code.param_slots.get(i) {
+            Some(&slot) if slot != u16::MAX => {
+                self.heap.envs[self.heap.env_above(f.env, f.envs - 1)].vars[slot as usize]
+            }
+            _ => self.stack[f.base + i],
+        }
+    }
+    /// The same for keys that are not the number of an argument: the object is made to answer.
+    fn loose_arg_slow(&mut self, argc: usize, key: Value) -> JsResult {
+        let (at, func, strict, realm) = (self.top, self.cur.func, self.cur.code.strict, self.cur.realm);
+        self.reserve(at + argc)?;
+        for i in 0..argc {
+            self.stack[at + i] = self.loose_arg(argc, i);
+        }
+        let args = self.make_arguments(func, at, argc, strict, realm);
+        self.heap.temp.push(args);
+        self.get_elem(args, key)
+    }
+    /// The frame of a function with `Code::loose_args` begins after the arguments, with a copy of the function, `this`
+    /// and parameters. Gives its base.
+    #[inline]
+    fn move_frame(&mut self, base: usize, argc: usize, nparams: usize) -> usize {
+        self.stack.copy_within(base - 2..base + argc.min(nparams), base + argc);
+        base + argc + 2
     }
     fn make_arguments(&mut self, func: ObjId, base: usize, argc: usize, strict: bool, realm: u16) -> Value {
         let elems = self.stack[base..base + argc].to_vec();
@@ -1144,6 +1187,10 @@ impl Vm {
                         get_prop!(dst, v, &code.ics[ic as usize]);
                     }
                     Op::SetProp { obj, val, ic } => self.set_prop_ic(r!(obj), r!(val), &code.ics[ic as usize], code.strict)?,
+                    Op::GetArg { dst, args, key } => {
+                        let argc = r!(args).as_int().unwrap_or(0) as usize;
+                        r!(dst) = self.loose_arg_slow(argc, r!(key))?;
+                    }
                     Op::GetElem { dst, obj, key } => r!(dst) = self.get_elem(r!(obj), r!(key))?,
                     Op::SetElem { obj, key, val } => self.set_elem(r!(obj), r!(key), r!(val), code.strict)?,
                     Op::GetSuper { dst, this, key } => {

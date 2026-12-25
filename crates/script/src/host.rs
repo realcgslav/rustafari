@@ -251,6 +251,12 @@ pub trait Frame {
     fn go(&self, url: Url, replace: bool, from: &Shared) -> bool;
     /// Zastępuje stronę treścią od skryptu strony `from`. Bez adresu zostaje dotychczasowy.
     fn write(&self, html: String, url: Option<Url>, from: &Shared);
+    /// A script opens the document with `document.open()`: whatever the frame waited for doesn't come any more.
+    fn stay(&self) {}
+    /// How many times that has happened.
+    fn stays(&self) -> u32 {
+        0
+    }
     /// Czy ramkę usunięto ze strony.
     fn closed(&self) -> bool;
     fn focus(&self);

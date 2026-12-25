@@ -406,7 +406,7 @@ impl Page {
 
     /// Tells the page and its frames that the reader wants to leave. Returns whether one of them has something unsaved.
     pub fn objects(&mut self) -> bool {
-        let mut any = self.may_object() && self.script(|r| !r.dispatch(None, "BeforeUnloadEvent", "beforeunload", (false, true, false), &[])) == Some(true) && self.live.as_ref().is_some_and(|l| l.acted);
+        let mut any = self.may_object() && self.script(|r| !r.may_leave()) == Some(true) && self.live.as_ref().is_some_and(|l| l.acted);
         self.each_kid(|p| any |= p.objects());
         any
     }

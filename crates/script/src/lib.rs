@@ -110,6 +110,25 @@ pub fn on_ask(f: Ask) {
     let _ = ASK.set(f);
 }
 
+/// Where the reader is while a script runs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Reader {
+    /// In front of the page.
+    Here,
+    /// The page is in a hidden tab, or its window is covered.
+    Elsewhere,
+    /// About to close the page or to leave it, so its script should wait for nothing more.
+    Leaving,
+}
+
+type Where = fn() -> Option<Reader>;
+static READER: OnceLock<Where> = OnceLock::new();
+
+/// `f` says where the reader is now, or `None` when only the last [`Agent::show`] can tell.
+pub fn on_reader(f: Where) {
+    let _ = READER.set(f);
+}
+
 static RELEASED: OnceLock<fn()> = OnceLock::new();
 
 /// `f` is called when a worker with a large heap has ended, so that the allocator can give the memory back.
@@ -148,6 +167,16 @@ pub struct Agent {
     slow: Cell<bool>,
     /// Pages of frames whose elements hear of their `load` right now, and whether the next one has to be kept from them.
     loads: RefCell<Vec<((u64, usize), bool)>>,
+    /// The request that a script stops for.
+    line: RefCell<Option<net::Line>>,
+    /// How long the present task has been waiting for such requests.
+    waited: Cell<Duration>,
+    /// What the pages of the tab have used of the patience for those that nobody looks at.
+    share: Cell<net::Share>,
+    /// They used all of it, and this is when they last asked for more.
+    barred: Cell<Option<Instant>>,
+    /// The page is being told that it goes away, and must not hold the reader with a request.
+    parting: Cell<bool>,
 }
 
 impl Agent {
@@ -164,7 +193,7 @@ impl Agent {
         vm.set_memory_limit(MEMORY);
         vm.set_clone_error(messages::clone_error);
         scripts::setup(&mut vm);
-        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default() })
+        Rc::new(Agent { vm: RefCell::new(vm), windows: RefCell::default(), worlds: RefCell::default(), first: Cell::new(true), outer: Rc::default(), ports: RefCell::default(), hub, left: RefCell::default(), console, pause: Cell::default(), hidden: Cell::default(), slow: Cell::default(), loads: RefCell::default(), line: RefCell::default(), waited: Cell::default(), share: Cell::default(), barred: Cell::default(), parting: Cell::default() })
     }
 
     /// Tells the pages of a tab whether the reader can see them. The timers of a hidden one rest, unless it plays a sound.
@@ -172,6 +201,16 @@ impl Agent {
         self.slow.set(!visible && !sound);
         if self.hidden.replace(!visible) == visible {
             self.each().for_each(|w| w.timers.borrow_mut().shown());
+        }
+    }
+
+    /// Where the reader is, for all the pages of the tab: a frame of any origin is seen just like the page around it.
+    fn reader(&self) -> Reader {
+        match READER.get().and_then(|f| f()) {
+            _ if self.parting.get() => Reader::Leaving,
+            Some(r) => r,
+            None if self.hidden.get() => Reader::Elsewhere,
+            None => Reader::Here,
         }
     }
 
@@ -264,6 +303,7 @@ impl Runtime {
         // A worker can count as long as it likes: nobody waits for it.
         vm.set_deadline(w.worker.get().is_none().then_some(start + LIMIT));
         w.outer.set(true);
+        agent.waited.take();
         w.version.update(|v| v.wrapping_add(1));
         let out = vm.in_realm(w.realm, |vm| {
             vm.scope(|vm| {
@@ -521,11 +561,24 @@ impl Runtime {
 
     /// Strona zaraz zniknie.
     pub fn close(&self) {
-        self.task(|vm| {
-            let g: Value = vm.global().into();
-            events::fire(vm, g, "PageTransitionEvent", "pagehide", (false, false, false), &[])?;
-            events::fire_simple(vm, g, "unload", false).map(drop)
+        self.parting(|| {
+            self.task(|vm| {
+                let g: Value = vm.global().into();
+                events::fire(vm, g, "PageTransitionEvent", "pagehide", (false, false, false), &[])?;
+                events::fire_simple(vm, g, "unload", false).map(drop)
+            })
         });
+    }
+    /// Asks the page whether the reader may leave it: `false` when it objects.
+    pub fn may_leave(&self) -> bool {
+        self.parting(|| self.dispatch(None, "BeforeUnloadEvent", "beforeunload", (false, true, false), &[]))
+    }
+    fn parting<T>(&self, f: impl FnOnce() -> T) -> T {
+        let set = |v| self.agent.upgrade().iter().for_each(|a| a.parting.set(v));
+        set(true);
+        let out = f();
+        set(false);
+        out
     }
 
     /// Strony nie ma już w ramce, więc jej środowisko znika, gdy przestaną go używać inne strony.

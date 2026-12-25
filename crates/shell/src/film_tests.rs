@@ -383,6 +383,33 @@ fn a_written_frame_loads() {
     assert_eq!(run(&mut d, "js log.join() + times + g.contentDocument.readyState"), "body,window,frame1loading");
 }
 
+/// `document.open()` ends the way to another page. Applications made with GWT open a frame of `javascript:""` at once and keep
+/// all their code in it. An address given later counts again.
+#[test]
+fn an_opened_frame_goes_nowhere() {
+    let mut d = open(page!("<script>
+        const made = (src) => {
+            const f = document.createElement('iframe');
+            f.src = src;
+            document.body.append(f);
+            const d = f.contentDocument;
+            d.open();
+            d.write('<p>own');
+            d.close();
+            f.contentWindow.code = 1;
+            return f;
+        };
+        onload = () => {
+            window.list = ['javascript:\"\"', 'javascript:\"other\"', URL.createObjectURL(new Blob(['blob'], { type: 'text/html' })), 'data.html'].map(made);
+        };
+        window.state = () => list.map((f) => f.contentWindow.code + f.contentDocument.body.textContent).join();
+    </script>"));
+    run(&mut d, "watch 0.5");
+    assert_eq!(run(&mut d, "js state()"), "1own,1own,1own,1own");
+    run(&mut d, "js list[0].src = 'javascript:\"later\"', 0");
+    until(&mut d, "state().startsWith('undefinedlater,1own')");
+}
+
 /// A frame sent to a `blob:` address by its own script says that it has loaded when the new page has. One written in its own
 /// `load` says so once. A blob belongs to its origin: a frame of another one can't open it.
 #[test]

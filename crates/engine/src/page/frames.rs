@@ -200,6 +200,8 @@ pub(super) struct Nook {
     shows: Cell<u64>,
     turn: Cell<u64>,
     wait: RefCell<Option<Wait>>,
+    /// How many times `document.open()` has started its page anew.
+    stays: Cell<u32>,
     /// Skąd przyszła bieżąca strona. Potrzebne do cofania.
     last: RefCell<(Source, Heir)>,
     /// Uprawnienia dla następnej strony i te, które ma bieżąca.
@@ -323,6 +325,15 @@ impl Frame for Nook {
             self.navigate(Source::Text(html.into(), url.into()), heir, true);
         }
     }
+    fn stay(&self) {
+        self.stays.set(self.stays.get() + 1);
+        if self.up.is_some() && self.wait.take().is_some() && let Some(nest) = self.nest.upgrade() {
+            nest.loader.cancel(self.turn.replace(0));
+        }
+    }
+    fn stays(&self) -> u32 {
+        self.stays.get()
+    }
     fn closed(&self) -> bool {
         self.closed.get()
     }
@@ -361,6 +372,7 @@ impl Nook {
             shows: Cell::new(shows),
             turn: Cell::new(0),
             wait: RefCell::default(),
+            stays: Cell::new(0),
             last: RefCell::new((Source::Blank, heir)),
             rules: Cell::new(rules),
             own: Cell::new(rules),
