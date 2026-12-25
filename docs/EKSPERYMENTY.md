@@ -3077,7 +3077,7 @@ A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although
 
 Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The two are not quite the same work: our figures include the plan of the list, and Chromium's are its counters of layout and style. What we have left per letter is mostly walks over all boxes to find a few. The menu that appears still takes the usual way, up to 49 ms, because the element around it gets a new child.
 
-**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The first searches, with 3,600 documents, were not enough (see below). The last ones, on the final code, are at the end of this list. On the way there were, among others:
+**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The first searches, with 3,600 documents, were not enough (see below). The last ones, on the final code, are at the end of this section. On the way there were, among others:
 
 - `display: none` taken for a new colour. The quick way for colours put the old `display` into the new style before comparing, so a menu that closed stayed open. That was possible before on pages with vertical text; the new code would have brought it to all pages.
 - A `::first-letter` that goes away leaves no trace in the new style.
@@ -3106,6 +3106,10 @@ The pixel test used to compare the list only after a change inside an element. N
 - A font remembers its glyphs for the characters below U+0250.
 
 Wall time wasn't fit for judging this: under the same load the medians of one program differed by a third between rounds, and the first of these steps once looked like 20 % when it was 2 to 3.
+
+**The last searches, on the final code.** 6,000 seeds compared by pixels (51000000 to 51005999) and 6,000 compared by layout, with three documents to a seed (52000000 to 52005999): no difference and no hang. The round before it, on almost the same code, had other seeds, as many of them, and was clean too. The round before that still had three faults in 12,000 seeds, so a clean round means rare, not none.
+
+**Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
 
 ## Do zbadania
 
