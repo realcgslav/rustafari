@@ -172,6 +172,8 @@ pub struct World {
     pub(crate) moving: Cell<bool>,
     /// Arkusze zmienione przez CSSOM czekają na złożenie.
     pub(crate) unsaved: Cell<bool>,
+    /// Grows with every change of the document and every task. As long as it's the same, so is what was found in the document.
+    pub(crate) version: Cell<u32>,
     pub(crate) resized: Cell<bool>,
     /// Właściwości okna, które już powstały.
     pub(crate) made: RefCell<HashSet<PropKey>>,
@@ -257,6 +259,7 @@ impl World {
             look: Cell::new(false),
             moving: Cell::new(false),
             unsaved: Cell::new(false),
+            version: Cell::new(0),
             resized: Cell::new(false),
             made: RefCell::default(),
             later: RefCell::default(),
@@ -290,6 +293,7 @@ impl World {
     }
 
     pub(crate) fn edit<T>(&self, f: impl FnOnce(&mut Document) -> T) -> T {
+        self.version.update(|v| v.wrapping_add(1));
         f(self.host.borrow_mut().doc_mut())
     }
 

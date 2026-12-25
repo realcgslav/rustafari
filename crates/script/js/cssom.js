@@ -232,7 +232,16 @@
   const styleSheets = (scope) => {
     let l = lists.get(scope);
     if (!l) {
-      const all = () => [...scope.querySelectorAll('style, link[rel~="stylesheet" i]')].map(sheetOf).filter(Boolean);
+      // Scripts walk the list by its length and numbers, and each of these steps would search the whole document.
+      let found, version;
+      const all = () => {
+        const v = $.version();
+        if (v !== version) {
+          found = [...scope.querySelectorAll('style, link[rel~="stylesheet" i]')].map(sheetOf).filter(Boolean);
+          version = v;
+        }
+        return found;
+      };
       lists.set(scope, l = indexed(new StyleSheetList($), all));
     }
     return l;

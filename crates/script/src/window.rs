@@ -747,7 +747,11 @@ impl Cuts {
         left
     }
 }
-/// `$.unsaved()`: arkusze czekają na `saveSheets`.
+/// `$.version()`: stays the same as long as the document does, and never beyond the running task.
+fn version(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::num(world(vm).version.get() as f64))
+}
+/// `$.unsaved()`: sheets wait for `saveSheets`.
 fn unsaved(vm: &mut Vm, _: Args) -> R {
     world(vm).unsaved.set(true);
     Ok(Value::UNDEFINED)
@@ -832,6 +836,6 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),
     ("worker", 0, worker::begin), ("workerStop", 0, worker::terminate), ("workerReady", 0, worker::ready), ("wait", 0, worker::wait), ("shareBlob", 0, worker::share_blob), ("sharedBlob", 0, worker::shared_blob),
-    ("clone", 0, messages::structured_clone), ("live", 0, live), ("unsaved", 0, unsaved), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
+    ("clone", 0, messages::structured_clone), ("live", 0, live), ("unsaved", 0, unsaved), ("version", 0, version), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
     ("contextTake", 0, canvas::context_take), ("canvasBytes", 0, canvas::encode), ("openImage", 0, canvas::open), ("fontsReady", 0, canvas::fonts_ready), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
 ];
