@@ -3026,7 +3026,24 @@ wp.pl gains, onet.pl doesn't: its worst waits are, if anything, longer, within t
 - *Nobody saw programs die*, because their messages went to `/dev/null`. `tools/window.py` now says so and ends with an error.
 - *`ride` counts a movement as shown only by a picture after the whole wheel was handled*, also when an earlier one may already have had it. Part of the longest waits in the old version may be that, so the rides in the window below count more.
 
-## 127. Ten pages from around the world, next to Chromium
+## 127. YouTube searches again, and why a film ran at one frame a second
+
+**Searching did nothing.** YouTube takes an untouched `replaceState` from an empty frame and calls it on the history of the page. Our classes written in JavaScript were made anew for every window, each with its own private names, so a function from one window refused the objects of another. That was true of `Headers`, `URL`, `XMLHttpRequest`, `Range` and others too: 13 of 26 checks failed, and all pass in Chromium. Now the private names of our own files are shared by all windows. Classes of pages keep theirs apart.
+
+**Half a page.** The limit of 10 s for one script counted the time on the wall. On an overloaded computer YouTube's main script got too little of the processor and was stopped before it had built the search box. Now the work of the thread counts. The clock of the thread is asked only after 10 s have passed, so it costs nothing before.
+
+**A film at 1 to 2 frames a second, with the main thread full.** A sample of the functions of the page showed 69% in `intersection-observer.min.js` and 27% in `web-animations-next-lite.min.js`. The first is a substitute for browsers without `IntersectionObserver`. It asks whether `intersectionRatio` is on the prototype of an entry, and we kept it on the entry itself.
+
+| Film of 720p at 60 frames, signed out, window of 1269x857 | frames shown a second | of a core |
+|---|---|---|
+| before | 1 | 91 to 100% |
+| after | 43 | 50% |
+
+Single runs, on a computer busy with other work (load 15 to 25). `getVideoPlaybackQuality` says that no frame was dropped in either, which is wrong for the first: it counts what was decoded, not what was shown.
+
+**What else pages may miss.** The same question asked for every class of Chromium found 791 members missing from 118 of our prototypes. Part of them are values we have, only in the wrong place.
+
+## 128. Ten pages from around the world, next to Chromium
 
 A shop, a map, a drawing editor, a WordPress blog, two sites with documentation, the weather, a news site with a live blog, a booking site, a forum. Same size of window in both browsers; the computer was busy (load 25), so this section counts instructions, not seconds, unless it says otherwise.
 
@@ -3048,9 +3065,15 @@ What stays: opening the calendar still cost about 10 thousand million instructio
 
 **A closed `<details>` showed its bare text**, and any `display` from the page brought back the rest, because it was a rule of the style sheet. It is now a matter of the tree.
 
+**Boxes looked up by their number.** Once parts of a split element could lie outside its container, "the last box of an element is its own" stopped being true after a partial layout, and `getBoundingClientRect` told the size of a part. Two tests with random changes caught it.
+
+A forum thread on Discourse: the same height as in Chromium, 228 MB (PSS) for the whole program against 578 MB for all of Chromium's processes, 0 frames a second at rest.
+
 Smaller: form controls name `Arial`, `performance.navigation` has its interface.
 
 **Left out on purpose:** `OffscreenCanvas` in workers. WordPress uses it to test for emoji. Without the system's fonts in the worker the answer would be a false "no", and a download of replacements; with them every visit would load the fonts twice.
+
+**Broken in WPT:** `white-space-trim-block-in-inline`. We don't have `white-space-trim`; the test passed only because of the wrong line break.
 
 **Wrong tracks.** yr.no never finished loading, which looked like our fault, since two older builds loaded it. It was one tracker's server that had just stopped answering; minutes later the older builds waited too. A freehand line in Excalidraw ended before the pointer did; in Chrome it ends at the same pixel. Differences in `currentSrc` on the Guardian were pictures that Chrome had not loaded yet.
 

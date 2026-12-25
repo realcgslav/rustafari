@@ -50,7 +50,7 @@
 //! - [`Vm::eval`] runs a script, [`Vm::call`] a function, [`Vm::run_microtasks`] empties the queue of microtasks
 //!   (after
 //!   every job and callback).
-//! - [`Vm::set_deadline`] and [`Vm::interrupter`] interrupt a script, also in an endless loop. An interruption is a
+//! - [`Vm::set_limit`] and [`Vm::interrupter`] interrupt a script, also in an endless loop. An interruption is a
 //!   [`Throw`] for which [`Throw::is_termination`] gives `true`; a page can't catch it.
 //! - [`Vm::describe`] turns an exception into a message, a place and a stack.
 //! - [`Vm::take_rejections`] gives promises rejected without handling, and [`Vm::take_errors`] errors from jobs
@@ -103,7 +103,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Keeps the value alive until its `Drop`.
 pub struct Handle {
@@ -228,6 +228,7 @@ impl Vm {
             stack_budget: STACK_BUDGET,
             entered: 0,
             deadline: None,
+            names: Default::default(),
             stopped: Vec::new(),
             interrupt: Arc::new(AtomicBool::new(false)),
             handles: slab(),
@@ -387,9 +388,10 @@ impl Vm {
     pub fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> JsResult {
         self.enter_host(|vm| vm.call(f, this, args))
     }
-    /// A script that runs after this moment will be interrupted.
-    pub fn set_deadline(&mut self, at: Option<Instant>) {
-        self.deadline = at;
+    /// A script that runs longer will be interrupted. `clock` tells how long this thread has worked, if the system knows. On a busy
+    /// computer that is much less than what has passed, and only work counts: the page isn't to blame for the rest.
+    pub fn set_limit(&mut self, limit: Option<Duration>, clock: fn() -> Option<Duration>) {
+        self.deadline = limit.map(|limit| interp::Deadline { at: Instant::now() + limit, limit, clock, began: clock() });
         self.heap.fuel = 0;
     }
     /// A flag that can be set from another thread to interrupt a script. The host itself puts it out afterwards.
@@ -403,9 +405,9 @@ impl Vm {
     }
     /// Does something outside of the script, whose limit of time stands still meanwhile.
     pub fn apart<T>(&mut self, f: impl FnOnce() -> T) -> T {
-        let began = std::time::Instant::now();
+        let began = Instant::now();
         let out = f();
-        self.deadline = self.deadline.map(|d| d + began.elapsed());
+        self.deadline = self.deadline.map(|d| d.later(began.elapsed()));
         out
     }
     /// The limit of memory of the heap in bytes (1 GB by default). A script that crosses it is interrupted.
@@ -436,7 +438,7 @@ impl Vm {
         self.heap.gc_count
     }
     /// The longest time for which the collector stopped scripts.
-    pub fn longest_pause(&self) -> std::time::Duration {
+    pub fn longest_pause(&self) -> Duration {
         self.heap.longest_pause
     }
     /// A step of the collector at every occasion, with every result checked; only for testing the engine.

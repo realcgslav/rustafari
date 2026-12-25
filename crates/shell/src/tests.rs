@@ -1611,6 +1611,32 @@ fn a_canvas_draws_and_guards_the_origin() {
     assert_eq!(run(&mut d, "js t"), "image/png300,150");
 }
 
+/// Pages take untouched functions from an empty frame, and those work on objects of the page's own window. The change of the
+/// address belongs to the window of the history it was called on, not to the one the function came from.
+#[test]
+fn functions_borrowed_from_a_frame() {
+    let (mut d, _, _) = open("/skrypty");
+    let code = "const f = document.createElement('iframe'); document.body.append(f); const w = f.contentWindow, bad = []; \
+        const get = (c, k, o) => Object.getOwnPropertyDescriptor(w[c].prototype, k).get.call(o), call = (c, k, o, ...a) => w[c].prototype[k].apply(o, a); \
+        const is = (n, f) => { let v; try { v = f(); } catch (e) { v = e; } if (v !== true) bad.push(n + ' ' + v); }; \
+        is('push', () => { call('History', 'pushState', history, { a: 1 }, '', '?p'); return location.search === '?p' && history.state.a === 1 && w.history.state === null && w.location.href === 'about:blank'; }); \
+        is('replace', () => { call('History', 'replaceState', history, 2, '', '?r'); return location.search === '?r' && get('History', 'state', history) === 2; }); \
+        is('Headers', () => call('Headers', 'get', new Headers({ a: 'b' }), 'a') === 'b'); \
+        is('URL', () => get('URL', 'href', new URL('https://a.pl/')) === 'https://a.pl/'); \
+        is('URLSearchParams', () => call('URLSearchParams', 'get', new URLSearchParams('a=1'), 'a') === '1'); \
+        is('AbortController', () => { const c = new AbortController; call('AbortController', 'abort', c); return c.signal.aborted; }); \
+        is('XMLHttpRequest', () => { const x = new XMLHttpRequest; call('XMLHttpRequest', 'open', x, 'GET', '/'); return x.readyState === 1; }); \
+        is('MutationObserver', () => call('MutationObserver', 'observe', new MutationObserver(() => {}), document, { childList: true }) === undefined); \
+        is('FormData', () => { const d = new FormData; call('FormData', 'append', d, 'a', 'b'); return d.get('a') === 'b'; }); \
+        is('Blob', () => get('Blob', 'size', new Blob(['abc'])) === 3); \
+        is('MediaQueryList', () => get('MediaQueryList', 'matches', matchMedia('all'))); \
+        is('Range', () => { const r = document.createRange(); call('Range', 'selectNode', r, document.body); return !r.collapsed; }); \
+        is('stranger', () => { try { call('History', 'pushState', {}, 1, ''); } catch (e) { return e instanceof w.TypeError; } }); \
+        class A { #x = 1; static x(o) { return o.#x; } } w.eval('class A { #x = 1; static x(o) { return o.#x; } } window.A = A'); \
+        is('own', () => { try { w.A.x(new A); } catch (e) { return true; } }); bad.join()";
+    assert_eq!(run(&mut d, &format!("js {code}")), "");
+}
+
 #[test]
 fn frame_content_from_a_script() {
     let (mut d, _, _) = open("/skrypty");

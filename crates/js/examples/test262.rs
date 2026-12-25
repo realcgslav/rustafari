@@ -236,7 +236,7 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
     vm.set_gc_stress(opt.stress);
     vm.set_memory_limit(400 << 20);
     vm.set_can_block(!flag("CanBlockIsFalse"));
-    vm.set_deadline(Some(Instant::now() + Duration::from_millis(opt.ms)));
+    vm.set_limit(Some(Duration::from_millis(opt.ms)), || None);
     let out = Rc::new(RefCell::new(Vec::new()));
     let host = Rc::new(Host { files, modules: Default::default() });
     install(&mut vm, RealmId::default(), &out);

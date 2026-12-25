@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 fn run(src: &str) -> String {
     let mut vm = Vm::new();
-    vm.set_deadline(Some(Instant::now() + Duration::from_secs(90)));
+    vm.set_limit(Some(Duration::from_secs(90)), || None);
     // Gęste odśmiecanie wykrywa wartości, o których zapomniał silnik.
     vm.set_gc_stress(true);
     text(&mut vm, src)
@@ -398,9 +398,9 @@ fn limity() {
         "eval('class A extends '.repeat(1e4))",
     ] {
         let start = Instant::now();
-        vm.set_deadline(Some(start + Duration::from_millis(300)));
+        vm.set_limit(Some(Duration::from_millis(300)), || None);
         let r = vm.scope(|vm| vm.eval(src, "zly.js").map(|_| ()).and_then(|_| vm.run_microtasks().map(|_| ())));
-        vm.set_deadline(None);
+        vm.set_limit(None, || None);
         if let Err(e) = r {
             vm.describe(e);
         }
@@ -421,10 +421,10 @@ fn przerwane_mikrozadania() {
     let mut vm = Vm::new();
     let src = "var n = 0, r = Promise.resolve(); for (let i = 0; i < 3; i++) r.then(function f() { n++; r.then(f) })";
     vm.eval(src, "t.js").unwrap();
-    vm.set_deadline(Some(Instant::now()));
+    vm.set_limit(Some(Duration::ZERO), || None);
     assert!(vm.run_microtasks().is_err_and(|e| e.is_termination()));
     assert!(!vm.has_microtasks());
-    vm.set_deadline(None);
+    vm.set_limit(None, || None);
     assert_eq!(text(&mut vm, "let m = n; r.then(() => n = 'ok'); m < 3"), "true");
     assert_eq!(text(&mut vm, "n"), "ok");
 }
@@ -458,7 +458,7 @@ fn losowe_dane() {
             seed ^= seed << 17;
             s += BITS[(seed >> 8) as usize % BITS.len()];
         }
-        vm.set_deadline(Some(Instant::now() + Duration::from_millis(200)));
+        vm.set_limit(Some(Duration::from_millis(200)), || None);
         vm.scope(|vm| {
             let (f, a) = (f.get(vm), vm.string(s.as_str()));
             if let Err(e) = vm.call_function(f, Value::UNDEFINED, &[a])
@@ -505,7 +505,7 @@ fn uszkodzone_zrodla() {
             }
         }
         let s = String::from_utf8_lossy(&s);
-        vm.set_deadline(Some(Instant::now() + Duration::from_millis(50)));
+        vm.set_limit(Some(Duration::from_millis(50)), || None);
         vm.scope(|vm| {
             let _ = vm.eval(&s, "u.js").map_err(|e| vm.describe(e));
             let _ = vm.run_microtasks();
@@ -694,4 +694,21 @@ fn arguments_without_an_object() {
         ("function f(a) { try { if (arguments[0]) throw arguments[1]; } catch (e) { return e + arguments.length; } } f(1, 'e', 0)", "e3"),
         ("function f() { return f(arguments[0], 1, 2, 3); } try { f(1) } catch (e) { e.name }", "RangeError"),
     ]);
+}
+
+/// On a busy computer a script waits for its turn, and that isn't its fault.
+#[test]
+fn only_work_counts_to_the_limit() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CLOCK: AtomicU64 = AtomicU64::new(0);
+    let clock = || Some(Duration::from_millis(CLOCK.load(Ordering::Relaxed)));
+    let mut vm = Vm::new();
+    let src = "let n = 0; for (let i = 0; i < 1e5; i++) n += i; n";
+    vm.set_limit(Some(Duration::from_millis(1)), clock);
+    std::thread::sleep(Duration::from_millis(5));
+    assert_eq!(text(&mut vm, src), "4999950000");
+    vm.set_limit(Some(Duration::from_millis(1)), clock);
+    CLOCK.store(1, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(vm.eval("for (;;);", "a.js").is_err());
 }

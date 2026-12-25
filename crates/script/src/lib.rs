@@ -62,6 +62,15 @@ use world::{R, World, world, wrap};
 
 /// The longest a single job of a script may take. Then it is stopped, so that the tab responds. Firefox asks after the same time.
 const LIMIT: Duration = Duration::from_secs(10);
+
+/// How long this thread has worked. Where the system isn't asked, the time that passes counts.
+fn worked() -> Option<Duration> {
+    #[cfg(unix)]
+    return rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime).try_into().ok();
+    #[cfg(not(unix))]
+    None
+}
+
 /// Po tylu przerwaniach strona działa dalej bez skryptów.
 const STRIKES: u32 = 3;
 const MEMORY: usize = 512 << 20;
@@ -309,7 +318,7 @@ impl Runtime {
         let vm = &mut *agent.vm.try_borrow_mut().ok()?;
         let start = Instant::now();
         // A worker can count as long as it likes: nobody waits for it.
-        vm.set_deadline(w.worker.get().is_none().then_some(start + LIMIT));
+        vm.set_limit(w.worker.get().is_none().then_some(LIMIT), worked);
         w.outer.set(true);
         agent.waited.take();
         w.version.update(|v| v.wrapping_add(1));
@@ -323,7 +332,7 @@ impl Runtime {
             })
         });
         w.outer.set(false);
-        vm.set_deadline(None);
+        vm.set_limit(None, worked);
         if start.elapsed().as_millis() > 0 {
             rf_net::trace(Some(start), || "task".into());
         }
