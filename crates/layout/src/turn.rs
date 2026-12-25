@@ -574,7 +574,7 @@ impl Layout<'_> {
         self.lay_inner(id, line, None);
         let b = &self.tree.boxes[id];
         let w = self.tree.boxes[inner].h + b.border.h() + b.padding.h();
-        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some((w, w)), self.packed);
+        (self.tree.boxes[id].intrinsic, self.tree.boxes[id].packed) = (Some((w, w)), (self.packed, self.flows.spanning.is_some()));
         (w, w)
     }
 
