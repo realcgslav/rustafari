@@ -90,7 +90,7 @@ pub fn difference(a: &Tree, b: &Tree) -> Option<String> {
             })
         });
         let pieces = |t: &Tree, i: Id| t.pieces.get(&i).into_iter().flatten().flat_map(|p| [p.x, p.y, p.w, p.h, p.skip.0, p.skip.1, p.lines.0 as f32, p.lines.1 as f32]).collect::<Vec<f32>>();
-        let rules = |t: &Tree, i: Id| t.rules.get(&i).into_iter().flatten().flat_map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<f32>>();
+        let rules = |t: &Tree, i: Id| t.rules.get(&i).into_iter().flatten().flat_map(|r| [r.x, r.y, r.w, r.h, f32::from(r.color.r), f32::from(r.color.g), f32::from(r.color.b), f32::from(r.color.a)]).collect::<Vec<f32>>();
         let own = own.or_else(|| (!all(&pieces(a, i), &pieces(b, j))).then(|| format!("pieces {:?}\n{:?}", pieces(a, i), pieces(b, j))));
         let own = own.or_else(|| (!all(&rules(a, i), &rules(b, j))).then(|| format!("rules {:?}\n{:?}", rules(a, i), rules(b, j))));
         let noted = |t: &Tree, i: Id| [t.ports.contains_key(&i), t.grids.contains_key(&i), t.trimmed.contains_key(&i), t.unseen.contains(&i), t.followers.contains_key(&i)];

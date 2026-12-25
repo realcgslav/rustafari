@@ -198,8 +198,8 @@ impl Tint<'_> {
         if Rc::ptr_eq(old, &new) || *old == new {
             return Some(true);
         }
-        // Shared borders of tables are painted by the table.
-        if !old.same_but_ink(&new) || new.border_collapse {
+        // Shared borders of tables are painted by the table, and the layout gives lines between columns their colour.
+        if !old.same_but_ink(&new) || new.border_collapse || self.tree.rules.contains_key(&id) {
             return None;
         }
         let same = old.passes_same(&new);

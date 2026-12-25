@@ -66,6 +66,8 @@ fn colours_where_trees_are_not_joined() {
     for more in ["p{writing-mode:vertical-rl}", "body{writing-mode:vertical-lr}", "p+p::first-line{color:green}", "p::first-line{background:lime}"] {
         assert_eq!(hover(&format!("{link} {more}"), text), Some(4), "{more}");
     }
+    // The layout gives lines between columns their colour.
+    assert_eq!(hover("div{columns:2;column-rule:2px solid;height:20px} div:hover{color:red} b{writing-mode:vertical-rl;display:block}", "<div id=x>a<br>b<br>c</div><b>c</b>"), None);
     // Something that goes away, or comes back as another kind of box, isn't a new colour.
     for display in ["none", "inline", "flex"] {
         assert_eq!(hover(&format!("div:hover p{{display:{display}}} b{{writing-mode:vertical-rl;display:block}}"), "<div id=x>a<p>b</p></div><b>c</b>"), None, "{display}");
