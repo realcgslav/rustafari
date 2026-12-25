@@ -127,12 +127,31 @@ fn fill(text: &str, host: &str, path: &str, query: &str, ports: [u16; 2]) -> Str
     out + rest
 }
 
-/// Test zapisany jako sam skrypt (`a.window.js`, `a.any.js`) serwer WPT opakowuje w stronę `a.window.html`, `a.any.html`.
+/// A test written as a script alone. The WPT server wraps `a.window.js` and `a.any.js` into the pages `a.window.html` and
+/// `a.any.html`, and `a.worker.js` and `a.any.js` into `a.worker.html` and `a.any.worker.html`, which run it in a worker.
 fn wrapper(file: &Path) -> Option<Vec<u8>> {
-    let script = file.to_str()?.strip_suffix(".html").map(|s| format!("{s}.js")).filter(|s| s.ends_with(".window.js") || s.ends_with(".any.js"))?;
-    let text = std::fs::read_to_string(&script).ok()?;
-    let more: String = text.lines().filter_map(|l| l.strip_prefix("// META: script=")).map(|s| format!("<script src='{s}'></script>")).collect();
-    let title: String = text.lines().filter_map(|l| l.strip_prefix("// META: title=")).collect();
-    let name = Path::new(&script).file_name()?.to_str()?;
-    Some(format!("<!doctype html><meta charset=utf-8><title>{title}</title><script>self.GLOBAL = {{ isWindow: () => true, isWorker: () => false, isShadowRealm: () => false }};</script><script src='/resources/testharness.js'></script><script src='/resources/testharnessreport.js'></script>{more}<div id=log></div><script src='{name}'></script>").into_bytes())
+    let file = file.to_str()?;
+    let read = |path: &str| std::fs::read_to_string(path).ok();
+    let meta = |text: &str, key: &str| -> Vec<String> { text.lines().filter_map(|l| l.strip_prefix("// META: ")?.strip_prefix(key)).map(str::to_owned).collect() };
+    let name = |path: &str| Some(Path::new(path).file_name()?.to_str()?.to_owned());
+    // The script of the worker of an `any` test.
+    if let Some(s) = file.strip_suffix(".any.worker.js") {
+        let script = format!("{s}.any.js");
+        let more: String = meta(&read(&script)?, "script=").iter().map(|s| format!("importScripts('{s}');\n")).collect();
+        let global = "self.GLOBAL = { isWindow: () => false, isWorker: () => true, isShadowRealm: () => false };";
+        return Some(format!("{global}\nimportScripts('/resources/testharness.js');\n{more}importScripts('{}');\ndone();\n", name(&script)?).into_bytes());
+    }
+    let page = file.strip_suffix(".html")?;
+    let harness = "<script src='/resources/testharness.js'></script><script src='/resources/testharnessreport.js'></script>";
+    if page.ends_with(".worker") {
+        let script = format!("{page}.js");
+        let source = page.strip_suffix(".any.worker").map_or(script.clone(), |s| format!("{s}.any.js"));
+        let long: String = meta(&read(&source)?, "timeout=").iter().map(|t| format!("<meta name=timeout content={t}>")).collect();
+        return Some(format!("<!doctype html><meta charset=utf-8>{long}{harness}<div id=log></div><script>fetch_tests_from_worker(new Worker('{}' + location.search));</script>", name(&script)?).into_bytes());
+    }
+    let script = Some(format!("{page}.js")).filter(|_| page.ends_with(".window") || page.ends_with(".any"))?;
+    let text = read(&script)?;
+    let more: String = meta(&text, "script=").iter().map(|s| format!("<script src='{s}'></script>")).collect();
+    let title = meta(&text, "title=").concat();
+    Some(format!("<!doctype html><meta charset=utf-8><title>{title}</title><script>self.GLOBAL = {{ isWindow: () => true, isWorker: () => false, isShadowRealm: () => false }};</script>{harness}{more}<div id=log></div><script src='{}'></script>", name(&script)?).into_bytes())
 }
