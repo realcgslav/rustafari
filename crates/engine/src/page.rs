@@ -134,7 +134,7 @@ pub struct Page {
     /// Rysunki z elementów `<svg>` strony i rozmiary, dla których powstały.
     drawings: HashMap<NodeId, (Rc<Scene>, (f32, f32), Rc<Style>)>,
     /// Systemowe fonty razem z fontami tej strony.
-    fonts: Option<Rc<Fonts>>,
+    pub(crate) fonts: Option<Rc<Fonts>>,
     waiting: usize,
     pub(crate) view: Option<(Tree, List)>,
     /// Reguły z indeksem. Zostają między przeliczeniami, bo pyta o nie każdy ruch myszy.
@@ -149,7 +149,7 @@ pub struct Page {
     /// The whole page has to be laid out again, but the known styles still hold.
     reflow: bool,
     /// Czy wystarczy odświeżyć listę malowania.
-    repaint: bool,
+    pub(crate) repaint: bool,
     /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
     touched: bool,
     /// Elementy z obrazem o danym adresie i proporcje założone dla nich w układzie. Zero oznacza, że nie były znane.

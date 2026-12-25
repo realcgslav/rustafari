@@ -252,6 +252,18 @@ pub trait Host {
     /// Whether the box of the element cuts what sticks out of it.
     fn cuts(&mut self, n: NodeId) -> bool;
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId>;
+    /// Where the caret stands in a place of the document: x, y and height in the window.
+    fn caret_box(&mut self, _place: (NodeId, usize)) -> Option<[f32; 3]> {
+        None
+    }
+    /// The place nearest to a point of the window, looked for in the element or under the point.
+    fn place_at(&mut self, _at: (f32, f32), _inside: Option<NodeId>) -> Option<(NodeId, usize)> {
+        None
+    }
+    /// The rectangles of the text between two places.
+    fn range_boxes(&mut self, _ends: [(NodeId, usize); 2]) -> Vec<[f32; 4]> {
+        vec![]
+    }
     /// Wartość obliczona. `pseudo` to np. `::before`.
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String>;
     fn has_box(&mut self, n: NodeId) -> bool;

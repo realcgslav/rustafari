@@ -1125,6 +1125,18 @@ impl Host for Stage {
         self.0.fresh();
         self.0.node_at(at)
     }
+    fn caret_box(&mut self, place: (NodeId, usize)) -> Option<[f32; 3]> {
+        self.0.fresh();
+        self.0.caret_box(place)
+    }
+    fn place_at(&mut self, at: (f32, f32), inside: Option<NodeId>) -> Option<(NodeId, usize)> {
+        self.0.fresh();
+        self.0.place_near(at, inside)
+    }
+    fn range_boxes(&mut self, ends: [(NodeId, usize); 2]) -> Vec<[f32; 4]> {
+        self.0.fresh();
+        self.0.range_boxes(ends)
+    }
 
     fn css(&mut self, n: NodeId, pseudo: &str, name: &str) -> Option<String> {
         if matches!(name, "margin" | "padding") {
@@ -1345,6 +1357,7 @@ impl Host for Stage {
     }
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>) {
         let p = &mut self.0;
+        p.marked.caret = range.filter(|r| r.0[0] == r.0[1]).map(|r| r.0[0]);
         match range {
             Some(_) => p.marked.chosen = range,
             None => {

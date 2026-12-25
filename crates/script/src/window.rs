@@ -337,15 +337,14 @@ fn btoa(vm: &mut Vm, a: Args) -> R {
 
 // --- Funkcje dla plików JS ---
 
-/// `$.fire(cel, interfejs, typ, pola, bąbelkowanie, możliwość zatrzymania)`.
+/// `$.fire(target, interface, type, fields, bubbles, cancelable, composed)`.
 fn fire(vm: &mut Vm, a: Args) -> R {
     let target = a.at(vm, 0);
     let (iface, kind) = (arg_text(vm, &a, 1, "fire")?, arg_text(vm, &a, 2, "fire")?);
     if !events::wanted(vm, &kind) {
         return Ok(true.into());
     }
-    let (bubbles, cancelable) = (a.at(vm, 4), a.at(vm, 5));
-    let flags = (vm.truthy(bubbles), vm.truthy(cancelable), false);
+    let flags = [4, 5, 6].map(|i| a.at(vm, i)).map(|v| vm.truthy(v)).into();
     let e = events::make(vm, &iface, &kind, flags, &[]);
     if let Some(o) = a.at(vm, 3).as_obj() {
         for k in vm.own_keys(o)? {
@@ -416,6 +415,38 @@ fn select(vm: &mut Vm, a: Args) -> R {
     };
     world(vm).host.borrow_mut().select(range);
     Ok(Value::UNDEFINED)
+}
+/// `$.caretBox(node, offset)`: `[x, y, height]` of the caret in this place, in the window, or `null`.
+fn caret_box(vm: &mut Vm, a: Args) -> R {
+    let (n, i) = (a.at(vm, 0), a.at(vm, 1));
+    let i = vm.to_int32(i)? as usize;
+    let found = as_node(vm, n).and_then(|n| world(vm).host.borrow_mut().caret_box((n, i)));
+    Ok(match found {
+        Some(b) => vm.array(b.map(|v| Value::num(v as f64)).to_vec()).into(),
+        None => Value::NULL,
+    })
+}
+/// `$.placeAt(element, x, y)`: the place `[node, offset]` nearest to a point of the window, in the element or under the point.
+fn place_at(vm: &mut Vm, a: Args) -> R {
+    let (inside, x, y) = (a.at(vm, 0), a.at(vm, 1), a.at(vm, 2));
+    let (inside, at) = (as_node(vm, inside), (vm.to_number(x)? as f32, vm.to_number(y)? as f32));
+    let found = world(vm).host.borrow_mut().place_at(at, inside);
+    Ok(match found {
+        Some((n, i)) => {
+            let n = wrap(vm, n);
+            vm.array(vec![n, Value::num(i as f64)]).into()
+        }
+        None => Value::NULL,
+    })
+}
+/// `$.rangeBoxes(start, offset, end, offset)`: `[x, y, width, height]` of every piece of text between two places.
+fn range_boxes(vm: &mut Vm, a: Args) -> R {
+    let v: [Value; 4] = std::array::from_fn(|i| a.at(vm, i));
+    let (Some(from), Some(to)) = (as_node(vm, v[0]), as_node(vm, v[2])) else { return Ok(vm.array(vec![]).into()) };
+    let ends = [(from, vm.to_int32(v[1])? as usize), (to, vm.to_int32(v[3])? as usize)];
+    let all = world(vm).host.borrow_mut().range_boxes(ends);
+    let all = all.into_iter().map(|b| vm.array(b.map(|v| Value::num(v as f64)).to_vec()).into()).collect();
+    Ok(vm.array(all).into())
 }
 /// `$.highlight(name, start, offset, end, offset, ...)`: all ranges at once.
 fn highlight(vm: &mut Vm, a: Args) -> R {
@@ -765,7 +796,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const PRIMITIVES: &[Method] = &[
-    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
     ("abort", 0, net::abort), ("socket", 0, net::socket), ("say", 0, net::say), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),

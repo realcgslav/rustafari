@@ -418,7 +418,7 @@ impl Screen {
                     b.key_up(&k);
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => b.paste(&text),
+            WindowEvent::Ime(Ime::Commit(text)) => b.insert(&text),
             WindowEvent::CursorMoved { position, .. } => {
                 let k = scale() as f32;
                 let at = (position.x as f32 / k, position.y as f32 / k);

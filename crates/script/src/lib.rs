@@ -389,6 +389,26 @@ impl Runtime {
         self.task(|vm| html::changed(vm, n, kind, data));
     }
 
+    /// A key or a paste in an element with `contenteditable`. The kinds are those of `inputType`, `move` and `selectAll`.
+    pub fn edit(&self, kind: &str, data: &str, extend: bool, far: bool) {
+        self.task(|vm| {
+            let args = [vm.string(kind), vm.string(data), extend.into(), far.into()];
+            let f = chunks::export(vm, "edit")?;
+            vm.call(f, Value::UNDEFINED, &args).map(drop)
+        });
+    }
+
+    /// `copy`, `cut` or `paste`: whether the page stopped it, and the text to go on with.
+    pub fn carry(&self, kind: &str, text: &str) -> Option<(bool, String)> {
+        self.task(|vm| {
+            let args = [vm.string(kind), vm.string(text)];
+            let f = chunks::export(vm, "carry")?;
+            let out = vm.call(f, Value::UNDEFINED, &args)?;
+            let out = vm.iterate(out)?;
+            Ok((vm.truthy(out[0]), vm.to_text(out[1])?))
+        })
+    }
+
     /// Przesyła zmiany, które strona zrobiła sama (fokus, przewinięcie, obrazy).
     pub fn flush(&self) {
         self.task(|_| Ok(()));

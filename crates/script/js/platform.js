@@ -91,15 +91,6 @@
     readText() { return refuse('Read permission denied.'); }
     read() { return refuse('Read permission denied.'); }
   }
-  /** `document.execCommand`. Only copying works. */
-  const execCommand = (command) => {
-    if (`${command}`.toLowerCase() !== 'copy' || !$.active()) return false;
-    const at = document.activeElement, field = at?.matches('input, textarea') && at.selectionStart !== null;
-    const text = field ? at.value.slice(at.selectionStart, at.selectionEnd) : `${getSelection()}`, data = new DataTransfer();
-    if ($.fire(field ? at : getSelection().anchorNode ?? document.body, 'ClipboardEvent', 'copy', { clipboardData: data }, true, true)) return text !== '' && $.copy(text);
-    return $.copy(data.getData('text/plain'));
-  };
-
   // --- Position ---
   class GeolocationPositionError {
     constructor(key) { only(key); }
@@ -247,6 +238,6 @@
   $.brand(DataTransferItem, DataTransferItemList, DataTransfer, ClipboardItem, Clipboard, GeolocationPositionError, GeolocationPosition, GeolocationCoordinates, Geolocation, MediaDevices, PermissionStatus, Permissions, StorageManager, UserActivation, Lock, LockManager, Scheduler);
   return {
     DataTransferItem, DataTransferItemList, DataTransfer, ClipboardItem, Clipboard, GeolocationPositionError, GeolocationPosition, GeolocationCoordinates, Geolocation, MediaDevices, PermissionStatus, Permissions, StorageManager, UserActivation, Lock, LockManager, Scheduler, scheduler: new Scheduler($),
-    clipboard: new Clipboard($), geolocation: new Geolocation($), mediaDevices: new MediaDevices($), permissions: new Permissions($), storage: new StorageManager($), userActivation: new UserActivation($), locks: new LockManager($), execCommand, opened
+    clipboard: new Clipboard($), geolocation: new Geolocation($), mediaDevices: new MediaDevices($), permissions: new Permissions($), storage: new StorageManager($), userActivation: new UserActivation($), locks: new LockManager($), opened
   };
 })

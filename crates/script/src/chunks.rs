@@ -48,8 +48,9 @@ Notification Image Audio Option",
         "platform.js",
         "DataTransferItem DataTransferItemList DataTransfer ClipboardItem Clipboard GeolocationPositionError GeolocationPosition GeolocationCoordinates Geolocation MediaDevices PermissionStatus Permissions StorageManager UserActivation \
 Lock LockManager Scheduler scheduler",
-        "clipboard geolocation mediaDevices permissions storage userActivation locks execCommand opened"
+        "clipboard geolocation mediaDevices permissions storage userActivation locks opened"
     ),
+    chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports"),
     chunk!("socket.js", "WebSocket", ""),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
     chunk!("idb.js", "indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory", ""),

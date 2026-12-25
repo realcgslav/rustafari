@@ -214,6 +214,9 @@ impl Page {
                 let Some(to) = self.pos_at(at) else { return false };
                 let Some((from, old)) = self.selection else { return false };
                 self.selection = Some((from, to));
+                if from != to {
+                    self.marked.caret = None;
+                }
                 if old == to {
                     return false;
                 }
@@ -289,6 +292,8 @@ impl Page {
         let target = chain.iter().copied().find(|&n| self.focusable(n));
         let same = target.is_some() && target == self.state.focus;
         self.set_focus(target, target.is_some_and(|n| self.doc.is_editable(n)));
+        // The user's choice wins over one that a script made before the last layout.
+        (self.marked.chosen, self.marked.caret) = (None, None);
         if let Some(n) = target.filter(|&n| self.doc.is_editable(n)) {
             self.selection = None;
             let to = self.field_point(n, at).map_or(0, |p| self.offset_at(n, p));
@@ -304,12 +309,16 @@ impl Page {
             }
             self.drag = Some(Drag::Field(n));
         } else {
-            let label = chain.iter().any(|&n| self.anchor_of(n) == Some(n) || self.doc.control(n).is_some() || self.doc.is_html(n, "summary"));
+            let host = n.and_then(|n| self.doc.editing_host(n));
+            let label = host.is_none() && chain.iter().any(|&n| self.anchor_of(n) == Some(n) || self.doc.control(n).is_some() || self.doc.is_html(n, "summary"));
             let pos = if label { None } else { self.pos_at(at) };
             match (pos, self.selection) {
                 (Some(p), Some((from, _))) if mods.shift => self.selection = Some((from, p)),
                 (Some(p), _) if clicks >= 2 => self.select_around(p, clicks > 2),
                 (p, _) => self.selection = p.map(|p| (p, p)),
+            }
+            if let Some(h) = host.filter(|_| clicks == 1 && !mods.shift) {
+                self.marked.caret = self.place_near(at, Some(h));
             }
             self.drag = pos.filter(|_| clicks == 1).map(|_| Drag::Page);
         }
@@ -442,7 +451,7 @@ impl Page {
         if let Some(kind) = d.control(n) {
             return kind != Control::Hidden && !d.is_disabled(n);
         }
-        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary") || self.can_enter(n)
+        self.anchor_of(n) == Some(n) || d.attr(n, "tabindex").is_some_and(|t| t.trim().parse::<i32>().is_ok()) || d.is_html(n, "summary") || d.editing_host(n) == Some(n) || self.can_enter(n)
     }
 
     pub(crate) fn set_focus(&mut self, n: Option<NodeId>, visible: bool) {
@@ -469,6 +478,7 @@ impl Page {
             let max = self.doc.attr(n, "maxlength").and_then(|m| m.trim().parse().ok());
             Edit::new(self.doc.value(n).into_owned(), self.doc.control(n) == Some(Control::TextArea), max)
         });
+        self.enter_host();
     }
 
     /// Przenosi fokus do następnego lub poprzedniego elementu. Zwraca `false` za ostatnim.
@@ -673,6 +683,9 @@ impl Page {
         if self.state.focus.is_none_or(|n| self.doc.attr(n, "readonly").is_some()) {
             return false;
         }
+        if self.edit.is_some() && let Some(n) = self.state.focus && !self.may_write(n, kind, data) {
+            return true;
+        }
         let Some(e) = &mut self.edit else { return false };
         let changed = f(e);
         self.commit(changed);
@@ -682,9 +695,28 @@ impl Page {
         true
     }
 
+    /// Text that didn't come from the clipboard, for example from an input method.
+    pub fn insert(&mut self, text: &str) -> bool {
+        if let Some(done) = self.in_focus(|p| p.insert(text)) {
+            return done;
+        }
+        if self.writes_in().is_some() {
+            self.edit_host("insertText", text, false, false);
+            return true;
+        }
+        self.write("insertText", text, |e| e.insert(text))
+    }
+
     pub fn paste(&mut self, text: &str) -> bool {
         if let Some(done) = self.in_focus(|p| p.paste(text)) {
             return done;
+        }
+        if self.carry("paste", text).0 {
+            return true;
+        }
+        if self.writes_in().is_some() {
+            self.edit_host("insertFromPaste", text, false, false);
+            return true;
         }
         self.write("insertFromPaste", text, |e| e.insert(text))
     }
@@ -693,6 +725,9 @@ impl Page {
     pub fn cut(&mut self) {
         if self.in_focus(Page::cut).is_some() {
             return;
+        }
+        if self.writes_in().is_some() {
+            return self.edit_host("deleteByCut", "", false, false);
         }
         self.write("deleteByCut", "", |e| !e.range().is_empty() && e.delete(Step::Left));
     }
@@ -778,6 +813,9 @@ impl Page {
         let kind = self.doc.control(n);
         if self.edit.is_some() {
             return self.key_in_text(n, key, mods);
+        }
+        if self.writes_in().is_some() {
+            return self.key_in_host(key, mods);
         }
         let space = matches!(key, Key::Text(t) if t == " ") && !mods.ctrl;
         match (kind, key) {
@@ -1171,7 +1209,7 @@ impl Page {
 
     /// Czy pisze się teraz w polu, więc widać kursor.
     pub fn typing(&self) -> bool {
-        self.focus_peek(Page::typing).unwrap_or(self.edit.is_some())
+        self.focus_peek(Page::typing).unwrap_or(self.edit.is_some() || self.writes_in().is_some())
     }
 
     /// Element z fokusem i wpisywana w nim treść, do odczytu w testach i w interfejsie.

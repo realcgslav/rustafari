@@ -90,6 +90,13 @@ const INNER: &str = "<!doctype html><title>Wewnątrz</title><body style='margin:
 parent.postMessage([top === parent, self !== top, frameElement && frameElement.id, document.referrer.length > 0, document.cookie], '*');
 onmessage = (e) => e.source.postMessage('echo ' + e.data.a, '*');</script>";
 
+/// Things to write in, and a log of what the page hears.
+const EDITOR: &str = "<!doctype html><title>Editor</title><style>body { margin: 0; font: 20px/30px monospace } div[contenteditable] { width: 400px; outline: 0 } p { margin: 0 }</style>
+<div id=plain contenteditable></div><div id=rich contenteditable><p>one two</p><p>three <b>four</b></p></div><div id=list contenteditable><ul><li>a</li></ul></div>
+<script>const log = [];
+for (const kind of ['beforeinput', 'input', 'paste', 'copy']) addEventListener(kind, (e) => log.push(kind[0] + ':' + (e.inputType ?? e.clipboardData.getData('text')) + (e.getTargetRanges ? e.getTargetRanges().length : '')));
+const caret = () => { const s = getSelection(); return s.focusNode.nodeName + s.focusOffset; };
+</script>";
 /// Frames which try to write to the clipboard when clicked: from the same origin, from another one, and from another one with a permission.
 const GUARD: &str = "<!doctype html><title>Guard</title><style>body { margin: 0 } iframe { position: absolute; top: 0; width: 100px; height: 100px; border: 0 }</style>
 <iframe src='/writes?same' style='left:0'></iframe><iframe id=no style='left:100px'></iframe><iframe id=yes allow='clipboard-write' style='left:200px'></iframe>
@@ -201,6 +208,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/icons" => format!("<!doctype html><style>body {{ margin: 0; color: #0f0 }} svg {{ position: absolute; top: 0; width: 50px; height: 50px }}</style><svg><use href='/icons.svg#a' /></svg><svg style='left:50px;color:#00f'><use href='/icons.svg#a' /></svg>\
                             <svg style='left:100px'><use href='//localhost:{port}/icons.svg#a' /></svg><img src=/icons.svg style='position:absolute;left:150px;top:0;width:50px;height:50px'>").into(),
                         "/icons.svg" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><symbol id='a' viewBox='0 0 10 10'><path fill='currentColor' d='M0 0h10v10H0z'/></symbol><path fill='#f00' d='M0 0h10v10H0z'/></svg>".into(),
+                        "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
                         "/w-ramce" => INNER.into(),
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
@@ -802,6 +810,45 @@ fn a_page_talks_over_a_web_socket() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(run(&mut d, "js log.join()"), "open,zażółć,true,1+2,true,3001,enough,true");
+}
+
+#[test]
+fn writing_in_an_editable_element() {
+    let (mut d, _, _) = open("/editor");
+    let top = d.browser.top();
+    let html = |d: &mut Driver, id: &str| run(d, &format!("wait\njs {id}.innerHTML + ' ' + caret()"));
+    // An empty element: the first text, its spaces, a new paragraph and an empty line.
+    run(&mut d, "js plain.focus()\ntype ab \ntype c");
+    assert_eq!(html(&mut d, "plain"), "ab c #text4");
+    assert_eq!(run(&mut d, "js log.join()"), "b:insertText1,i:insertText0,b:insertText1,i:insertText0,b:insertText1,i:insertText0,b:insertText1,i:insertText0");
+    run(&mut d, "key Left\nkey Enter");
+    assert_eq!(html(&mut d, "plain"), "ab&nbsp;<div>c</div> #text0");
+    run(&mut d, "key Enter\nkey Up\ntype x\nkey Shift+Enter\ntype y");
+    assert_eq!(html(&mut d, "plain"), "ab&nbsp;<div>x<br>y</div><div>c</div> #text1");
+    // Deleting joins the lines back, one by one.
+    run(&mut d, "key Down\nkey Home\nkey Backspace\nkey Backspace\nkey Backspace\nkey Backspace\nkey Backspace");
+    assert_eq!(html(&mut d, "plain"), "ab&nbsp;c #text3");
+    // A click puts the caret between letters of 12 pixels, and the caret is drawn there.
+    let y = |line: f32| top + 45.0 + 30.0 * line;
+    run(&mut d, &format!("click 38 {}\ntype X\nkey End\ntype Y\nkey Home\ntype Z\nwait", y(0.0)));
+    assert_eq!(html(&mut d, "rich"), "<p>ZoneX twoY</p><p>three <b>four</b></p> #text1");
+    // By words, with a selection over two paragraphs which is then replaced.
+    run(&mut d, "key Ctrl+Right\nkey Shift+Down\nkey Shift+Ctrl+Right\ntype -");
+    assert_eq!(html(&mut d, "rich"), "<p>ZoneX -</p> #text7");
+    run(&mut d, "key Ctrl+a\nkey Delete");
+    assert_eq!(html(&mut d, "rich"), "<p><br></p> P0");
+    // The clipboard.
+    run(&mut d, "js log.length = 0\npaste Zażółć\nkey Ctrl+a\nkey Ctrl+x");
+    assert_eq!((html(&mut d, "rich"), d.clipboard.clone()), ("<p><br></p> P0".into(), "Zażółć".into()));
+    assert!(run(&mut d, "js log.join()").starts_with("p:Zażółć,b:insertFromPaste1,i:insertFromPaste0"));
+    run(&mut d, "js rich.addEventListener('paste', (e) => { e.preventDefault(); rich.textContent = e.clipboardData.getData('text') + '!'; })\npaste own");
+    assert_eq!(run(&mut d, "js rich.innerHTML"), "own!");
+    // A page that stops the change makes its own. Signs of many parts stay together.
+    run(&mut d, "js plain.focus(); addEventListener('beforeinput', (e) => { if (e.data === 'q') { e.preventDefault(); document.execCommand('insertText', false, '👩‍🚀ą'); } })\nkey Ctrl+a\ntype q\nkey Backspace\nkey Left\nkey Delete");
+    assert_eq!(html(&mut d, "plain"), "<br> DIV0");
+    // Enter in an empty item leaves the list.
+    run(&mut d, "js list.focus()\nkey End\nkey Enter\ntype b\nkey Enter\nkey Enter\ntype c");
+    assert_eq!(html(&mut d, "list"), "<ul><li>a</li><li>b</li></ul><div>c</div> #text1");
 }
 
 /// Scripts read margins and padding as lengths, whatever the style says.

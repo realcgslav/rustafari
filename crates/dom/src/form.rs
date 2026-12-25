@@ -108,6 +108,12 @@ impl Document {
         matches!(self.control(n), Some(Control::Text | Control::Password | Control::TextArea))
     }
 
+    /// The element in which one writes with `contenteditable`: the outermost editable one around the node.
+    pub fn editing_host(&self, n: NodeId) -> Option<NodeId> {
+        let set = std::iter::successors(Some(n), |&n| self.parent(n)).filter_map(|n| Some((n, !self.attr(n, "contenteditable")?.eq_ignore_ascii_case("false"))));
+        set.take_while(|s| s.1).last().map(|s| s.0)
+    }
+
     /// Bieżąca wartość pola. Dla `<option>` to wartość, którą wysyła `<select>`.
     pub fn value(&self, n: NodeId) -> Cow<'_, str> {
         if let Some(v) = self.live.get(&n).and_then(|l| l.value.as_deref()) {

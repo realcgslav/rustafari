@@ -2479,6 +2479,17 @@ pub fn x_at(runs: &[Run], at: usize) -> f32 {
     end
 }
 
+/// Where the bytes `from..to` of a text begin and end in its part `runs` of width `w`, from the left. Nothing when they are elsewhere.
+pub fn stretch(runs: &[Run], w: f32, from: usize, to: usize) -> Option<(f32, f32)> {
+    let (start, end) = clusters(runs).unwrap_or_default();
+    if from > end || to <= start {
+        return None;
+    }
+    let a = x_at(runs, from);
+    let b = if to > end && !backwards(runs) { w } else { x_at(runs, to) };
+    Some((a.min(b), a.max(b)))
+}
+
 /// Zastępuje kawałek `i` dwiema częściami, między którymi złamie się wiersz.
 /// `mark` is the width of the hyphen shown between them.
 fn cut_text((a, b): (Slice, Slice), mark: f32, i: usize, pending: &mut Vec<Piece>, breaks: &mut Vec<Gap>, levels: &mut Vec<u8>) {

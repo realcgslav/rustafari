@@ -2096,8 +2096,9 @@ impl Browser {
                 ("c" | "x", _) => {
                     let Some(p) = self.focused_page() else { return true };
                     let text = p.selected_text();
+                    let (stopped, text) = p.carry(if t == "x" { "cut" } else { "copy" }, &text);
                     if !text.is_empty() {
-                        if t == "x" {
+                        if t == "x" && !stopped {
                             p.cut();
                         }
                         self.wants.push(Want::Copy(text));
@@ -2174,16 +2175,25 @@ impl Browser {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.write(text, Page::paste);
+    }
+
+    /// Text from an input method.
+    pub fn insert(&mut self, text: &str) {
+        self.write(text, Page::insert);
+    }
+
+    fn write(&mut self, text: &str, how: fn(&mut Page, &str) -> bool) {
         if self.keys_wait() {
             let text = text.to_owned();
-            return self.redo(move |b| b.paste(&text));
+            return self.redo(move |b| b.write(&text, how));
         }
         self.typed = Instant::now();
         self.need_field();
         if self.focus == Focus::Page && !self.popup.as_ref().is_some_and(Popup::types) {
-            self.busy_seen(|p| p.paste(text));
+            self.busy_seen(|p| how(p, text));
         } else if let Some(p) = self.focused_page() {
-            p.paste(text);
+            how(p, text);
         }
         self.completed = None;
         self.own = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();

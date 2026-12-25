@@ -332,7 +332,7 @@ fn focusable(d: &Document, n: NodeId) -> bool {
         || (d.is_html(n, "a") || d.is_html(n, "area")) && d.attr(n, "href").is_some()
         || d.is_html(n, "summary")
         || d.is_html(n, "iframe")
-        || d.attr(n, "contenteditable").is_some_and(|v| !v.eq_ignore_ascii_case("false"))
+        || d.editing_host(n) == Some(n)
 }
 fn tab_index(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
@@ -410,8 +410,7 @@ fn set_content_editable(vm: &mut Vm, a: Args) -> R {
 }
 fn is_editable(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
-    let v = world(vm).doc(|d| std::iter::successors(Some(n), |&n| d.parent(n)).find_map(|n| d.attr(n, "contenteditable").map(|v| !v.eq_ignore_ascii_case("false"))));
-    Ok(v.unwrap_or(false).into())
+    Ok(world(vm).doc(|d| d.editing_host(n)).is_some().into())
 }
 
 /// Przodek, od którego liczą się `offsetTop` i `offsetLeft`.

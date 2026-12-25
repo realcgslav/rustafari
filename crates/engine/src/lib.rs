@@ -1,5 +1,6 @@
 //! Strona od adresu do obrazu: ładowanie, układ i malowanie.
 
+mod caret;
 mod download;
 mod edit;
 mod events;

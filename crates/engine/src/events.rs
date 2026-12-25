@@ -179,13 +179,21 @@ impl Page {
         self.tell_key("keyup", key, mods);
     }
 
-    /// Użytkownik zmienił pole.
     /// The user changed what is selected on the page.
     pub(crate) fn tell_selection(&mut self) {
-        if self.selection != self.marked.heard {
-            self.marked.heard = self.selection;
+        if self.picked() != self.marked.heard {
+            self.marked.heard = self.picked();
             self.script(|r| r.dispatch(Some(NodeId::ROOT), "Event", "selectionchange", (false, false, false), &[]));
         }
+    }
+
+    /// Asks the page whether the field may change like this.
+    pub(crate) fn may_write(&mut self, n: NodeId, kind: &str, data: &str) -> bool {
+        let mut fields = vec![("inputType", Field::Text(kind.into()))];
+        if !data.is_empty() {
+            fields.push(("data", Field::Text(data.into())));
+        }
+        self.send(Some(n), "InputEvent", "beforeinput", (true, true, true), &fields)
     }
 
     pub(crate) fn tell_input(&mut self, n: NodeId, kind: &str, data: &str) {
