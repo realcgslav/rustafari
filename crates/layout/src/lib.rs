@@ -19,6 +19,7 @@ mod quotes;
 mod reuse;
 mod size;
 mod table;
+mod tint;
 mod tree;
 mod trim;
 mod turn;
@@ -111,6 +112,15 @@ pub fn layout(doc: &Document, cascade: &mut Cascade, state: &State, fonts: &Font
     let viewport = cascade.viewport;
     // In text written downwards the layout rebuilds the tree, and first lines have styles of their own.
     let joins = |t: &Tree| !t.vertical && t.leads.is_empty();
+    let old = match old {
+        Some((mut t, Some(c))) if !joins(&t) => {
+            if c.looks && t.viewport == viewport && t.given.is_empty() && tint::tint(&mut t, doc, cascade, state, c) {
+                return Some(t);
+            }
+            None
+        }
+        old => old,
+    };
     let (mut tree, changes) = old.filter(|(t, c)| joins(t) && (c.is_some() || !t.annotated)).unwrap_or_default();
     let (was, start, before) = (tree.root, tree.boxes.len(), tree.viewport);
     let anchored = !tree.given.is_empty();

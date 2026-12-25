@@ -34,10 +34,15 @@ fn hover(css: &str, body: &str) -> Option<usize> {
             let (a, b) = (c.dynamic_hits(HOVER, &doc, &touched, &from), c.dynamic_hits(HOVER, &doc, &touched, &to));
             let nodes: Vec<NodeId> = a.iter().filter(|h| !b.contains(h)).chain(b.iter().filter(|h| !a.contains(h))).map(|h| h.2).collect();
             let mut look = |c: &mut Cascade, old| layout(&doc, c, &to, fonts, &natural, &|_, _, _| None, &|_| (0.0, 0.0), old).unwrap();
-            let changes = Changes { nodes: nodes.into_iter().collect(), ..Changes::default() };
+            let changes = Changes { nodes: nodes.into_iter().collect(), looks: true, ..Changes::default() };
             tree = look(&mut c, Some((tree, Some(&changes))));
             if let Some(d) = difference(&tree, &look(&mut cascade(), None)) {
                 panic!("{:?}\n{css}\n{body}\n{d}", changes.nodes);
+            }
+            if tree.painted.is_some() {
+                // Boxes without joining have the same numbers in both trees.
+                let whole = look(&mut cascade(), None);
+                assert!(tree.leads.is_empty() || tree.leads == whole.leads, "first line, {css}\n{body}");
             }
             last = tree.painted.as_ref().map(Vec::len);
         }
@@ -51,6 +56,21 @@ fn malowanie_bez_ukladu() {
     assert_eq!(hover(".r:hover b{background:red}", "<div class=r><i id=x>x</i> <b>y</b></div>"), Some(2));
     assert_eq!(hover("a:hover{color:red} a{color:red}", "<a id=x>b</a>"), Some(0));
     assert_eq!(hover("a:hover::before{color:red} a::before{content:'- '}", "<div style='display:flex'><a id=x>b</a>luzem</div>"), Some(2));
+}
+
+/// Trees with vertical text or a first line are never joined with new ones, and still get new colours without a layout.
+#[test]
+fn colours_where_trees_are_not_joined() {
+    let link = "a:hover{color:red;text-decoration:none}";
+    let text = "<p>a <a id=x href=y>b <b>c</b></a> d<p>e";
+    for more in ["p{writing-mode:vertical-rl}", "body{writing-mode:vertical-lr}", "p+p::first-line{color:green}", "p::first-line{background:lime}"] {
+        assert_eq!(hover(&format!("{link} {more}"), text), Some(4), "{more}");
+    }
+    assert_eq!(hover(".r:hover b{background:red} p{writing-mode:vertical-rl}", "<div class=r><i id=x>x</i> <b>y</b></div><p>z"), Some(2));
+    // What isn't a colour, or comes from the first line itself, takes a layout.
+    for css in ["a:hover{font-size:20px} p+p{writing-mode:vertical-rl}", "a{color:inherit} a:hover{color:red} p::first-line{color:green}", "p:hover{color:red} p::first-line{background:lime}", "a:hover::before{content:'- '} p+p{writing-mode:vertical-rl}", "a:hover{display:none} p+p{writing-mode:vertical-rl}"] {
+        assert_eq!(hover(css, text), None, "{css}");
+    }
 }
 
 #[test]

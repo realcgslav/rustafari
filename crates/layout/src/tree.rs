@@ -509,6 +509,8 @@ pub struct Changes {
     pub nodes: HashSet<NodeId>,
     /// Elements to look at again with everything inside.
     pub deep: HashSet<NodeId>,
+    /// Whether only their styles could have changed, and not what is in them.
+    pub looks: bool,
 }
 
 /// Boxes of the old tree that the new one can use as they are.
@@ -568,7 +570,7 @@ fn hex(s: &str) -> Option<Color> {
 }
 
 /// Przenosi wartość z klona stylu, gdy trzeba zmienić pojedyncze pole.
-fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
+pub(crate) fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
     if style.display == display { style.clone() } else { Rc::new(Style { display, ..(**style).clone() }) }
 }
 

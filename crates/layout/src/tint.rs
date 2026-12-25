@@ -1,0 +1,156 @@
+//! New colours in a tree that can't be joined with a new one: with vertical text, which the layout rebuilds, or with styles
+//! of a first line. A colour under the mouse must not lay such a page out again.
+
+use crate::tree::{Changes, Id, Kind, Tree, with_display};
+use rf_css::{
+    Cascade, State, Style,
+    selector::Pseudo,
+    style::Display,
+};
+use rf_dom::{Document, FastMap, NodeData, NodeId};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
+
+/// Boxes with their new styles.
+type Fresh = Vec<(Id, Rc<Style>)>;
+
+struct Tint<'a> {
+    tree: &'a Tree,
+    doc: &'a Document,
+    cascade: &'a mut Cascade,
+    state: &'a State,
+    changes: &'a Changes,
+    /// The boxes of elements and texts.
+    boxes: FastMap<NodeId, Vec<Id>>,
+    /// Elements with generated content, whose boxes don't tell where they come from.
+    dressed: HashSet<NodeId>,
+    done: HashSet<NodeId>,
+    fresh: Fresh,
+}
+
+/// Puts new colours in the boxes of the changed elements and lists them in [`Tree::painted`].
+/// `false`: something else has changed too, or it is hard to tell, and the tree is as it was.
+pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> bool {
+    let Some(fresh) = find(tree, doc, cascade, state, changes) else { return false };
+    // Styles of a first line follow their elements, unless the line has a colour of its own, which some of them inherit.
+    let mut leads: Vec<(Id, usize, Rc<Style>)> = Vec::new();
+    let new: HashMap<Id, &Rc<Style>> = fresh.iter().map(|f| (f.0, &f.1)).collect();
+    for (&holder, list) in &tree.leads {
+        let passed = |s: &Style| (s.color, s.rare.underline_offset.clone());
+        let plain = passed(&list[0].1) == passed(&tree.boxes[list[0].0].style);
+        for (at, (id, lead)) in list.iter().enumerate() {
+            let Some(new) = new.get(id) else { continue };
+            // The block passes the colours of its first line on, and only a new tree knows how.
+            if at == 0 || !plain || !lead.same_ink(&tree.boxes[*id].style) {
+                return false;
+            }
+            leads.push((holder, at, Rc::new(lead.inked(new))));
+        }
+    }
+    for (holder, at, style) in leads {
+        tree.leads.get_mut(&holder).unwrap()[at].1 = style;
+    }
+    tree.painted = Some(fresh.into_iter().map(|(id, style)| (id, std::mem::replace(&mut tree.boxes[id].style, style))).collect());
+    true
+}
+
+fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> Option<Fresh> {
+    let (mut boxes, mut dressed): (FastMap<NodeId, Vec<Id>>, _) = (FastMap::default(), HashSet::new());
+    let parents = tree.parents();
+    for (i, b) in tree.boxes.iter().enumerate() {
+        match b.node {
+            Some(n) => boxes.entry(n).or_default().push(i),
+            None if b.style.content.is_some() => {
+                let above = std::iter::successors(Some(i), |&i| Some(parents[i]).filter(|&p| p != i));
+                dressed.extend(above.filter_map(|i| tree.boxes[i].node).next());
+            }
+            None => {}
+        }
+    }
+    let mut t = Tint { tree, doc, cascade, state, changes, boxes, dressed, done: HashSet::new(), fresh: Vec::new() };
+    // An outer element first, because the ones inside may inherit from it.
+    let mut all: Vec<(usize, NodeId)> = changes.nodes.iter().chain(&changes.deep).map(|&n| (doc.flat_ancestors(n).count(), n)).collect();
+    all.sort_by_key(|a| a.0);
+    for (_, n) in all {
+        let mut path: Vec<NodeId> = doc.flat_ancestors(n).filter(|&p| doc.element_name(p).is_some()).collect();
+        path.reverse();
+        let mut parent = None;
+        for p in path {
+            parent = Some(t.cascade.style(doc, p, parent.as_ref(), state));
+        }
+        t.element(n, parent.as_ref(), changes.deep.contains(&n))?;
+    }
+    Some(t.fresh)
+}
+
+impl Tint<'_> {
+    fn element(&mut self, n: NodeId, parent: Option<&Rc<Style>>, deep: bool) -> Option<()> {
+        let (tree, doc) = (self.tree, self.doc);
+        if !self.done.insert(n) {
+            return Some(());
+        }
+        let ids = self.boxes.get(&n).cloned().unwrap_or_default();
+        if let (Some(m), Some(&id)) = (&self.cascade.motion, ids.first()) {
+            // Transitions begin from the style on the screen.
+            m.borrow_mut().remember(n, &tree.boxes[id].style, false);
+        }
+        let new = self.cascade.style(doc, n, parent, self.state);
+        if ids.is_empty() {
+            return (new.display == Display::None).then_some(());
+        }
+        // Attributes of controls, pictures and the like decide about more than the style.
+        let own = self.changes.nodes.contains(&n) || self.changes.deep.contains(&n);
+        let special = doc.control(n).is_some() || doc.is_html(n, "details") || own && ids.iter().any(|&i| tree.boxes[i].kind == Kind::Replaced);
+        let generated = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLetter, Pseudo::FirstLine];
+        if special || self.dressed.contains(&n) || generated.into_iter().any(|p| self.cascade.pseudo(doc, n, p, &new, self.state).is_some()) {
+            return None;
+        }
+        let mut passes = true;
+        for &i in &ids {
+            let old = &tree.boxes[i].style;
+            passes &= self.change(i, with_display(&new, old.display))?;
+        }
+        // A text has the style of its element.
+        for c in doc.flat_children(n).filter(|&c| matches!(doc.data(c), NodeData::Text(_))) {
+            for i in self.boxes.get(&c).cloned().unwrap_or_default() {
+                self.change(i, new.clone())?;
+            }
+        }
+        if passes && !deep || ids.iter().any(|&i| tree.boxes[i].kind == Kind::Replaced) {
+            return Some(());
+        }
+        if new.display == Display::ListItem {
+            return None;
+        }
+        for c in doc.flat_children(n).filter(|&c| matches!(doc.data(c), NodeData::Element { .. })) {
+            self.element(c, Some(&new), deep)?;
+        }
+        // Boxes that the layout has put between the element and its content.
+        let mut between: Vec<Id> = ids.iter().flat_map(|&i| &tree.boxes[i].children).copied().collect();
+        while let Some(i) = between.pop() {
+            let b = &tree.boxes[i];
+            if b.node.is_none() {
+                self.change(i, Rc::new(Style { color: new.color, ..(*b.style).clone() }))?;
+                between.extend(&b.children);
+            }
+        }
+        Some(())
+    }
+
+    /// Notes down the new style of a box. Returns whether what is inside inherits the same as before.
+    fn change(&mut self, id: Id, new: Rc<Style>) -> Option<bool> {
+        let old = &self.tree.boxes[id].style;
+        if Rc::ptr_eq(old, &new) || *old == new {
+            return Some(true);
+        }
+        // Shared borders of tables are painted by the table.
+        if !old.same_but_ink(&new) || new.border_collapse {
+            return None;
+        }
+        let same = old.passes_same(&new);
+        self.fresh.push((id, new));
+        Some(same)
+    }
+}

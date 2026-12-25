@@ -1180,6 +1180,16 @@ impl Style {
 
     /// Whether the styles differ only in what [`List::recolor`] in the painting crate can replace: colours and lines at the text.
     pub fn same_but_ink(&self, o: &Style) -> bool {
+        self.inked(o) == *o
+    }
+
+    /// Whether the colours and the lines at the text are the same.
+    pub fn same_ink(&self, o: &Style) -> bool {
+        *self == self.inked(o)
+    }
+
+    /// The style with the colours and the lines at the text of another one.
+    pub fn inked(&self, o: &Style) -> Style {
         let mut s = self.clone();
         (s.color, s.bg_color, s.decoration_color) = (o.color, o.bg_color, o.decoration_color);
         (s.decoration_line, s.decoration_style, s.decoration_thickness) = (o.decoration_line, o.decoration_style, o.decoration_thickness);
@@ -1187,7 +1197,7 @@ impl Style {
             Rc::make_mut(&mut s.rare).underline_offset = o.rare.underline_offset;
         }
         (s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color) = (o.border_top_color, o.border_right_color, o.border_bottom_color, o.border_left_color);
-        s == *o
+        s
     }
 
     pub fn border_colors(&self) -> [Color; 4] {

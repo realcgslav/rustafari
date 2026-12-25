@@ -623,7 +623,9 @@ impl List {
         if changes.is_empty() {
             return true;
         }
-        for (at, item) in self.items.iter_mut().enumerate().filter(|i| i.1.ink != NONE) {
+        // The colours of a first line are not in the boxes, and none of them has changed.
+        let led: HashSet<u32> = tree.leads.values().flatten().map(|l| l.0 as u32).collect();
+        for (at, item) in self.items.iter_mut().enumerate().filter(|i| i.1.ink != NONE && !led.contains(&i.1.ink)) {
             let s = &tree.boxes[item.ink as usize].style;
             let changed = match &mut item.draw {
                 Draw::Fill(_, c) => set(c, s.bg_color.resolve(s.color)),
@@ -750,10 +752,11 @@ impl List {
         let b = &tree.boxes[id];
         let new = &b.style;
         // Styles of a first line live outside the boxes, and a part with visible colour may have no item yet.
+        let led = tree.leads.values().flatten().any(|l| l.0 == id);
         let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
         let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
         let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.marker.is_none();
-        let ok = plain && tree.leads.is_empty() && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
+        let ok = plain && !led && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
         // A background that was there before has left its item.
         let ground = || !self.filled || self.far(id) || !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
         ok && !border() && ground() && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))

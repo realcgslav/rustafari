@@ -218,8 +218,8 @@ mod tests {
     #[test]
     fn recolored_list() {
         let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
-        // The style of a first line is only known to a fresh tree, so a page which has one never keeps its list.
-        for (lead, least, patched) in [("", 90, 250), ("#f::first-line { color: green }", 0, 60)] {
+        // Without joining trees fewer changes are known to be only colours.
+        for (lead, least, patched) in [("", 90, 250), ("#f::first-line { color: green }", 60, 200), ("#f { writing-mode: vertical-rl }", 60, 200)] {
             let mut p = scripted(
                 &format!("<!doctype html><style>div, td {{ border: 1px solid; background: #eee }} .r {{ color: red }} .g {{ background: #0a0 }} .b {{ border-color: blue }} .n {{ background: none }} .s {{ box-shadow: 0 0 5px }} .w {{ width: 90px }}
                     a {{ text-decoration: none }} .l {{ text-decoration: underline }} .d {{ text-decoration: overline double red; text-underline-offset: 4px }} .t {{ text-decoration: line-through }} .v {{ text-decoration: underline wavy }}
@@ -242,7 +242,7 @@ mod tests {
                     parts += frame.fresh.is_some() as usize;
                     let quick = whole(&mut p, &fonts, false);
                     assert_eq!(differing(&quick, &frame), 0, "patches, {id}: {class}");
-                    assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{id}: {class}");
+                    assert_eq!(differing(&quick, &whole(&mut p, &fonts, true)), 0, "{lead} {id}: {class}");
                 }
             }
             p.eval("c.checked = true").unwrap();
