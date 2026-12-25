@@ -1,7 +1,7 @@
 //! Kolory pojedynczych pikseli po całej drodze od HTML do obrazu.
 
 use rf_css::{Cascade, Sheet, State};
-use rf_render::{Frame, Glyphs, View, build, outline, render};
+use rf_render::{Frame, Glyphs, View, arrange, outline, render};
 use std::rc::Rc;
 
 const W: usize = 100;
@@ -13,8 +13,11 @@ fn pixels(html: &str, css: &str, scroll: f32, at: &[(usize, usize)]) -> Vec<u32>
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
     let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None, &|_, s, b| outline(s, b, &|_| None), &|_| (0.0, 0.0), None).unwrap();
-    let mut list = build(&tree, &fonts, &|_| None, &|_| None, &mut ());
-    list.settle(&rf_render::Rect::new(0.0, scroll, W as f32, W as f32));
+    let mut list = arrange(&tree);
+    let window = rf_render::Rect::new(0.0, scroll, W as f32, W as f32);
+    list.settle(&window);
+    list.fill(&tree, &window, &fonts, &|_| None, &|_| None, &mut ());
+    list.settle(&window);
     let mut frame = Frame::new(W, W);
     let view = View { decode: u64::MAX, scroll: (0.0, scroll), scale: 1.0, marks: &[], caret: None, inner: None, bars: [None; 2] };
     render(&list, &tree, &fonts, &mut Glyphs::default(), view, &mut frame);
@@ -163,8 +166,10 @@ fn mysz_trafia_w_kolumne() {
     let mut cascade = Cascade::new(vec![sheet], (W as f32, W as f32), doc.quirks);
     let fonts = rf_text::Fonts::system();
     let tree = rf_layout::layout(&doc, &mut cascade, &State::default(), &fonts, &|_, _| None, &|_, _, _| None, &|_| (0.0, 0.0), None).unwrap();
-    let mut list = build(&tree, &fonts, &|_| None, &|_| None, &mut ());
-    list.settle(&rf_render::Rect::new(0.0, 0.0, W as f32, W as f32));
+    let mut list = arrange(&tree);
+    let window = rf_render::Rect::new(0.0, 0.0, W as f32, W as f32);
+    list.fill(&tree, &window, &fonts, &|_| None, &|_| None, &mut ());
+    list.settle(&window);
     let tag = |x: f32, y: f32| list.hit(&tree, (x, y), (0.0, 0.0)).and_then(|h| tree.boxes[h.id].node).and_then(|n| doc.tag(n));
     assert_eq!([tag(20.0, 25.0), tag(80.0, 10.0), tag(80.0, 22.0), tag(50.0, 10.0)], [Some("div"), Some("div"), Some("p"), Some("main")]);
 }
@@ -229,4 +234,38 @@ fn a_blurred_shadow_is_the_same_wherever_the_text_stands() {
     // Cut by the edge of the window it keeps the same pixels in the part that is left.
     let cut = pixels("<div>&#x2014;&#x2014;", &css(-15), 0.0, &(0..30).map(|y| (40, y)).collect::<Vec<_>>());
     assert_eq!(cut, whole[25..55]);
+}
+
+/// Commands are made only for a few windows around the visible one. What comes there from far away has to be among them.
+#[test]
+fn far_boxes_that_paint_in_the_window() {
+    let gap = "<i></i>";
+    let base = "i { display: block; height: 3000px } i, div, p, span { margin: 0 } div, p { width: 40px; height: 40px; background: #f00 }";
+    let at = |html: &str, css: &str, scroll: f32| pixels(html, &format!("{base} {css}"), scroll, &[(20, 20)])[0];
+    // The box itself is reached, and a window away from it there is nothing.
+    assert_eq!([at(&format!("{gap}<div></div>{gap}"), "", 3000.0), at(&format!("{gap}<div></div>{gap}"), "", 1000.0)], [0xFF0000, 0xFFFFFF]);
+    let first = format!("<div></div>{gap}{gap}");
+    for css in [
+        "div { transform: translateY(3000px) }",
+        "div { position: fixed; top: 0 }",
+        "div { position: sticky; top: 0 }",
+        "div { box-shadow: 0 3000px #f00 }",
+        "div { filter: drop-shadow(0 3000px 0 #f00) }",
+        "div { position: relative; top: 3000px }",
+        "div { outline: 4000px solid #f00 }",
+    ] {
+        assert_eq!(at(&first, css, 3000.0), 0xFF0000, "{css}");
+    }
+    // The parents are far away and small, and only what sticks out of them is seen.
+    let deep = format!("<section><section><p></p></section></section>{gap}{gap}");
+    for css in ["p { position: absolute; top: 3000px }", "p { margin-top: 3000px }", "p { position: relative; top: 3000px }", "p { float: left; position: relative; top: 3000px }"] {
+        assert_eq!(at(&deep, &format!("section {{ height: 0 }} {css}"), 3000.0), 0xFF0000, "{css}");
+    }
+    // Clipping by an area that isn't the containing block doesn't hold a positioned box.
+    let css = "section { height: 10px; overflow: hidden } p { position: absolute; top: 3000px }";
+    assert_eq!(at(&deep, css, 3000.0), 0xFF0000);
+    // An inline element painted out of the order of its line.
+    let line = format!("{gap}<section>a <span><b></b></span></section>{gap}");
+    let css = "section { font-size: 0 } span { position: relative; z-index: 1 } b { display: inline-block; width: 40px; height: 40px; background: #f00 }";
+    assert_eq!(at(&line, css, 3000.0), 0xFF0000);
 }

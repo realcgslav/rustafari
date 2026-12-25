@@ -2279,6 +2279,111 @@ Still open: a page in a hidden tab doesn't know that it is hidden (`document.hid
 
 **What is left.** Each new style sheet still builds the whole cascade again (36 to 64 ms on wp.pl). Joining the kept parts of a layout, placing the boxes and making the display list can't be interrupted (10 to 45 ms each).
 
+## 110. JavaScript: no single thing makes the collector stop scripts for long, and cheaper promises
+
+`--profile pomiar` on the shared computer, load 10 to 22, so stops are in the processor time of the thread. "Before" is `main` at 7b775d3.
+
+**The question.** Section 94 cut the collector's work into steps, but a step could not end inside one object. An array of millions of elements was read whole, and read again after every `push`.
+
+**What changed**
+
+- *Big arrays, dictionaries, maps and sets are read in parts* of 1024 entries. The collector goes on from where it stopped.
+- *Putting one value into an object only tells the collector about that value.* Before, the whole object was read again. This covers `push`, `pop`, overwriting elements and fields, new keys of a dictionary, and maps. `shift` needs a new look only when the array has been read in part, because elements move from the unread part to the read one. Everything else (`splice`, `sort`, `reverse`) still has the object read again.
+- *The clock ends a step, not only the count of bytes*: 2 ms, or 4 ms when a script allocates faster than the collector marks. The same number of bytes took from 1 to 14 ms, depending on where they lay in memory.
+- *Weak maps lose their dead entries in steps*, and memory goes back to the system in steps. Until a weak map is clean, new objects don't take the places of its dead keys.
+
+| Longest stop | before | after |
+|---|---:|---:|
+| 500,000 `push` to an array of 3 million | 16.5, 18.4 ms | 4.1 to 4.2 ms |
+| 1.2 million objects, replaced one by one | 8.6, 9.1 ms | 1.1 ms |
+| A dictionary with 300,000 keys, growing | 6.1 ms | 1.0 ms |
+| A map with 500,000 keys | 14.9, 15.2 ms | 1.1 ms |
+| A `WeakMap` with 300,000 keys, all replaced | 132, 134 ms | 4.9 to 5.0 ms |
+| Buffers of 8 MB one after another | 23, 24 ms | 3.9 to 4.4 ms |
+| wp.pl | 4.1 ms | 2.9 ms |
+| gazeta.pl | 3.4 ms | 2.2 ms |
+
+By the clock the two portals showed up to 19 ms earlier. Most of that was waiting for a core: with the load at 22 the clock still shows 13 ms after this change.
+
+| Instructions in millions, whole program | before | after |
+|---|---:|---:|
+| 500,000 `push` | 28,209 | 2,930 |
+| Objects replaced one by one | 24,138 | 3,147 |
+| Map | 36,457 | 4,825 |
+| Dictionary | 11,306 | 2,459 |
+| Buffers | 14,866 | 6,410 |
+| Our microbenchmarks | 43,539 | 43,604 (+0.1%) |
+
+**Promises.** The two functions given to `new Promise` keep their values in fields of the function object, under private names. A promise lies in its object, and one `await` on it needs no allocation. A function with one parameter, like `resolve => ...`, can't see `reject`, so `reject` isn't made for it. `then` doesn't ask for `constructor` and `Symbol.species` when nobody has changed them.
+
+| Instructions for one, with the loop | before | after | node 24 `--jitless` |
+|---|---:|---:|---:|
+| `new Promise(r => r(1))` | 3,890 | 2,300 | 1,030 |
+| `.then(f)` | 3,250 | 2,370 | 1,070 |
+| `await` of a number in a loop | 1,670 | 1,310 | 1,540 |
+| `await` of an async function that awaits too | 5,130 | 4,240 | 2,850 |
+| `for await` over an async generator | 5,800 | 4,920 | 3,750 |
+| `Promise.all`, for each of 10 | 6,370 | 4,030 | 1,470 |
+
+Our own streams gain only 6% of instructions (17,608 → 16,499 million for the page that sends 50,000 and 20,000 chunks three times), and their time stayed within the noise. So promises are not their main cost; what is has not been profiled.
+
+**Checked.** test262 passes as before (44,496 of 44,545), and with a collection at every occasion one test runs out of time, as before. A new test changes long lists while they are being marked. Five parts of the new code were switched off one at a time, and each was noticed.
+
+**What did not work**
+
+- That test first missed three of the five. Its other changes had the whole list read again, which hid the fault, and its steps were too small or too big to stop inside a list.
+- While weak maps are being cleaned, new objects go to the end of the tables. When that happened after every collection, the tables doubled: 32 → 46 MB for the streams page. Now a map is cleaned at once if that takes under 1 ms, and the page takes 34 MB.
+
+**What got worse.** Memory, where a script allocates faster than the collector marks: 97 → 135 MB for the buffers of 8 MB, 128 → 151 MB for the big `WeakMap`. wp.pl, gazeta.pl, a blank page and a small page with a script stay within the noise.
+
+**What is left.** `shift` on a long array moves all of it: 100,000 calls on 100,000 elements take 3.4 s. The last look at the entries of a weak map with unmarked keys happens in one go, so millions of them would still pass 5 ms.
+
+## 111. The display list: places first, paint only near the window, and a first picture from the start of the page
+
+After 103 the largest cost of a layout on long pages was the display list, built whole each time, also when a script only asked for a position.
+
+**What is there now:**
+
+- Building has two steps. After a layout only the geometry is found: areas, groups, the size of the page and how far each box paints. Paint commands and hit targets are made before a frame, before a search under the mouse, and before `load` is declared, because backgrounds are ordered there.
+- Commands exist only for boxes within four windows of the visible part. They are made again when less than two windows remain. Boxes that move by themselves (transforms, sticky, followers of anchors) are always in. Where a box is no longer comes from a search through the hit targets, but from the geometry.
+- A `data:` picture is no longer copied character by character when its address is parsed.
+- In pages with vertical text or `::first-line`, where trees can't be joined, new colours are put into the finished tree (`tint.rs`), also next to `::before` and `::after`.
+- A page of over 12,000 elements gets its first picture from its first 4,000. The whole layout follows right after that frame, and always before a script can ask for a position.
+
+**Medians of 3 live runs in turns, `pomiar`, before (103) → after (without the last merge of `main`):**
+
+| | layouts, ms | list, ms (places + commands) | PSS, MB |
+|---|---:|---:|---:|
+| wp.pl | 1443 → 1170 | 397 → 118 + 73 | 109.0 → 103.9 |
+| gazeta.pl | 1085 → 933 | 358 → 132 + 57 | 111.8 → 112.1 |
+| Wikipedia ("Polska") | 2758 → 1910 | 775 → 304 + 60 | 115.3 → 113.0 |
+
+"After" also has work merged from `main` in the meantime, so not every millisecond is from here. The split alone, without the limit to a few windows, gained nothing on Wikipedia: nearly every layout there is followed by a frame.
+
+**A colour under the mouse, no trees to join, `pomiar`:** on a page of 6,000 paragraphs with one vertical heading 366 to 429 → 24 to 30 ms. On Wikipedia with a `::first-line` rule added 589 to 1025 → 25 to 88 ms. What stays slow is an element whose `::before` and `::after` are both in the middle of an animation: Wikipedia has one, so with a vertical heading added a hover there still costs a whole layout.
+
+**First content / `load`, ms, medians of 5, `pomiar`, load average 8 to 20:**
+
+| | before | after | Chromium |
+|---|---:|---:|---:|
+| Wikipedia | 1012 / 3349 | 518 / 2910 | 724 / 2042 |
+| gazeta.pl | 630 / 5099 | 476 / 5108 | 616 / 1246 |
+| wp.pl | 521 / 2266 | 396 / 2086 | 864 / 1829 |
+| GitHub | 929 / 2845 | 903 / 2609 | 1092 / 1790 |
+| MDN | 251 / 1042 | 235 / 1364 | 552 / 671 |
+
+The first content is ahead of Chromium on all five, `load` is behind on all five. On MDN it came later than before: in the one pair of traces compared, the live example's frame now starts and `load` waits for it. The first picture of Wikipedia, held still, differs from the finished page only in its scroll bars.
+
+**What `load` waits for on gazeta.pl** is JavaScript, not styles or the network: two tasks of about 1.5 s and 3 to 4 s, with 84 % of the samples in the interpreter and 65 % under `Array.prototype.forEach`. On Wikipedia the first whole layout is still the largest piece.
+
+**Tests.** WPT CSS: nothing fixed and nothing broken. An earlier version was also run with the margins cut to a tenth of a window, to provoke mistakes: nothing broken in the 13,113 tests of the first two groups; the third group didn't finish, so it says nothing. `css-fonts/font-display/font-display-change.html` passes and fails in turns with one and the same program, also without these changes.
+
+**Together with 109.** During a layout the reader is shown the old page only when its paint commands are ready and reach two windows further. When a script asks for two layouts with nearly nothing between them, the second one has only places to show, and the reader waits for it.
+
+**A mistake on the way.** Making the commands moved the areas once more, and whatever followed a sticky box took that as a scroll and asked for a new layout, after every frame. The page never rested. The tests of anchors showed it by never ending, and a summary that counts only finished groups hid it: 13,113 tests instead of 24,466.
+
+**A bug found on the way:** `p:has(+ .b) .c`, `:has(> :not(.x))` and `:has(> *)` kept an old style when an element without a name in the selector came or went. The random changes of styles found it at seed 502.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

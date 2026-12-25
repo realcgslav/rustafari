@@ -55,7 +55,18 @@ struct Hold {
 const NEAR: f32 = 1250.0;
 /// How many frames of movement at the current speed are added to that: half a second.
 const AHEAD: f32 = 30.0;
+/// How many elements the first picture of a long page is made of. They fill a few windows of nearly any page.
+const START: usize = 4000;
 const SETTLE: Duration = Duration::from_secs(3);
+
+/// The first picture of a long page shows only its start.
+#[derive(Clone, Copy, PartialEq)]
+enum Early {
+    No,
+    Making,
+    /// The rest of the page waits for the next layout.
+    Shown,
+}
 
 /// Miejsce na arkusz. Kolejność miejsc to kolejność w kaskadzie.
 struct Slot {
@@ -122,8 +133,10 @@ pub struct Page {
     images: HashMap<String, Option<Picture>>,
     /// Images with `loading=lazy` that are still far from the window.
     later: HashMap<String, Url>,
-    /// Boxes of those images and their places in the list, until the next layout.
-    lazy: Option<Vec<(Id, rf_render::Place)>>,
+    /// Those that are on their way. `load` doesn't wait for them, or a reader who scrolls would put it off again and again.
+    late: HashSet<String>,
+    /// Boxes of those images, until the next layout.
+    lazy: Option<Vec<Id>>,
     /// Where the page was when lazy images were last looked for.
     passed: (f32, f32),
     /// Missing pictures that something other than an element's own content asked for, such as a background.
@@ -153,6 +166,7 @@ pub struct Page {
     dirty: bool,
     /// The whole page has to be laid out again, but the known styles still hold.
     reflow: bool,
+    early: Early,
     /// The list of sheets changed, or what is in them.
     resheet: bool,
     /// There may be other fonts in the sheets.
@@ -271,6 +285,15 @@ impl Read {
     }
 }
 
+/// Pictures that something new needs: those to order, and those that will take new commands when they come.
+#[derive(Default)]
+struct Asks {
+    wanted: RefCell<Vec<(String, Url)>>,
+    grounds: RefCell<HashSet<String>>,
+    /// Files with shapes for `<use>`.
+    sprites: RefCell<Vec<(String, Url)>>,
+}
+
 impl Page {
     /// Strona z gotowego HTML, np. interfejs przeglądarki.
     pub fn from_html(url: Url, html: &str) -> Page {
@@ -298,7 +321,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -568,7 +591,7 @@ impl Page {
                 self.update(viewport, fonts, Some(loader));
             }
             let resting = self.settling(SETTLE);
-            let quiet = !self.fetching() && !self.films_opening() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
+            let quiet = !self.fetching() && !self.fills_in() && !self.films_opening() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.behind() && !self.kids_behind() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
                 return quiet && wait.is_none() && self.moves_in().is_none() && !self.has_workers();
@@ -647,6 +670,7 @@ impl Page {
                 self.fill(slot, &css, &url, Some(loader));
             }
             Done::Image { url, image, foreign } => {
+                self.late.remove(&url);
                 if foreign {
                     self.foreign.insert(url.clone());
                 } else {
@@ -699,7 +723,12 @@ impl Page {
                 }
             }
             self.arrived = true;
-            self.repaint |= wrong_size || self.grounds.contains(&url) || !self.put_picture(&url, p);
+            self.repaint |= wrong_size;
+            if (self.grounds.contains(&url) || !self.put_picture(&url, p))
+                && let Some((_, list)) = &mut self.view
+            {
+                list.empty();
+            }
         }
         self.image_arrived(&url, picture.as_ref());
         self.images.insert(url, picture);
@@ -726,7 +755,7 @@ impl Page {
     }
 
     pub fn loading(&self) -> bool {
-        self.waiting > 0 || self.scripts_loading() || !self.kids_done() || self.films_awaited()
+        self.awaits() || self.scripts_loading() || !self.kids_done() || self.films_awaited()
     }
 
     /// Numer nawigacji, z której powstała strona.
@@ -737,6 +766,7 @@ impl Page {
     /// Przestaje czekać na wyniki, które już nie przyjdą. Obrazy powstają odtąd przy rysowaniu.
     pub fn detach(&mut self) {
         self.waiting = 0;
+        self.late.clear();
         self.decoding.clear();
     }
 
@@ -753,8 +783,9 @@ impl Page {
     /// After a change of width the page scrolls to what was at the top of the window, unless something else is being held.
     fn keep_place(&mut self) {
         if self.scroll.1 > 0.0 && self.top.is_none() {
+            let top = self.node_at((self.size.0 / 2.0, 4.0));
             let at = |n: NodeId| self.rect(n).map(|(r, _)| Hold { node: n, text: None, part: (self.scroll.1 - r.y0) / r.h().max(1.0), y: 0.0 });
-            self.top = self.node_at((self.size.0 / 2.0, 4.0)).and_then(at);
+            self.top = top.and_then(at);
         }
     }
 
@@ -811,12 +842,20 @@ impl Page {
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
     fn behind(&self) -> bool {
-        self.dirty || self.resheet || self.reflow || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
+        self.dirty || self.resheet || self.reflow || self.early == Early::Shown || self.repaint || !self.restyle.is_empty() || !self.stale.is_empty() || self.soft != (vec![], vec![]) || self.live.as_ref().is_some_and(|l| l.sheets) || self.motion.borrow().is_touched()
     }
 
     /// Przelicza stronę i ramki, które widać.
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         self.resize(viewport);
+        if self.is_long(loader) {
+            // The reader sees the start of the page at once, and all of it a moment later.
+            self.early = Early::Making;
+            self.relayout(viewport, fonts, loader);
+            if self.early == Early::Shown && self.height() > 1.5 * viewport.1 {
+                return self.complete(fonts, loader);
+            }
+        }
         self.relayout(viewport, fonts, loader);
         // The place from the address may come with a later part of the page or from a script. Whoever scrolls first gives up on it.
         if self.heading.take() == Some(self.scroll) {
@@ -829,7 +868,20 @@ impl Page {
             self.heading = self.scripts_loading().then_some(self.scroll);
         }
         loader.into_iter().for_each(|l| self.approach(l));
+        self.complete(fonts, loader);
         self.tend(fonts, loader);
+    }
+
+    /// Whether the first picture is worth making from the start of the page alone.
+    fn is_long(&self, loader: Option<&Loader>) -> bool {
+        let start = self.scroll == (0.0, 0.0) && self.url.fragment.is_none();
+        let first = !self.shown && self.view.is_none() && loader.is_some() && !self.nested();
+        first && start && self.doc.descendants(NodeId::ROOT).filter(|&n| self.doc.element_name(n).is_some()).nth(3 * START).is_some()
+    }
+
+    /// Whether the layout has only the start of the page, for the first picture.
+    pub fn is_early(&self) -> bool {
+        self.early == Early::Shown
     }
 
     /// Przelicza to, co się zmieniło, i zamawia obrazy, których strona naprawdę używa.
@@ -844,6 +896,7 @@ impl Page {
         let touched = self.motion.borrow_mut().take_touched();
         touched.into_iter().filter(|&n| n != NodeId::ROOT).for_each(|n| self.redo(n));
         self.prepare();
+        let making = self.early == Early::Making;
         let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
         if self.behind() {
             let start = Instant::now();
@@ -854,7 +907,10 @@ impl Page {
                 format!("layout{}, height {}: {}", if self.nested() { " of a frame" } else { "" }, self.height(), why.join(", "))
             });
         }
-        if marks {
+        if making {
+            // Nobody but the reader learns about this layout.
+            self.settle();
+        } else if marks {
             let fonts = &*self.own(fonts);
             self.move_rows(fonts);
             if let Some(n) = self.reveal.take() {
@@ -867,6 +923,16 @@ impl Page {
             self.films_laid();
             self.place_kids();
         }
+    }
+
+    /// Whether something that `load` waits for is still on its way.
+    pub(crate) fn awaits(&self) -> bool {
+        self.waiting > self.late.len()
+    }
+
+    /// Whether pictures with `loading=lazy` are on their way, here or in a frame.
+    pub fn fills_in(&self) -> bool {
+        !self.late.is_empty() || self.any_nook(|p| !p.late.is_empty())
     }
 
     /// Orders an image that the layout uses.
@@ -891,19 +957,17 @@ impl Page {
         let lazy = self.lazy.get_or_insert_with(|| {
             let nodes: HashSet<NodeId> = self.later.keys().filter_map(|k| self.assumed.get(k)).flat_map(|a| a.keys().copied()).collect();
             let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_)) && b.node.is_some_and(|n| nodes.contains(&n)));
-            let ids: HashSet<Id> = boxes.map(|(id, _)| id).collect();
-            let mut found = list.places(&ids);
-            ids.into_iter().map(|id| (id, found.remove(&id).unwrap_or_default())).collect()
+            boxes.map(|(id, _)| id).collect()
         });
-        let reached = |(id, place): &&(Id, rf_render::Place)| {
-            let b = &tree.boxes[*id];
+        let reached = |&&id: &&Id| {
+            let b = &tree.boxes[id];
             // A carousel moves its pictures with a transform.
-            let r = list.in_window(place, Rect::new(b.x, b.y, b.w, b.h), self.scroll);
+            let r = list.in_window(tree, id, self.scroll);
             let gap = |from: f32, len: f32, size: f32| (from - size).max(-from - len);
             // An image shown as its description has no place of its own.
             matches!(b.kind, Kind::Inline | Kind::Break) || gap(r.x0, r.w(), self.size.0).max(gap(r.y0, r.h(), self.size.1)) < near
         };
-        let close: HashSet<NodeId> = lazy.iter().filter(reached).filter_map(|(id, _)| tree.boxes[*id].node).collect();
+        let close: HashSet<NodeId> = lazy.iter().filter(reached).filter_map(|&id| tree.boxes[id].node).collect();
         if close.is_empty() {
             return;
         }
@@ -911,6 +975,7 @@ impl Page {
         let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| self.assumed.get(k).is_some_and(|a| a.keys().any(|n| close.contains(n)))).collect();
         for (key, url) in ready {
             if !self.images.contains_key(&key) {
+                self.late.insert(key.clone());
                 self.want(key, url, loader);
             }
         }
@@ -931,10 +996,11 @@ impl Page {
         if std::mem::take(&mut self.new_faces) || self.dirty {
             own.set_faces(fonts::faces(&self.slots.iter().filter_map(|s| s.sheet.clone()).collect::<Vec<_>>(), viewport));
         }
+        let asks = Asks::default();
         let assumed = RefCell::new(std::mem::take(&mut self.assumed));
         self.note_styles();
         let measures = self.font_version != own.version();
-        let whole = self.view.is_none() || self.dirty || self.reflow;
+        let whole = self.view.is_none() || self.dirty || self.reflow || self.early != Early::No;
         let old = self.view.take();
         self.clock.moving.clear();
         self.motion.borrow_mut().begin(self.dirty || measures);
@@ -962,30 +1028,11 @@ impl Page {
         if measures {
             cascade.fonts_changed();
         }
-        let wanted = RefCell::new(Vec::new());
         let doc = &self.doc;
-        let image = |src: &str| -> Option<Picture> {
-            let u = self.resolve(src)?;
-            let key = u.to_string();
-            match self.images.get(&key) {
-                Some(p) => p.clone(),
-                // A page of the interface has only the small pictures it carries.
-                None if loader.is_none() => nested(&key, fonts),
-                None => {
-                    wanted.borrow_mut().push((key, u));
-                    None
-                }
-            }
-        };
+        let bare = loader.is_none();
+        let image = |src: &str| self.image(src, fonts, bare, &asks);
         let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
-        // Everything but the content of an element may use a picture in ways that only a new list can show.
-        let grounds = RefCell::new(HashSet::new());
-        let ground = |src: &str| {
-            image(src).or_else(|| {
-                grounds.borrow_mut().extend(self.resolve(src).map(|u| u.to_string()));
-                None
-            })
-        };
+        let ground = |src: &str| self.ground(src, fonts, bare, &asks);
         let of_node = |n: NodeId| image(source(n)?.url);
         let note = |n: NodeId, ratio: f32| {
             if let Some(u) = source(n).and_then(|s| self.resolve(s.url)) {
@@ -1032,18 +1079,7 @@ impl Page {
                 None
             })
         };
-        let ordered = RefCell::new(Vec::new());
-        let sprites = |src: &str| {
-            let u = self.resolve(src).map(|u| Url { fragment: None, ..u }).filter(|u| u.scheme == "file" || u.origin() == *self.origin())?;
-            let key = u.to_string();
-            match self.sprites.get(&key) {
-                Some(s) => s.clone().flatten(),
-                None => {
-                    ordered.borrow_mut().push((key, u));
-                    None
-                }
-            }
-        };
+        let sprites = |src: &str| self.sprite(src, &asks);
         let outline = |n: Option<NodeId>, s: &Style, b: &rf_layout::Outlined| {
             if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
                 natural(n, Some(u));
@@ -1055,12 +1091,13 @@ impl Page {
         // Zmiana wewnątrz rysunku dotyczy tylko jego sceny, bo jego części nie mają pudełek.
         let drawn = |n: NodeId| doc.ns(n) == Some(Ns::Svg) && doc.parent(n).is_some_and(|p| doc.ns(p) == Some(Ns::Svg));
         let pick = |l: &[NodeId]| l.iter().copied().filter(|&n| !drawn(n)).collect::<HashSet<_>>();
-        let changes = Changes { nodes: pick(&[&self.restyle[..], &self.stale].concat()), deep: pick(&deep) };
+        let changes = Changes { nodes: pick(&[&self.restyle[..], &self.stale].concat()), deep: pick(&deep), looks: self.stale.is_empty() };
         let (old, mut kept) = old.unzip();
         let still = !whole && !measures && changes.nodes.is_empty() && changes.deep.is_empty();
+        let most = if self.early == Early::Making { START } else { usize::MAX };
         let mut drift = None;
         let mut rest = |tree: &mut Tree| self.breathe(tree, &mut kept, &mut drift);
-        let mut tree = if still { old } else { rf_layout::layout(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old.map(|tree| Old { tree, changes: Some(&changes).filter(|_| !whole && !measures), void: measures, rest: Some(&mut rest) })) };
+        let mut tree = if still { old } else { rf_layout::layout_start(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old.map(|tree| Old { tree, changes: Some(&changes).filter(|_| !whole && !measures), void: measures, rest: Some(&mut rest) }), most) };
         kept = kept.filter(|_| !measures);
         // The finished list stays as long as nothing but colours changes in the tree.
         let painted = tree.as_mut().and_then(|t| if still { Some(vec![]) } else { t.painted.take() });
@@ -1123,17 +1160,9 @@ impl Page {
             if let Some(list) = kept {
                 return (tree, list);
             }
-            let replaced = |id: Id| {
-                if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
-                    return ground(u);
-                }
-                let n = tree.boxes[id].node?;
-                let frame = || self.frame_key(n).map(Picture::Frame);
-                drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, || of_node(n))).or_else(|| of_node(n))
-            };
             let start = Instant::now();
-            let mut list = rf_render::build(&tree, &own, &ground, &replaced, &mut svg);
-            trace(Some(start), || format!("list of {} boxes", tree.boxes.len()));
+            let mut list = rf_render::arrange(&tree);
+            trace(Some(start), || format!("geometry of {} boxes", tree.boxes.len()));
             for i in 0..list.clips.len() {
                 if let Motion::Scroll(s) = &list.clips[i].motion
                     && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
@@ -1147,40 +1176,23 @@ impl Page {
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
         self.drawings = drawings;
+        if !settled {
+            self.grounds.clear();
+        }
         let mut behind = vec![];
         if let Some(Drift { lead, glide, moved, .. }) = drift {
             (self.lead, self.glide) = (lead, glide);
             behind = moved;
         }
-        let grounds = grounds.into_inner();
-        if settled { self.grounds.extend(grounds) } else { self.grounds = grounds }
         self.lazy = self.lazy.take().filter(|_| settled);
         (self.dirty, self.reflow, self.repaint) = (false, false, false);
+        self.early = if self.early == Early::Making { Early::Shown } else { Early::No };
         self.restyle.clear();
         self.stale.clear();
         self.forget.clear();
         // Where the reader has moved the areas inside the page during this layout.
         behind.into_iter().for_each(|(n, to)| _ = self.scroll_target(Some(n), to));
-        for (key, u) in ordered.into_inner() {
-            if let Some(l) = loader
-                && !self.sprites.contains_key(&key)
-            {
-                self.waiting += 1;
-                self.push(l, Job::Image(u, Credentials::of(None)));
-                self.sprites.insert(key, None);
-            }
-        }
-        for (key, u) in wanted.into_inner() {
-            if let Some(l) = loader
-                && !self.images.contains_key(&key)
-            {
-                if self.assumed.get(&key).is_some_and(|a| a.keys().all(|&n| self.lazy(n, "img"))) {
-                    self.later.insert(key, u);
-                } else {
-                    self.want(key, u, l);
-                }
-            }
-        }
+        self.order(asks, loader);
         if let Some(l) = loader {
             self.request_fonts(&own, l);
         }
@@ -1192,6 +1204,114 @@ impl Page {
             && let Some((y, tall)) = h.text.and_then(|p| self.row_of(p)).or_else(|| self.rect(h.node).map(|(r, _)| (r.y0, r.h())))
         {
             self.scroll_to((self.scroll.0, y + h.part * tall - h.y));
+        }
+    }
+
+    /// Makes the paint commands, unless they are there. Every frame and every search under the mouse starts here, while scripts
+    /// that only ask for positions never pay for it.
+    pub(crate) fn complete(&mut self, fonts: &Fonts, loader: Option<&Loader>) {
+        let window = Rect::new(self.scroll.0, self.scroll.1, self.size.0, self.size.1);
+        // While the page is being laid out, its cascade is away and only what is ready can be shown.
+        if self.cascade.is_none() || self.view.as_ref().is_none_or(|v| v.1.covers(&window)) {
+            return;
+        }
+        let (Some((tree, mut list)), Some(mut cascade)) = (self.view.take(), self.cascade.take()) else { return };
+        let (own, asks, start) = (self.own(fonts), Asks::default(), Instant::now());
+        let doc = &self.doc;
+        let bare = loader.is_none();
+        let ground = |src: &str| self.ground(src, fonts, bare, &asks);
+        let replaced = |id: Id| {
+            if let Some([Content::Url(u)]) = tree.boxes[id].style.content.as_deref() {
+                return ground(u);
+            }
+            let n = tree.boxes[id].node?;
+            let of_node = || self.image(rf_css::picture::choose(doc, n, self.size, 1.0)?.url, fonts, bare, &asks);
+            let frame = || self.frame_key(n).map(Picture::Frame);
+            self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
+        };
+        let known = cascade.known.take();
+        let sprites = |src: &str| self.sprite(src, &asks);
+        let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground);
+        svg.sprites = &sprites;
+        list.fill(&tree, &window, &own, &ground, &replaced, &mut svg);
+        cascade.known = known;
+        // Nothing has scrolled since the last time, so whoever needed another layout for it has asked already.
+        list.settle(&window);
+        trace(Some(start), || format!("commands for {} boxes", tree.boxes.len()));
+        (self.view, self.cascade) = (Some((tree, list)), Some(cascade));
+        self.order(asks, loader);
+        // A clip made of letters is seen here for the first time.
+        if let Some(l) = loader {
+            self.request_fonts(&own, l);
+        }
+    }
+
+    /// [`Page::complete`] outside a frame.
+    pub(crate) fn completed(&mut self) {
+        if let Some(fonts) = self.fonts.clone() {
+            let loader = self.nest().map(|n| n.loader.clone());
+            self.complete(&fonts, loader.as_ref());
+        }
+    }
+
+    /// A picture of the page. The missing ones are noted down.
+    fn image(&self, src: &str, fonts: &Fonts, bare: bool, asks: &Asks) -> Option<Picture> {
+        let u = self.resolve(src)?;
+        let key = u.to_string();
+        match self.images.get(&key) {
+            Some(p) => p.clone(),
+            // A page of the interface has only the small pictures it carries.
+            None if bare => nested(&key, fonts),
+            None => {
+                asks.wanted.borrow_mut().push((key, u));
+                None
+            }
+        }
+    }
+
+    /// Everything but the content of an element may use a picture in ways that only new commands can show.
+    fn ground(&self, src: &str, fonts: &Fonts, bare: bool, asks: &Asks) -> Option<Picture> {
+        self.image(src, fonts, bare, asks).or_else(|| {
+            asks.grounds.borrow_mut().extend(self.resolve(src).map(|u| u.to_string()));
+            None
+        })
+    }
+
+    /// A file with shapes for `<use>`, from the same server only. A missing one is noted down.
+    fn sprite(&self, src: &str, asks: &Asks) -> Option<Rc<rf_svg::Sprite>> {
+        let u = self.resolve(src).map(|u| Url { fragment: None, ..u }).filter(|u| u.scheme == "file" || u.origin() == *self.origin())?;
+        let key = u.to_string();
+        match self.sprites.get(&key) {
+            Some(s) => s.clone().flatten(),
+            None => {
+                asks.sprites.borrow_mut().push((key, u));
+                None
+            }
+        }
+    }
+
+    /// Orders the pictures that were missing.
+    fn order(&mut self, asks: Asks, loader: Option<&Loader>) {
+        self.grounds.extend(asks.grounds.into_inner());
+        for (key, u) in asks.sprites.into_inner() {
+            if let Some(l) = loader
+                && !self.sprites.contains_key(&key)
+            {
+                self.waiting += 1;
+                self.push(l, Job::Image(u, Credentials::of(None)));
+                self.sprites.insert(key, None);
+            }
+        }
+        for (key, u) in asks.wanted.into_inner() {
+            if let Some(l) = loader
+                && !self.images.contains_key(&key)
+            {
+                if self.assumed.get(&key).is_some_and(|a| a.keys().all(|&n| self.lazy(n, "img"))) {
+                    self.later.insert(key, u);
+                } else {
+                    self.want(key, u, l);
+                }
+            }
         }
     }
 
@@ -1240,7 +1360,7 @@ impl Page {
         let nodes: HashSet<NodeId> = self.assumed.iter().filter(|(k, _)| matches!(self.images.get(*k), None | Some(None))).flat_map(|(_, a)| a.keys().copied()).collect();
         let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| b.kind == Kind::Replaced && b.node.is_some_and(|n| nodes.contains(&n)));
         let seen = |id: Id, b: &rf_layout::Box| {
-            let moved = list.clips[list.clip_of(id) as usize].total;
+            let moved = list.clips[list.clip_of(tree, id) as usize].total;
             let r = Rect::new(b.x + moved.0 - self.scroll.0, b.y + moved.1 - self.scroll.1, b.w, b.h);
             !r.and(&Rect::new(0.0, 0.0, self.size.0, self.size.1)).is_empty()
         };
@@ -1320,6 +1440,9 @@ impl Page {
         if self.view.is_none() {
             return frame.blank();
         }
+        // A script in the middle of its work may have laid the page out without an update.
+        self.complete(fonts, loader);
+        self.each_kid(|p| p.complete(fonts, loader));
         let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         // Once the page has loaded, a frame decodes a million pixels itself, about 10 ms of work, so a jump shows a complete page. A big
         // picture takes up to half a second: it is ordered ahead, and when the reader is faster, it comes when it is ready.
@@ -1412,7 +1535,7 @@ impl Page {
             self.repaint = true;
             let spot = self.texts().into_iter().find(|&t| self.view.as_ref().is_some_and(|v| v.0.boxes[t].node == Some(p.node))).and_then(|t| self.spot(t, p.at as u32));
             if let Some((r, id)) = spot {
-                let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
+                let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(&v.0, id));
                 self.bring(id, clip, r, [Fit::Near(0.0), Fit::Center]);
             }
             return;

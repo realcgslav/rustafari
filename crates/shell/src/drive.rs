@@ -200,7 +200,7 @@ impl Driver {
             ride.borrow_mut().late.extend(moves);
             let wait = match &hand {
                 Hand::Wheel(_) => b.glancing() && !b.can_glance(),
-                Hand::Key(_) => b.glancing(),
+                Hand::Key(k) => b.glancing() && !b.can_glance_key(k),
                 Hand::Text(_) => false,
             };
             if wait {
@@ -224,7 +224,8 @@ impl Driver {
                     }
                 }
             }
-            if !b.needs_draw() {
+            let queued = matches!(hand, Hand::Key(_)) && b.in_script();
+            if !b.needs_draw() && !queued {
                 // The page has come to its end, and nobody waits for a picture that is the same.
                 if !moves.is_empty() {
                     rf_net::trace(None, || "shown".into());
@@ -234,6 +235,9 @@ impl Driver {
             }
             // Whichever frame comes first shows them, also one in the middle of the scripts below.
             ride.borrow_mut().moved.extend(moves.into_iter().filter(|_| !letters));
+            if !b.needs_draw() {
+                return;
+            }
             rf_net::trace(None, || if b.glancing() { "frame in a layout" } else if b.in_script() { "frame in a script" } else { "frame" }.into());
             b.animate();
             let ride = &mut *ride.borrow_mut();

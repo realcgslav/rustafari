@@ -48,7 +48,7 @@ pub(crate) fn plain(tree: &Tree, s: &Style, f: &Frag) -> Option<Span> {
 
 impl Builder<'_> {
     fn decorates(&self, id: Id, text: Id) -> bool {
-        std::iter::successors(self.decorated[text], |d| self.outer_line.get(d).copied()).any(|d| d == id)
+        self.list.plan.lines_of(text).any(|d| d == id)
     }
 
     /// Odcinki tekstu bez odstępów. Sąsiednie litery są jednym odcinkiem.

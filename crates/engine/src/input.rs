@@ -136,13 +136,20 @@ fn axis(p: (f32, f32), i: usize) -> f32 {
 impl Page {
     // --- Wskaźnik ---
 
-    pub(crate) fn hit(&self, at: (f32, f32)) -> Option<Hit> {
+    pub(crate) fn hit(&mut self, at: (f32, f32)) -> Option<Hit> {
+        // What can be hit is known only together with the paint commands.
+        self.completed();
+        self.hit_ready(at)
+    }
+
+    /// The same among what is ready to be painted.
+    pub(crate) fn hit_ready(&self, at: (f32, f32)) -> Option<Hit> {
         let (tree, list) = self.view.as_ref()?;
         list.hit(tree, at, self.scroll)
     }
 
     /// Element pod punktem okna strony.
-    pub fn node_at(&self, at: (f32, f32)) -> Option<NodeId> {
+    pub fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
         let hit = self.hit(at)?;
         let (tree, _) = self.view.as_ref()?;
         let node = tree.boxes[hit.id].node.or_else(|| {
@@ -189,13 +196,15 @@ impl Page {
         if let (Some(drag), Some(at)) = (self.drag, at) {
             let old = self.state.hover;
             if self.scripted() {
-                self.set_hover(self.node_at(at));
+                let n = self.node_at(at);
+                self.set_hover(n);
             }
             self.tell_move(old, new);
             return self.dragged(drag, at);
         }
         let old = self.state.hover;
-        self.set_hover(at.and_then(|p| self.node_at(p)));
+        let n = at.and_then(|p| self.node_at(p));
+        self.set_hover(n);
         self.tell_move(old, new);
         self.film_pointed();
         self.outdated()
@@ -269,7 +278,7 @@ impl Page {
         while tree.boxes[id].lines.is_empty() {
             id = *tree.boxes[id].children.first()?;
         }
-        let t = list.clips[list.clip_of_lines(id) as usize].total;
+        let t = list.clips[list.clip_of_lines(tree, id) as usize].total;
         Some((at.0 + self.scroll.0 - t.0, at.1 + self.scroll.1 - t.1))
     }
 
@@ -382,7 +391,8 @@ impl Page {
         if self.press_kid(at, |p, at| p.press_middle(at)).is_some() {
             return;
         }
-        self.set_active(self.node_at(at));
+        let n = self.node_at(at);
+        self.set_active(n);
         self.tell_press(self.state.active, at, 1, Mods::default(), true);
     }
 
@@ -440,7 +450,7 @@ impl Page {
     }
 
     /// Kształt wskaźnika nad ostatnim położeniem myszy.
-    pub fn cursor(&self) -> Cursor {
+    pub fn cursor(&mut self) -> Cursor {
         let Some(at) = self.mouse else { return Cursor::Default };
         if let Some(c) = self.cursor_kid() {
             return c;
@@ -1032,16 +1042,16 @@ impl Page {
         matches!(self.drag, Some(Drag::Bar { .. }))
     }
 
-    pub fn on_bar(&self, at: (f32, f32)) -> bool {
+    pub fn on_bar(&mut self, at: (f32, f32)) -> bool {
         self.bar_at(at).is_some()
     }
 
     /// Suwak pod wskaźnikiem. Pudełko zakryte innym elementem nie oddaje swojego.
-    fn bar_at(&self, at: (f32, f32)) -> Option<Bar> {
-        let (tree, list) = self.view.as_ref()?;
+    fn bar_at(&mut self, at: (f32, f32)) -> Option<Bar> {
         let bar = self.all_bars().into_iter().find(|b| b.track.holds(at))?;
         let Some(n) = bar.target else { return Some(bar) };
         let hit = self.hit(at)?;
+        let (tree, list) = self.view.as_ref()?;
         let mut clip = hit.clip as usize;
         let mut inside = tree.boxes[hit.id].node == Some(n);
         while clip != 0 && !inside {
@@ -1092,6 +1102,7 @@ impl Page {
         if self.habits.wheel {
             return true;
         }
+        self.completed();
         let target = self.scroller_at(at, dx, dy);
         let (dx, dy) = if target.is_none() && !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
         self.glide_by(target, dx, dy);
@@ -1109,8 +1120,9 @@ impl Page {
     }
 
     /// The innermost area under the point that can still move in the given direction. `None` means the page itself.
+    /// It looks only at what is ready to be painted: call `completed` first, unless the page is just being laid out.
     pub(crate) fn scroller_at(&self, at: (f32, f32), dx: f32, dy: f32) -> Option<NodeId> {
-        let mut clip = self.hit(at).map_or(0, |h| {
+        let mut clip = self.hit_ready(at).map_or(0, |h| {
             // Puste miejsce w przewijanym pudełku należy do niego, a nie do obszaru, w którym ono leży.
             let own = |c: &rf_render::Clip| matches!(&c.motion, Motion::Scroll(s) if s.id == h.id);
             self.view.as_ref().and_then(|v| v.1.clips.iter().position(own)).map_or(h.clip, |i| i as u32)
@@ -1137,6 +1149,7 @@ impl Page {
         if self.wheel_kid(at, |p, at| p.fling(at, v)) {
             return true;
         }
+        self.completed();
         let target = self.scroller_at(at, v.0, v.1);
         let v = if target.is_none() && !wide(self.reader_room()[1]) { self.along(v.0, v.1) } else { v };
         let (from, room) = (self.offset(target), self.reader_room());

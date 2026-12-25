@@ -424,7 +424,8 @@ impl Vm {
     }
     /// Overwrites the value of an existing writable property.
     fn write_own(&mut self, o: ObjId, key: PropKey, loc: Loc, v: Value) -> JsResult<bool> {
-        let ob = &mut self.heap.objs[o.0];
+        let known = self.heap.stored(o, v);
+        let ob = self.heap.objs.open(known);
         match loc {
             Loc::Slot(s) => ob.slots[s as usize] = v,
             Loc::Elem(i) => match &mut ob.kind {
@@ -458,7 +459,8 @@ impl Vm {
             Kind::Array(_) | Kind::SlowArray(_) => self.array_index(key),
             _ => key.as_index(),
         };
-        let ob = &mut self.heap.objs[o.0];
+        let known = self.heap.stored(o, v);
+        let ob = self.heap.objs.open(known);
         if ob.flags & Obj::EXTENSIBLE == 0 {
             return Ok(false);
         }
@@ -545,7 +547,7 @@ impl Vm {
     }
     /// Changes the length of an array; `false` when an element that can't be deleted stood in the way.
     pub(crate) fn set_array_len(&mut self, o: ObjId, n: u32) -> bool {
-        let ob = &mut self.heap.objs[o.0];
+        let ob = self.heap.store(o, Value::UNDEFINED);
         if self_len(&ob.kind) == n {
             return true;
         }
@@ -801,7 +803,7 @@ impl Vm {
         }
         match p.loc {
             Loc::Slot(s) => self.heap.remove_prop(o, s),
-            Loc::Elem(i) => match &mut self.heap.objs[o.0].kind {
+            Loc::Elem(i) => match &mut self.heap.store(o, Value::EMPTY).kind {
                 Kind::Array(a) => a[i as usize] = Value::EMPTY,
                 Kind::Arguments(a) => {
                     a.elems[i as usize] = Value::EMPTY;
@@ -996,7 +998,6 @@ impl Vm {
                 (t.func.length as i32, t.name, 0, p, c.realm)
             }
             Kind::Native(n) => (n.len as i32, n.name, n.prefix, 0, n.realm),
-            Kind::NativeWith(n) => (n.n.len as i32, n.n.name, n.n.prefix, 0, n.n.realm),
             Kind::HostFn(n) => (n.n.len as i32, n.n.name, n.n.prefix, 0, n.n.realm),
             _ => return,
         };
@@ -1152,7 +1153,6 @@ impl Vm {
             f = match &self.heap.objs[f.0].kind {
                 Kind::Function(c) => return Ok(c.realm as usize),
                 Kind::Native(n) => return Ok(n.realm as usize),
-                Kind::NativeWith(n) => return Ok(n.n.realm as usize),
                 Kind::HostFn(n) => return Ok(n.n.realm as usize),
                 Kind::Bound(b) => b.target,
                 Kind::Proxy(p) => {
@@ -1168,7 +1168,7 @@ impl Vm {
     pub(crate) fn is_callable(&self, v: Value) -> bool {
         let Some(o) = v.as_obj() else { return false };
         match &self.heap.objs[o.0].kind {
-            Kind::Function(_) | Kind::Native(_) | Kind::NativeWith(_) | Kind::HostFn(_) | Kind::Bound(_) => true,
+            Kind::Function(_) | Kind::Native(_) | Kind::HostFn(_) | Kind::Bound(_) => true,
             Kind::Proxy(p) => p.callable,
             _ => false,
         }
@@ -1179,7 +1179,6 @@ impl Vm {
             match &self.heap.objs[o.0].kind {
                 Kind::Function(c) => return is_ctor_kind(&c.tpl),
                 Kind::Native(n) => return n.ctor,
-                Kind::NativeWith(n) => return n.n.ctor,
                 Kind::HostFn(n) => return n.n.ctor,
                 Kind::Bound(b) => o = b.target,
                 Kind::Proxy(p) => return p.ctor,
@@ -1202,9 +1201,24 @@ impl Vm {
             }
         }
     }
+    /// Whether an object without own properties has the given prototype, and nobody has touched what decides about the
+    /// class of its descendants: `constructor` and `Symbol.species`.
+    pub(crate) fn ordinary_species(&self, o: ObjId, proto: I, ctor: I, getter: I) -> bool {
+        let r = &self.realms[self.realm];
+        let (p, c) = (r.intr[proto as usize], r.intr[ctor as usize]);
+        if !self.heap.is_bare(self.heap.objs[o.0].shape, p) {
+            return false;
+        }
+        let p = &self.heap.objs[p.0];
+        self.heap.find(p.shape, atoms::constructor).is_some_and(|(i, _)| p.slots[i as usize] == c.into())
+            && self.getter_of(c, atoms::sym_species) == Some(r.intr[getter as usize])
+    }
     /// The constructor of the species, independent of `new.target` ([[SpeciesConstructor]]).
     pub(crate) fn species(&mut self, o: ObjId, default: I) -> JsResult<ObjId> {
         let def = self.intr(default);
+        if matches!(default, I::Promise) && self.ordinary_species(o, I::PromiseProto, I::Promise, I::PromiseSpecies) {
+            return Ok(def);
+        }
         let c = self.get(o, atoms::constructor)?;
         if c.is_undefined() {
             return Ok(def);

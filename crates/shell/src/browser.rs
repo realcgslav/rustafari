@@ -1650,6 +1650,11 @@ impl Browser {
         self.held(self.at) && self.focus == Focus::Page && self.popup.as_ref().is_none_or(Popup::is_of_page)
     }
 
+    /// Whether the key can be taken even during a layout: it scrolls, or it waits for the page and not for the browser.
+    pub fn can_glance_key(&self, key: &Key) -> bool {
+        self.keys_wait() && !self.is_shortcut(key)
+    }
+
     /// Repeats an action after the script, with the mouse where it was.
     fn redo(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
         let was = (self.mouse, self.mods);
@@ -1714,9 +1719,10 @@ impl Browser {
     }
 
     /// What the button or the tab under the mouse is: its name, something quieter, and where it begins.
-    fn tip_text(&self) -> Option<(String, String, f32)> {
+    fn tip_text(&mut self) -> Option<(String, String, f32)> {
+        let over = self.bar.as_mut()?.page.node_at(self.mouse);
         let p = &self.bar.as_ref()?.page;
-        let mut id = if self.focus == Focus::Bar { &*self.ring } else { p.node_at(self.mouse).and_then(|n| p.id_of(n))? };
+        let mut id = if self.focus == Focus::Bar { &*self.ring } else { over.and_then(|n| p.id_of(n))? };
         let named = |name: &str, keys: &str| Some((name.to_owned(), keys.to_owned()));
         let tab = id.strip_prefix('t').and_then(|s| s.parse::<u64>().ok()).and_then(|id| self.tabs.iter().find(|t| t.id == id));
         let (text, more) = match id {
@@ -1748,12 +1754,13 @@ impl Browser {
             return;
         }
         let (size, top, zoom) = (self.size, self.top(), self.tab().zoom);
+        let named = self.tip.1 || self.focus == Focus::Bar && self.popup.is_none();
+        let tip = if named { self.tip_text() } else { None };
         let page = self.tabs[self.at].page.as_ref();
         let link = || page.filter(|_| self.popup.is_none()).and_then(Page::hovered_link).map(|u| u.to_string());
         let old = self.status.as_ref().map(|o| (o.html.clone(), o.rect));
         let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link).map(|t| (t, String::new(), None));
-        let tip = || self.tip_text().filter(|_| self.tip.1 || self.focus == Focus::Bar && self.popup.is_none()).map(|(text, more, x)| (text, more, Some(x)));
-        if let Some((text, more, under)) = text.or_else(tip) {
+        if let Some((text, more, under)) = text.or(tip.map(|(text, more, x)| (text, more, Some(x)))) {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
             let width = |s: &str| if s.is_empty() { 0.0 } else { self.fonts.width(s, &spec) + 8.0 };
             let w = (width(&text) + width(&more) + 13.0).min(size.0 * 0.6).ceil();
@@ -2595,7 +2602,7 @@ impl Browser {
                 // In the middle of a script only the finished layout can be shown.
                 if held { p.look_ahead(&self.loader) } else { p.update(view, &self.fonts, Some(&self.loader)) }
                 // After a change of the layout, another element may lie under the still mouse.
-                if moved && self.rest.is_none() && p.moved_again() {
+                if moved && !p.is_early() && self.rest.is_none() && p.moved_again() {
                     p.update(view, &self.fonts, Some(&self.loader));
                 }
                 p.paint(k * zoom, &self.fonts, &mut self.glyphs, body, Some(&self.loader));
@@ -2717,7 +2724,7 @@ impl Browser {
     /// Whether the current tab has finished loading.
     pub fn idle(&self) -> bool {
         let t = self.tab();
-        let busy = t.page.as_ref().is_some_and(Page::fetching) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
+        let busy = t.page.as_ref().is_some_and(|p| p.fetching() || p.fills_in()) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
         // A page's timers and requests may never end, so we wait for them only a moment.
         self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
     }

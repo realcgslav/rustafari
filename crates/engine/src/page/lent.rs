@@ -8,7 +8,7 @@ use super::{Glide, Page, live::Stage};
 use crate::{Key, Mods};
 use rf_dom::NodeId;
 use rf_layout::Tree;
-use rf_render::List;
+use rf_render::{List, Rect};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -37,6 +37,8 @@ pub(crate) struct Habits {
     pub wheel: bool,
     /// Keys that it left to the browser, and that scrolled.
     pub free: Vec<Key>,
+    /// Keys write, or choose from something. Only a still needs to be told, because it doesn't know the focus.
+    pub busy: bool,
     /// Nobody listens for keys at all.
     deaf: bool,
 }
@@ -63,7 +65,10 @@ impl Page {
     /// Lets the reader move the page while its boxes are being built. The page itself is in the middle of a change, so what goes
     /// to the window is a still: the finished layout and nothing else. It can be moved and painted.
     pub(super) fn breathe(&self, tree: &mut Tree, list: &mut Option<List>, drift: &mut Option<Drift>) {
-        if list.is_none() || self.nested() {
+        let lead = drift.as_ref().map_or(self.lead, |d| d.lead);
+        // The commands can't be made in the middle of a layout, so a list that lacks them, or nearly ends here, isn't shown.
+        let window = Rect::new(self.scroll.0 + lead.0, self.scroll.1 + lead.1, self.size.0, self.size.1);
+        if list.as_ref().is_none_or(|l| !l.covers(&window)) || self.nested() {
             return;
         }
         let Some(frames) = self.still_frames() else { return };
@@ -71,7 +76,7 @@ impl Page {
             drift.take().unwrap_or_else(|| Drift { lead: self.lead, glide: self.glide, offsets: self.offsets.clone(), moved: vec![] });
         let view = list.take().map(|l| (std::mem::take(tree), l));
         let (marks, waiting) = (self.marks.clone(), self.waiting);
-        let habits = Habits { wheel: self.habits.wheel, ..Habits::default() };
+        let habits = Habits { busy: self.keys_busy(), ..self.habits.clone() };
         let mut still = Page { still: true, id: self.id, view, size: self.size, scroll: self.scroll, loupe: self.loupe, lead, glide, offsets, habits, marks, waiting, frames, ..Page::empty() };
         moved.iter().for_each(|&(n, to)| _ = still.scroll_target(Some(n), to));
         STILL.set(Some(still));
@@ -95,14 +100,17 @@ impl Page {
         !self.frame_scrolls(at) && [-1.0, 1.0].iter().all(|&d| self.scroller_at(at, d, d).is_none())
     }
 
+    /// Whether something on the page has the keys for itself.
+    fn keys_busy(&self) -> bool {
+        let plain = |n: NodeId| (self.doc.is_html(n, "a") || self.doc.is_html(n, "body")) && self.doc.editing_host(n).is_none();
+        self.habits.busy || self.state.full.is_some() || self.edit.is_some() || !self.state.focus.is_none_or(plain)
+    }
+
     /// Scrolls with a key in the middle of the page's own script. `false` when the key may mean something else there, so it has
     /// to wait. A key that has scrolled goes to `hear_key` after the script.
     pub fn key_ahead(&mut self, key: &Key, mods: Mods) -> bool {
-        let plain = |n: NodeId| self.doc.is_html(n, "a") || self.doc.is_html(n, "body");
         let known = self.habits.deaf || self.habits.free.contains(key);
-        known && !mods.ctrl && !mods.alt && !(mods.shift && self.selection.is_some()) && self.state.full.is_none() && self.edit.is_none()
-            && self.state.focus.is_none_or(|n| plain(n) && self.doc.editing_host(n).is_none())
-            && self.scroll_key(key, mods)
+        known && !mods.ctrl && !mods.alt && !(mods.shift && (self.still || self.selection.is_some())) && !self.keys_busy() && self.scroll_key(key, mods)
     }
 
     /// Tells the page about a key that has scrolled it already.

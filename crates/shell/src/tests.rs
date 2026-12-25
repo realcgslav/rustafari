@@ -190,11 +190,14 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if path == "/line" {
                         return echo(r, &key, "");
                     }
-                    if path == "/wolna" {
+                    if path == "/wolna" || path.starts_with("/slow/") {
                         std::thread::sleep(Duration::from_millis(400));
                     }
                     let html: Vec<u8> = match path.as_str() {
                         p if p.starts_with("/obraz/") => picture(&p[7..]),
+                        p if p.starts_with("/slow/") => picture(&p[6..]),
+                        "/late" => late_picture("/slow/1", "/obraz/2").into(),
+                        "/late-drawing" => late_picture("/icons.svg", "/slow/2").into(),
                         "/galeria" => {
                             let list: String = (0..40).map(|i| format!("<img src=/obraz/{i} style='display:block;width:300px;height:300px;margin-bottom:200px'>")).collect();
                             format!("<!doctype html><title>Galeria</title><style>body{{margin:0}}</style>{list}<img src=/obraz/zly width=9 height=9>").into()
@@ -280,6 +283,12 @@ fn echo(mut r: BufReader<std::net::TcpStream>, key: &str, more: &str) {
         data.iter_mut().zip(head[2..].iter().cycle()).for_each(|(b, m)| *b ^= m);
         let _ = r.get_mut().write_all(&[&[head[0], data.len() as u8], &data[..]].concat());
     }
+}
+
+/// A page that writes down the order in which a lazy picture, an ordinary one and the page itself have loaded.
+fn late_picture(lazy: &str, plain: &str) -> String {
+    format!("<!doctype html><script>const log = []; onload = () => log.push('page')</script>\
+        <img loading=lazy src={lazy} width=50 height=50 onload=\"log.push('lazy')\"><img src={plain} width=50 height=50 onload=\"log.push('plain')\">")
 }
 
 /// A PNG picture of 600 by 600 whose colour comes from its number. Any other name gives a file cut in half.
@@ -632,7 +641,7 @@ fn the_reader_scrolls_during_a_layout() {
     run(&mut d, "wait");
     let green = |px: &[u32], w: usize, x: usize| px.iter().skip(x).step_by(w).filter(|&&c| c & 0x00FF_FFFF == 0x0000_FF00).count();
     // The mouse is over the page, then over an area that scrolls by itself, then over the frame, which has nowhere to scroll.
-    for (at, inside) in [((700.0, 400.0), false), ((100.0, 300.0), true), ((450.0, 200.0), false)] {
+    for (at, inside, key) in [((700.0, 400.0), false, false), ((100.0, 300.0), true, false), ((450.0, 200.0), false, false), ((700.0, 400.0), false, true)] {
         run(&mut d, &format!("js scrollTo(0, 0)\nmove {} {}", at.0, at.1));
         let seen = Rc::new(RefCell::new((0, 0, vec![])));
         let (out, waiting) = (seen.clone(), d.browser.meanwhile.waiting.clone());
@@ -647,7 +656,15 @@ fn the_reader_scrolls_during_a_layout() {
             if *layouts % 8 != 0 {
                 return;
             }
-            b.wheel(0.0, 2.0, *layouts % 16 != 0);
+            if key {
+                assert!(b.can_glance_key(&rf_engine::Key::Down) && !b.can_glance_key(&rf_engine::Key::Text("F5".into())));
+                // Once, so that the frame stays in the window.
+                if *layouts == 8 {
+                    b.key(rf_engine::Key::Down);
+                }
+            } else {
+                b.wheel(0.0, 2.0, *layouts % 16 != 0);
+            }
             let (w, h) = b.pixels();
             let mut px = vec![0; w * h];
             b.draw(&mut px, 0);
@@ -1716,6 +1733,15 @@ fn icons_can_be_seen_on_the_bar() {
     assert!(!ui::lost(&black, &fonts));
     assert!(ui::lost(&svg("<circle cx='8' cy='8' r='7' fill='#fff'/>"), &fonts));
     assert!(!ui::lost(&svg("<rect width='16' height='16' fill='#fff'/><circle cx='8' cy='8' r='5' fill='#f60'/>"), &fonts));
+}
+
+#[test]
+fn load_waits_for_ordinary_pictures_only() {
+    for (path, order) in [("/late", "plain,page,lazy"), ("/late-drawing", "lazy,plain,page")] {
+        let (mut d, ..) = open(path);
+        run(&mut d, "watch 1");
+        assert_eq!(run(&mut d, "js log.join()"), order, "{path}");
+    }
 }
 
 #[test]

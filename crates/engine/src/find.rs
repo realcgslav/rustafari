@@ -54,7 +54,7 @@ impl Page {
         self.find.at = (self.find.at as isize + step).rem_euclid(n as isize) as usize;
         let start = self.find.hits[self.find.at][0];
         if let Some((r, id)) = self.spot(start.owner, start.from) {
-            let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
+            let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(&v.0, id));
             self.glide = None;
             self.bring(id, clip, r, [Fit::Near(0.0), Fit::Near(self.size.1 * 0.3)]);
         }
