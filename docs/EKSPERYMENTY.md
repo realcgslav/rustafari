@@ -2659,7 +2659,7 @@ A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although
 
 Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The two are not quite the same work: our figures include the plan of the list, and Chromium's are its counters of layout and style. What we have left per letter is mostly walks over all boxes to find a few. The menu that appears still takes the usual way, up to 49 ms, because the element around it gets a new child.
 
-**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The last search went through 3,600 documents of 30 to 40 rounds each without a difference; an earlier one of the same size had missed two of the faults below. On the way there were, among others:
+**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. SEARCHLINE On the way there were, among others:
 
 - `display: none` taken for a new colour. The quick way for colours put the old `display` into the new style before comparing, so a menu that closed stayed open. That was possible before on pages with vertical text; the new code would have brought it to all pages.
 - A `::first-letter` that goes away leaves no trace in the new style.
@@ -2667,6 +2667,17 @@ Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The tw
 - Lines between columns get their colour from the layout, so a new `currentColor` didn't reach them. WPT found this one (two tests), not the random changes: they didn't compare those colours, and now they do.
 - A block with `text-box: trim-both` cuts the last line even deep inside an element of a fixed size. It showed only in the last search, once in 900 documents.
 - `<img style="display: contents">` and controls were still drawn. By the specification nothing is left of them.
+
+A search on other seeds, run before the merge, still found two differences, so 3,600 documents were too few:
+
+- Two changes at once, one of which stayed in its element while the other turned out to need the whole page. The first was then already in the tree, the new tree came out equal to it, and equal means that only colours are to be repainted. What had changed was never painted. It depended on the random order of a set, so the same seed failed in 25 of 60 runs. The order is now fixed, and a tree changed halfway counts as different.
+- An element that moved into a `@container` kept the old styles inside. That was the test, on main too: it said of the moved element that what is in it stays as it was, while the browser has always looked at all of it again. The browser's own test now has such a move.
+
+While these were checked, a third one turned up, once in 14,000 documents: an element whose `::after` appeared was taken for one that already had it, because a child with `display: contents` had the same one, and what such a child generates lies in the parent's box.
+
+A fourth, on main too, came after about 24,000: the width of a box with `column-span: all` goes past the boxes around it to the container of the columns. Such a box in between remembered its own width but not the one passed on, so whoever measured the container again lost it. Now it isn't remembered there, and the special care that joining two trees took of such boxes is gone.
+
+The pixel test used to compare the list only after a change inside an element. Now it does so after changes of colours alone too, and that showed a fault main has had all along: a `<body>` that got its first background between the plan of the list and its commands left the page white.
 
 **The first whole layout** of the same article (saved without scripts and pictures, loaded four times): 12.71 to 12.84 billion instructions before, 11.13 to 11.14 after, for the whole program, so 12.5 % fewer.
 
