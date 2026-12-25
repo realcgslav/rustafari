@@ -42,7 +42,8 @@
   });
   class WorkerNavigator { constructor(key) { only(key); } }
   const page = Object.getOwnPropertyDescriptors($.use('Navigator').prototype);
-  for (const k of ['userAgent', 'appVersion', 'appName', 'appCodeName', 'product', 'platform', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'permissions', 'locks', 'storage']) Object.defineProperty(WorkerNavigator.prototype, k, page[k]);
+  // An open connection gets no `locks` and no `storage`, here as in a page.
+  for (const k of ['userAgent', 'appVersion', 'appName', 'appCodeName', 'product', 'platform', 'language', 'languages', 'onLine', 'hardwareConcurrency', 'deviceMemory', 'permissions', 'locks', 'storage']) if (page[k]) Object.defineProperty(WorkerNavigator.prototype, k, page[k]);
 
   class FileReaderSync {
     readAsArrayBuffer(b) { return $.use('blobBytes')(b).slice().buffer; }
