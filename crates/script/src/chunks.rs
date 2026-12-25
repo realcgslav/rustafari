@@ -64,7 +64,7 @@ Lock LockManager Scheduler scheduler",
         "clipboard geolocation mediaDevices permissions storage userActivation locks windowOf"
     ),
     chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports state"),
-    chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
+    chunk!("worker.js", "Worker SharedWorker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
     chunk!("idb.js", "indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory", ""),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),

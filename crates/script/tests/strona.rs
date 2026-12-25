@@ -588,3 +588,48 @@ fn the_old_interface_of_performance() {
     let ask = "[performance.navigation instanceof PerformanceNavigation, performance.navigation.type === PerformanceNavigation.TYPE_NAVIGATE, PerformanceNavigation.TYPE_BACK_FORWARD, performance.timing instanceof PerformanceTiming, performance.timing.navigationStart > 1e12, Object.keys(performance.timing.toJSON()).length].join()";
     assert_eq!(t.run.eval(ask), Ok("true,true,2,true,true,17".into()), "{:?}", t.run.take_log());
 }
+
+/// Pages of one site meet in one worker, also when they come before its script. It ends with the last of them.
+#[test]
+fn a_shared_worker_serves_all_pages() {
+    let files = HashMap::from([
+        ("/s.js", "let n = 0; const all = []; onconnect = (e) => { const p = e.ports[0]; all.push(p); n++; p.onmessage = (m) => { if (m.data === 'close') return close(); for (const q of all) q.postMessage(`${name}${n}${m.data}${e.source === p}${e.data === ''}`); }; };".into()),
+        ("/m.mjs", "await 0; let n = 0; addEventListener('connect', (e) => { e.ports[0].postMessage([typeof postMessage, typeof onmessage, self instanceof SharedWorkerGlobalScope, typeof DedicatedWorkerGlobalScope, typeof importScripts, ++n].join()); });".into()),
+        ("/bad.js", "let let".into()),
+        ("/deep.mjs", "import '/bad.js'".into()),
+        ("/throws.mjs", "onconnect = (e) => e.ports[0].postMessage('lives'); throw 1".into()),
+    ]);
+    let page = "<script>said = []; w = new SharedWorker('/s.js', 'a'); w.port.onmessage = (e) => said.push(e.data); w.onerror = () => said.push('error')</script>";
+    let until = |t: &Tab, what: &str| {
+        for _ in 0..4000 {
+            t.run.work(Duration::from_millis(5), || None);
+            if t.run.eval(what).unwrap() == "true" {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("{what}: {:?} {:?}", t.run.eval("said.join()"), t.run.take_log());
+    };
+    let (a, b) = (load(page, &files), load(page, &files));
+    b.run.eval("w.port.postMessage('x')").unwrap();
+    until(&a, "said.join() === 'a2xtruetrue'");
+    until(&b, "said.join() === 'a2xtruetrue'");
+    // Another name is another worker, a module is told apart, and what can't start says so.
+    b.run.eval("said = []; for (const [u, o] of [['/s.js', 'b'], ['/m.mjs', { type: 'module' }], ['/m.mjs', { type: 'module' }], ['/m.mjs'], ['/bad.js'], ['/none.js'], ['/deep.mjs', { type: 'module' }], ['/throws.mjs', { type: 'module' }]]) { const v = new SharedWorker(u, o); v.port.onmessage = (e) => said.push(e.data); v.onerror = () => said.push('error'); if (o === 'b') v.port.postMessage('y'); }").unwrap();
+    until(&b, "said.sort().join(' ') === 'b1ytruetrue error error error error lives undefined,undefined,true,undefined,function,1 undefined,undefined,true,undefined,function,2'");
+    // The page that started the worker goes, and the other one doesn't notice.
+    a.run.leave();
+    b.run.eval("said = []; w.port.postMessage('z')").unwrap();
+    until(&b, "said.join() === 'a2ztruetrue'");
+    // One that closed itself is not joined any more.
+    b.run.eval("said = []; w.port.postMessage('close')").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let again = "w = new SharedWorker('/s.js', 'a'); w.port.onmessage = (e) => said.push(e.data); w.port.postMessage('n')";
+    b.run.eval(again).unwrap();
+    until(&b, "said.join() === 'a1ntruetrue'");
+    b.run.leave();
+    let c = load(page, &files);
+    c.run.eval("w.port.postMessage('c')").unwrap();
+    until(&c, "said.join() === 'a1ctruetrue'");
+    assert_eq!(c.run.eval("[typeof SharedWorkerGlobalScope, 'onconnect' in window, SharedWorker.length, w.port instanceof MessagePort].join()"), Ok("undefined,false,1,true".into()));
+}

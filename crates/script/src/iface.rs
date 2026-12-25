@@ -135,6 +135,7 @@ plaintext rb rp rt rtc ruby s samp search section small strike strong sub summar
     Iface { name: "Window", parent: "EventTarget", ..BASE },
     Iface { name: "WorkerGlobalScope", parent: "EventTarget", ..BASE },
     Iface { name: "DedicatedWorkerGlobalScope", parent: "WorkerGlobalScope", ..BASE },
+    Iface { name: "SharedWorkerGlobalScope", parent: "WorkerGlobalScope", ..BASE },
     Iface { name: "Storage", attrs: &[storage::ATTRS], methods: &[storage::METHODS], ..BASE },
 ];
 

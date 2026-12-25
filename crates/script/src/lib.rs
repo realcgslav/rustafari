@@ -601,6 +601,7 @@ impl Runtime {
             w.dead.set(true);
             w.timers.take();
             w.workers.take();
+            w.shared.take();
             messages::leave(&agent, &w);
             w.locks.take();
             match agent.vm.try_borrow_mut() {

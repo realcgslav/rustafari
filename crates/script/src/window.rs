@@ -70,7 +70,7 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
     if world(vm).made.borrow().contains(&key) {
         return Ok(false);
     }
-    let (attrs, methods) = match worker::names(world(vm).worker.get().is_some(), name) {
+    let (attrs, methods) = match worker::names(world(vm).worker.get(), name) {
         Some(own) => own,
         None => return Ok(false),
     };

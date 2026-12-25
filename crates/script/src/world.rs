@@ -126,6 +126,8 @@ pub struct World {
     pub(crate) worker: OnceCell<Inside>,
     /// Workers started here, by the numbers of their ports.
     pub(crate) workers: RefCell<HashMap<u32, Outside>>,
+    /// Shared workers that run at least as long as this page.
+    pub(crate) shared: RefCell<Vec<Arc<Outside>>>,
     /// Addresses of scripts from other servers that the page may not read. Their errors say nothing.
     pub(crate) muted: RefCell<HashSet<String>>,
     /// Obiekt JS każdego węzła, który go ma. Numer węzła jest indeksem.
@@ -242,6 +244,7 @@ impl World {
             inbox: OnceCell::new(),
             worker: OnceCell::new(),
             workers: RefCell::default(),
+            shared: RefCell::default(),
             muted: RefCell::default(),
             wrappers: RefCell::default(),
             ifaces: RefCell::default(),

@@ -171,9 +171,9 @@ const WINDOW: &str = "afterprint beforeprint beforeunload hashchange languagecha
 /// Te z elementu `<body>` naprawdę należą do okna.
 const SHARED: &[&str] = &["blur", "error", "focus", "load", "resize", "scroll"];
 
-/// Czy okno ma właściwość `on*` dla tego zdarzenia.
+/// Whether the global object has a property `on*` for this event. `connect` belongs to shared workers.
 pub(crate) fn is_window_event(kind: &str) -> bool {
-    EVERYWHERE.split_ascii_whitespace().chain(WINDOW.split_ascii_whitespace()).any(|k| k == kind)
+    EVERYWHERE.split_ascii_whitespace().chain(WINDOW.split_ascii_whitespace()).chain(["connect"]).any(|k| k == kind)
 }
 
 pub(crate) fn define(vm: &mut Vm, proto: ObjId, names: &str) {
@@ -1080,7 +1080,7 @@ pub(crate) fn failed(vm: &mut Vm, f: Failure, error: Value) -> R<()> {
     }
     w.print("error", &f.shown);
     if let (Some(inside), Some(agent)) = (w.worker.get(), w.agent.upgrade()) {
-        crate::messages::send(&agent, inside.port, crate::messages::Parcel::Error(f));
+        inside.tell(&agent, crate::messages::Parcel::Error(f));
     }
     Ok(())
 }
