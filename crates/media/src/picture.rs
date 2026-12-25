@@ -1,11 +1,15 @@
 //! A decoded picture on its way to the screen. At 60 pictures of 1080p a second, each needless copy costs a tenth of a core.
 
 use crate::decoder::Mapped;
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 /// Pixels as the system wants them, still in the memory that the decoder wrote them to. Dropping it gives that memory back.
 pub struct Picture {
     pub size: (u32, u32),
+    /// When it should be on the screen. `None` means now, whatever still waits.
+    pub due: Option<Instant>,
+    /// Its place in the film.
+    pub time: i64,
     source: Source,
 }
 
@@ -17,12 +21,12 @@ enum Source {
 impl Picture {
     pub fn own(size: (u32, u32), pixels: Vec<u32>) -> Picture {
         assert_eq!(pixels.len(), size.0 as usize * size.1 as usize);
-        Picture { size, source: Source::Own(pixels) }
+        Picture { size, due: None, time: 0, source: Source::Own(pixels) }
     }
 
     /// `back` is called when nobody needs the memory any more.
     pub(crate) fn shared(size: (u32, u32), memory: Arc<Mapped>, back: impl Fn() + Send + Sync + 'static) -> Picture {
-        Picture { size, source: Source::Shared(memory, Box::new(back)) }
+        Picture { size, due: None, time: 0, source: Source::Shared(memory, Box::new(back)) }
     }
 
     /// Copies a part of row `y` that begins at `x`.

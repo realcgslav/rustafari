@@ -34,6 +34,9 @@ const WAITING_BYTES: usize = 24 << 20;
 const CUSHION: Micros = 120_000;
 /// How early the sound has to be written to be heard in time.
 const LEAD: Micros = 100_000;
+/// How early a picture goes to the screen, which shows it with its next frame. Without that a thread that wakes up a little late
+/// would leave one frame with two pictures and the next one with none.
+const EARLY: Micros = 8_000;
 /// How long the picture waits for the device before it starts without it.
 const PATIENCE: Duration = Duration::from_millis(400);
 /// The most decoded sound and pieces of it that wait to be heard. An honest decoder stays far below.
@@ -53,7 +56,7 @@ const TASTE: u64 = 384 << 10;
 
 /// Where pictures go.
 pub trait Screen: Send + Sync {
-    /// Shows a picture until the next one. The decoder waits for its memory.
+    /// Shows a picture from its time until the next one. The decoder waits for its memory.
     fn show(&self, picture: Picture);
 
     /// The decoder goes away, so the memory of the last picture should go too.
@@ -897,16 +900,13 @@ impl Core {
                 continue;
             }
             let now = s.position();
-            // The newest picture that is due. The first one after a jump is shown at once.
+            // The next picture. The first one after a jump is shown at once. Which of several late ones to leave out is up to the screen.
             let first = s.shown == 0 || news;
-            let due = s.shots.iter().take_while(|x| x.time <= now).count().max((first && s.primed) as usize).min(s.shots.len());
-            if due > 0 && s.primed {
-                for _ in 1..due {
-                    let late = s.shots.pop_front().unwrap();
-                    s.dropped += s.since.is_some() as u64;
-                    s.free(late.slot);
-                }
-                let shot = s.shots.pop_front().unwrap();
+            let early = if s.since.is_some() { (EARLY as f64 * s.speed) as Micros } else { 0 };
+            if s.primed && let Some(shot) = s.shots.pop_front_if(|x| first || x.time <= now + early) {
+                let left = Duration::from_micros(((shot.time - now).max(0) as f64 / s.speed) as u64);
+                let late = Duration::from_micros(((now - shot.time).max(0) as f64 / s.speed) as u64);
+                let due = s.since.and_then(|_| (Instant::now() + left).checked_sub(late));
                 let (file, line, turn, quarters) = (s.file.clone(), s.line.clone(), s.turn, s.quarters);
                 drop(s);
                 let lent = file.filter(|_| shot.size.0 > 0 && shot.size.1 > 0).and_then(|f| places.at(f, &shot)).map(|memory| {
@@ -920,7 +920,9 @@ impl Core {
                 let shown = lent.is_some();
                 let held = lent.as_ref().map_or((0, 0), |p| if quarters % 2 == 0 { p.size } else { (p.size.1, p.size.0) });
                 if let Some(p) = lent {
-                    self.screen.show(if quarters % 4 == 0 { p } else { turned(p.size, p.pixels(), quarters) });
+                    let mut p = if quarters % 4 == 0 { p } else { turned(p.size, p.pixels(), quarters) };
+                    (p.due, p.time) = (due, shot.time);
+                    self.screen.show(p);
                 }
                 s = self.lock();
                 while s.sizes.front().is_some_and(|x| x.0 <= shot.time) {
@@ -1002,7 +1004,7 @@ impl Core {
                 s = self.lock();
             }
             // Until the next picture, or until something changes.
-            let next = s.shots.front().filter(|_| s.since.is_some()).map(|x| Duration::from_micros(((x.time - now) as f64 / s.speed).max(0.0) as u64 + 100));
+            let next = s.shots.front().filter(|_| s.since.is_some()).map(|x| Duration::from_micros(((x.time - early - now) as f64 / s.speed).max(0.0) as u64 + 100));
             let wait = match next {
                 None if !wait.is_zero() && run && s.since.is_none() => wait,
                 Some(d) => d.min(Duration::from_millis(250)),

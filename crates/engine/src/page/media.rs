@@ -58,7 +58,7 @@ struct Store(Arc<Film>);
 
 impl Screen for Store {
     fn show(&self, picture: rf_media::picture::Picture) {
-        self.0.show(picture.size, Arc::new(Lent(picture)));
+        self.0.show(picture.size, picture.time, picture.due, Arc::new(Lent(picture)));
     }
     fn keep(&self) {
         self.0.keep();
@@ -689,7 +689,8 @@ impl Page {
             tell.extend(["timeupdate", "seeked"]);
         }
         let (before, now) = (old.ready, r.last.ready);
-        if s.shown > old.shown && std::mem::take(&mut r.watched) {
+        // One on the screen is told about with the frame that shows it.
+        if s.shown > old.shown && !r.seen && std::mem::take(&mut r.watched) {
             tell.push("+frame");
         }
         if now >= Ready::Now && !std::mem::replace(&mut r.ready, true) {
@@ -840,7 +841,16 @@ impl Page {
     }
 
     pub(super) fn films_shown(&self) {
-        self.media.iter().for_each(|m| m.fresh.set(false));
+        // The next picture may be waiting for its frame already.
+        self.media.iter().for_each(|m| m.fresh.set(m.reels.values().any(|r| r.seen && r.show.film.waits())));
+    }
+
+    /// A frame begins, and each film shows in it the picture that is due.
+    pub(super) fn films_turn(&mut self) {
+        let now = Instant::now();
+        let reels = self.media.iter_mut().flat_map(|m| &mut m.reels);
+        let told: Vec<NodeId> = reels.filter_map(|(&n, r)| (r.show.film.turn(now) && r.seen && std::mem::take(&mut r.watched)).then_some(n)).collect();
+        told.into_iter().for_each(|n| self.tell(n, "+frame"));
     }
 
     /// The page has just been painted: the decoders learn the size their pictures have on the screen.
@@ -879,6 +889,7 @@ impl Page {
         if !r.player.as_ref()?.lend(want) {
             return None;
         }
+        r.show.film.turn(Instant::now());
         let still = r.show.film.still()?;
         Some((still.smaller(still.level(want.0, want.1)), (size.0 as f32, size.1 as f32), !r.foreign.is_on()))
     }
@@ -924,7 +935,7 @@ impl Page {
             played: joined(r.played.clone()),
             error: r.error.clone(),
             frames: (s.shown + s.dropped, s.dropped + r.show.film.missed().min(s.shown)),
-            shown: seconds(s.drawn),
+            shown: seconds(r.show.film.still().map_or(s.drawn, |p| p.time)),
         }
     }
 

@@ -7,11 +7,13 @@ use crate::{
 use rf_layout::Natural;
 use std::{
     cell::RefCell,
+    collections::VecDeque,
     rc::Rc,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 /// Pixels that lie in memory lent to us, so they are only ever copied out.
@@ -24,6 +26,8 @@ pub trait Rows: Send + Sync {
 pub struct Still {
     pub w: u32,
     pub h: u32,
+    /// Its place in the film, in microseconds.
+    pub time: i64,
     /// Gone once we have the pixels ourselves.
     lent: Mutex<Option<Arc<dyn Rows>>>,
     own: OnceLock<Arc<Pixels>>,
@@ -74,32 +78,92 @@ impl Rows for Pixels {
     }
 }
 
+/// How late a picture may be before one that nobody has seen yet gives way to it. Pictures come a little early, and together that is
+/// longer than a frame of the screen, so those that come unevenly are still shown one after another.
+const LATE: Duration = Duration::from_millis(40);
+/// The most pictures that wait, because the decoder needs their memory.
+const QUEUE: usize = 3;
+
+#[derive(Default)]
+struct Reel {
+    now: Option<Arc<Still>>,
+    /// The pictures after it and when they are due.
+    next: VecDeque<(Instant, Arc<Still>)>,
+}
+
 #[derive(Default)]
 pub struct Film {
-    picture: Mutex<Option<Arc<Still>>>,
+    reel: Mutex<Reel>,
     /// The size in which it was last painted, in pixels of the screen.
     painted: AtomicU64,
     /// Whether a picture has come that nobody has painted yet.
     fresh: AtomicBool,
+    /// Whether another picture has taken the place of the last one since the last frame.
+    turned: AtomicBool,
     /// Pictures that gave way to the next one before they were painted: since the last painting, and all that should have been seen.
     passed: AtomicU64,
     missed: AtomicU64,
 }
 
 impl Film {
-    pub fn show(&self, (w, h): (u32, u32), rows: Arc<dyn Rows>) {
-        let new = Arc::new(Still { w, h, lent: Mutex::new(Some(rows)), own: OnceLock::new(), seen: AtomicBool::new(false), aside: AtomicBool::new(false) });
-        let old = self.picture.lock().unwrap().replace(new);
-        if old.as_ref().is_some_and(|o| !o.seen.load(Ordering::Relaxed)) {
-            self.passed.fetch_add(1, Ordering::Relaxed);
+    /// Takes a picture to be shown when it is `due`, or at once and instead of all that wait.
+    pub fn show(&self, (w, h): (u32, u32), time: i64, due: Option<Instant>, rows: Arc<dyn Rows>) {
+        let new = Arc::new(Still { w, h, time, lent: Mutex::new(Some(rows)), own: OnceLock::new(), seen: AtomicBool::new(false), aside: AtomicBool::new(false) });
+        let mut reel = self.reel.lock().unwrap();
+        let mut gone = vec![];
+        match due.filter(|_| reel.now.is_some()) {
+            Some(due) => {
+                reel.next.push_back((due, new));
+                if reel.next.len() > QUEUE {
+                    gone.extend(self.step(&mut reel));
+                }
+            }
+            None => {
+                gone.extend(reel.next.drain(..).map(|n| n.1));
+                gone.extend(reel.now.replace(new));
+                self.turned.store(true, Ordering::Relaxed);
+            }
         }
+        drop(reel);
         self.fresh.store(true, Ordering::Relaxed);
-        // Whoever has lent it does something when it comes back.
-        drop(old);
+        // Whoever has lent them does something when they come back.
+        drop(gone);
+    }
+
+    /// Goes on to the next picture and gives back the last one.
+    fn step(&self, reel: &mut Reel) -> Option<Arc<Still>> {
+        let (_, next) = reel.next.pop_front()?;
+        let old = reel.now.replace(next)?;
+        self.turned.store(true, Ordering::Relaxed);
+        self.passed.fetch_add(!old.seen.load(Ordering::Relaxed) as u64, Ordering::Relaxed);
+        Some(old)
+    }
+
+    /// Chooses the picture for a frame that is made `now`, and says whether it is another one than the last time. One that nobody has seen yet gives way only when the next one is late.
+    pub fn turn(&self, now: Instant) -> bool {
+        let mut reel = self.reel.lock().unwrap();
+        let mut gone = vec![];
+        while let Some(&(due, _)) = reel.next.front() {
+            let seen = reel.now.as_ref().is_none_or(|p| p.seen.load(Ordering::Relaxed));
+            if !seen && due + LATE > now {
+                break;
+            }
+            gone.extend(self.step(&mut reel));
+        }
+        drop(reel);
+        drop(gone);
+        self.turned.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether a picture waits for its turn.
+    pub fn waits(&self) -> bool {
+        !self.reel.lock().unwrap().next.is_empty()
     }
 
     /// Copies the picture and gives the lent memory back, wherever the picture still is.
     pub fn keep(&self) {
+        let waiting = std::mem::take(&mut self.reel.lock().unwrap().next);
+        drop(waiting);
         if let Some(p) = self.still() {
             p.pixels();
             let lent = p.lent.lock().unwrap().take();
@@ -108,7 +172,7 @@ impl Film {
     }
 
     pub fn still(&self) -> Option<Arc<Still>> {
-        self.picture.lock().unwrap().clone()
+        self.reel.lock().unwrap().now.clone()
     }
 
     /// Whether there is something new to paint. Asking settles it.

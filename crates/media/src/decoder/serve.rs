@@ -214,6 +214,8 @@ fn decode(shared: &Shared, lib: &Arc<Ffmpeg>, lane: usize, mut each: impl FnMut(
 
 /// Times come from files in various units, so they can be off by this much.
 const ROUNDING: Micros = 100;
+/// Up to here nobody notices that a picture comes after its sound.
+const LATE: Micros = 45_000;
 
 fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
     let mut slots: [Option<Mapped>; SLOTS] = Default::default();
@@ -226,10 +228,11 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
                 continue;
             }
             let mut s = shared.lock();
-            // A computer that can't keep up shows fewer pictures, but those at the right time. Some are shown in any case.
+            // A computer that can't keep up shows fewer pictures, but those at the right time. Painting is the smaller part of the
+            // work, so leaving out more of them would not help.
             let late = s.now - time;
             f.hurry(late > 100_000);
-            if late > length.max(10_000) && last.elapsed() < Duration::from_millis(200) {
+            if late > LATE && last.elapsed() < Duration::from_millis(33) {
                 drop(s);
                 shared.answer(Answer::Late { turn });
                 continue;

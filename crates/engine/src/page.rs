@@ -1494,6 +1494,8 @@ impl Page {
             (Some((to, _)), Some((k, _))) => (to, scale * k, [None; 2]),
             _ => (self.scroll, scale, self.bars()),
         };
+        self.films_turn();
+        self.each_kid(|p| p.films_turn());
         let start = Instant::now();
         let seen = self.draw(View { scroll, scale, marks: &self.marks, caret, decode, bars, inner: None }, fonts, glyphs, frame);
         trace(Some(start), || format!("paint {}x{}", frame.w, frame.h));
