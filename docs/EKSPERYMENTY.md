@@ -2141,4 +2141,4 @@ The bytes given to a `SourceBuffer` are taken apart in the browser's own process
 
 - A frame of length zero where playing should start panicked (`clamp` with its limits reversed).
 - Frames without data didn't count towards the limit of memory, so a table of a few bytes could describe half a million of them for free. Each now costs 160 bytes, and there is a limit inside one `appendBuffer` too.
-- Every new frame looked through all those of the last ten seconds. Six million short frames took over a minute. Now it looks only as far as frames have really been reordered: 0.36 s until the limit stops them.
+- Every new frame looked through all those of the last ten seconds. A file with nothing but very short frames ran for over a minute without reaching the limit. Now it looks only as far as frames have really been reordered, and reaches the limit in 0.36 s.
