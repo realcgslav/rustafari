@@ -355,6 +355,7 @@ impl Notes {
             anchors: keys(self.anchors, to).filter_map(|(k, a)| Some((k, a.moved(to)?))).collect(),
             leans: keys(self.leans, to).collect(),
             bases: keys(self.bases, to).collect(),
+            shifts: keys(self.shifts, to).collect(),
             areas: keys(self.areas, to).filter_map(|(k, (grid, a))| Some((k, (to[grid]?, a)))).collect(),
             still: keys(self.still, to).collect(),
             measured: keys(self.measured, to).collect(),

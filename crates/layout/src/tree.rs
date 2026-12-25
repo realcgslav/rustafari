@@ -254,6 +254,8 @@ pub(crate) struct Notes {
     pub leans: HashMap<Id, crate::block::Lean>,
     /// First and last baselines of flex containers, grids and columns.
     pub bases: HashMap<Id, (Option<f32>, Option<f32>)>,
+    /// How far down `position: relative` moved a box by a percentage. What it was a percentage of can't be told later.
+    pub shifts: HashMap<Id, f32>,
     /// Grid areas of further descendants with `position: absolute`: the grid and the area from the inner corner of its border.
     pub areas: HashMap<Id, (Id, (crate::block::Side, crate::block::Side))>,
     /// Where a box out of flow would stand in the flow, relative to its parent.
