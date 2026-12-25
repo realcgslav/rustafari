@@ -3057,7 +3057,17 @@ A search over random documents, each changed step by step, compares the layout a
 - Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
 - A `<body>` that got its first background from a change of colours alone left the page white.
 
-## 129. What portals left open keep in memory, and helpers that came too late
+## 129. A check that never ended, because we ended it
+
+Pages behind Cloudflare stood at "Verifying…" for ever. Cloudflare's [diagnostic page](https://debug.challenges.cloudflare.com/) found nothing wrong with the browser. Our own console did: the script of the check works for 2 to 10 s at a time in our interpreter, and the limit of 10 s stopped it when the computer was busy with a harder part.
+
+A page's script may now work for 30 s. That is long, but the window scrolls meanwhile, and leaving got faster: when the reader closes the tab, goes back or loads something else, the script has one second in all, and not what is left of the limit. A page with `for (;;)` lets go of its tab after a second, before it took ten.
+
+Now the check gets to its end and shows the box for a person to click. We didn't click it, so we don't know what it says then. Nothing about the browser was disguised: it still says it is Rustafari, and Cloudflare calls new engines "limited support".
+
+**YouTube's minute is another matter.** Its check loads the same files here as in Chromium, starts, leaves the same objects on the page and reports no error. Still the server sends 60 s of a film and no more, before and after the changes above. So what is left is what the check finds and how the server judges it. We don't take the check apart to please it. Members and interfaces that Chromium has and we don't are being added for all pages, and the film gets tried again after that. Headless Chromium was no use for comparison: its film stopped at the fourth second.
+
+## 130. What portals left open keep in memory, and helpers that came too late
 
 **Question.** gazeta.pl and onet.pl took 390 to 480 MB after ten minutes, and wp.pl kept growing. Is that bad, and whose memory is it?
 
