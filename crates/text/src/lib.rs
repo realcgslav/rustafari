@@ -767,10 +767,12 @@ impl Fonts {
                     // What isn't meant to be seen stays hidden, even if the font draws it.
                     // The box in place of an ideograph is as wide as the ideograph.
                     let boxed = cluster.glyphs.iter().any(|g| g.id == 0) && text[at..].starts_with(broad);
-                    let mut source = text[at..start + cluster.source.end as usize].chars();
-                    let hidden = source.next().is_some_and(|c| !c.is_ascii() && ignorable(c) && cluster.glyphs.iter().all(|g| g.id == map.map(c))) && source.next().is_none();
+                    // It may also hang on a letter or a space, as a mark does.
+                    let source = &text[at..start + cluster.source.end as usize];
+                    let draws = |id: u16, unseen: bool| source.chars().any(|c| ignorable(c) == unseen && map.map(c) == id);
+                    let hidden = |id: u16| !source.is_ascii() && draws(id, true) && !draws(id, false);
                     for g in cluster.glyphs {
-                        if hidden {
+                        if hidden(g.id) {
                             glyphs.push(Glyph { id: u16::MAX, x, y: beside, advance: 0.0, cluster: at as u32 });
                             continue;
                         }

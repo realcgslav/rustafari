@@ -134,10 +134,12 @@
   class History {
     constructor(key) { if (key !== $) throw new TypeError('Illegal constructor'); }
     get length() { return $.historyLength() + entries.length - 1; }
-    get state() { return entries[at].state; }
+    get state() { return this.#state(); }
     get scrollRestoration() { return 'auto'; }
     set scrollRestoration(v) {}
-    #change(data, url, replace) {
+    // Every history has its own ones, because a page may use the functions of a frame's on its own.
+    #state = () => entries[at].state;
+    #change = (data, url, replace) => {
       let to = entries[at].url;
       if (url !== undefined && url !== null) {
         const p = $.url(`${url}`, $.baseURL()), here = $.url(to, null);
@@ -148,7 +150,7 @@
         to = p[HREF];
       }
       record(to, data === null || typeof data !== 'object' ? data ?? null : $.clone(data), replace, false);
-    }
+    };
     pushState(data, unused, url) { this.#change(data, url, false); }
     replaceState(data, unused, url) { this.#change(data, url, true); }
     go(n = 0) { n |= 0; if (!n) $.reload(); else $.step(n); }
