@@ -120,6 +120,7 @@ struct FnState {
     args_reg: Option<R>,
     rest_reg: Option<R>,
     mapped: bool,
+    loose_args: bool,
     /// Expressions in parameters are being compiled.
     in_params: bool,
     /// The place of the label put last.
@@ -220,6 +221,7 @@ impl FnState {
             pending_labels: Vec::new(),
             nparams: 0,
             args_reg: None,
+            loose_args: false,
             rest_reg: None,
             mapped: false,
             in_params: false,
@@ -434,6 +436,7 @@ impl Compiler<'_> {
             instance: Default::default(),
             is_eval: self.eval_vars,
             args_reg: f.args_reg,
+            loose_args: f.loose_args,
             rest_reg: f.rest_reg,
             param_slots: f.param_slots,
             module_scope: f.module_scope,
@@ -876,6 +879,9 @@ impl Compiler<'_> {
         if f.uses_args && !f.strict && f.simple && n > 0 {
             self.fs.mapped = self.needs_mapped_args(&f);
         }
+        if f.uses_args && self.only_reads_args(&f) {
+            (self.fs.loose_args, self.fs.mapped) = (true, false);
+        }
         if f.has_eval && !f.strict {
             self.emit(Op::PushVarObj);
             self.push_dynamic(EnvKind::EvalVars);
@@ -957,7 +963,7 @@ impl Compiler<'_> {
                 slots[i] = slot;
             }
         }
-        if self.fs.mapped {
+        if self.fs.mapped || self.fs.loose_args && slots.iter().any(|&s| s != u16::MAX) {
             self.fs.param_slots = slots;
         }
     }
@@ -1017,6 +1023,56 @@ impl Compiler<'_> {
                     _ => true,
                 }
             })
+    }
+
+    /// Whether the body does nothing with `arguments` but read the length and elements, so nobody can see the object.
+    fn only_reads_args(&self, f: &Func) -> bool {
+        if !f.simple || f.has_eval || f.is_async || f.is_gen || matches!(f.kind, FnKind::Ctor | FnKind::DerivedCtor) {
+            return false;
+        }
+        let named = |s: u32| self.ast.scopes[s as usize].decls.iter().filter(|d| d.name == atoms::arguments);
+        if named(f.param_scope).chain(named(f.body_scope)).any(|d| d.captured || d.kind != DeclKind::Pseudo) {
+            return false;
+        }
+        let node = |n: NodeId| self.ast.nodes[n as usize];
+        let is_args = |n: NodeId| matches!(node(n), Node::Ident(a) if a == atoms::arguments);
+        // `arguments[0] = x` and `arguments[0]()` need the object itself, and a pattern may hide the first.
+        let unsafe_place = |mut n: NodeId| {
+            while let Node::Paren(x) = node(n) {
+                n = x;
+            }
+            match node(n) {
+                Node::Member { obj, .. } | Node::Index { obj, .. } => is_args(obj),
+                Node::ArrayPat(_) | Node::ObjectPat(_) => true,
+                _ => false,
+            }
+        };
+        let mut other = 0i32;
+        for n in &self.ast.nodes {
+            match *n {
+                Node::Ident(a) if a == atoms::arguments => other += 1,
+                Node::Member { obj, name, .. } if name == atoms::length && is_args(obj) => other -= 1,
+                Node::Index { obj, .. } if is_args(obj) => other -= 1,
+                Node::Assign { target: x, .. }
+                | Node::Update { arg: x, .. }
+                | Node::Call { callee: x, .. }
+                | Node::Tagged { tag: x, .. }
+                | Node::OptChain(x)
+                    if unsafe_place(x) =>
+                {
+                    return false;
+                }
+                Node::ForIn { x, .. } if unsafe_place(self.ast.lists[x as usize]) => return false,
+                Node::Unary { op: Tok::Delete, .. } | Node::With { .. } => return false,
+                _ => {}
+            }
+        }
+        other == 0
+    }
+    /// The register with the number of arguments, when the node is `arguments` that has no object.
+    fn loose_args(&self, n: NodeId) -> Option<R> {
+        let is_args = matches!(self.ast.nodes[n as usize], Node::Ident(a) if a == atoms::arguments);
+        if self.fs.loose_args && is_args { self.fs.args_reg } else { None }
     }
 
     fn template(&mut self, func: u32, name: PropKey) -> CResult<u32> {
@@ -2299,6 +2355,12 @@ impl Compiler<'_> {
                 }
                 self.at(n);
                 self.emit(Op::ImportCall { dst, spec: a, opts: b });
+            }
+            Node::Member { obj, .. } if let Some(args) = self.loose_args(obj) => self.mov(dst, args),
+            Node::Index { obj, idx, .. } if let Some(args) = self.loose_args(obj) => {
+                let key = self.expr_any(idx)?;
+                self.at(n);
+                self.emit(Op::GetArg { dst, args, key });
             }
             Node::Member { opt, obj, name } => {
                 let o = self.expr_any(obj)?;

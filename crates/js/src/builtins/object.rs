@@ -477,6 +477,9 @@ fn assign_plain(vm: &mut Vm, to: ObjId, from: ObjId) -> bool {
 }
 fn own_names(vm: &mut Vm, a: Args, symbols: bool) -> JsResult {
     let o = vm.to_object(a.at(vm, 0))?;
+    if symbols && vm.heap.plain_fields(o).is_some() {
+        return Ok(vm.new_array(Vec::new()).into());
+    }
     let keys = vm.own_keys(o)?;
     let mut out = Vec::new();
     for k in keys {

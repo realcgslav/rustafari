@@ -2685,6 +2685,35 @@ Worth another look when 4K films or a laptop on battery matter. Power was not me
 - *A jump to a place that hadn't come yet lost a picture.* Moving a silent film before playing it could hang for ever at "seeking", or show a later key picture: a jump to 3 s led to the picture of 4 s. The sign that tells a waiting reader to give up also hit the first read at the new place, and that read was the picture all others build on. With sound it was often a packet of sound that got lost, so nobody noticed.
 - *A looping film in a covered window sometimes woke its decoder for a second*, about 16 pictures nobody saw. The jump back to the start came while the clock was telling the page of the end, and the clock took it for a need of the decoder. Two tests had failed once on a busy computer. One was caught at it, and for the other it is the likely reason. They now ask whether the decoder rests instead of waiting a fixed time.
 
+## 119. Synchronous requests, frames that keep their page, and `arguments` without an object
+
+**The long tasks of gazeta.pl.** The goal of 500 ms is still missed. Processor time of the two longest tasks, the previous build and this one in turns, `--profile pomiar`, a shared computer with a load of 5 to 9:
+
+| ms | before | after |
+|---|---|---|
+| gazeta.pl | 727 + 662, 1045 + 727, 823 + 704 | 617 + 427, 753 + 606, 1031 + 539 |
+| wp.pl | 382 + 288, 551 + 451, 379 + 328 | 216 + 180, 412 + 288, 259 + 193 |
+
+On gazeta.pl the two together went from 1,563 to 1,324 ms on average, but the longest one of the third round was worse than before, so three rounds don't settle how much was gained. The release build doesn't help: with the code of section 115 and a load of 14 to 17 it needed 1031 + 749, 1052 + 813 and 1090 + 737 ms. Nothing was measured on a computer at rest.
+
+- *`arguments` that is only read by index or asked for its length makes no object.* The helpers that compilers write for object spread do just that.
+- *`Object.getOwnPropertySymbols` of a plain object answers at once.*
+- Cloning the vendor list: 224 → 183 million instructions for each (node `--jitless`: 88). The helper for spread of an empty object: 3,160 → 1,027 (779), with one source 15,048 → 12,191 (5,811).
+- *Copying shape and fields at once doesn't apply here.* The engine does it for real spread syntax. These helpers are compiled to `Object.keys`, `forEach` and `defineProperty` with a callback for each key, and what is left is spread over all those calls.
+
+**Synchronous `XMLHttpRequest`.** Firefox ran a nested event loop during such a request, and for years `load` handlers, timers and promises of the page ran in the middle of a script that thought it was alone (Bugzilla 521894, 749145, 1168781). We have no such loop. The script's thread waits for its own answer on a line of its own, and the page can't run anything because its engine is still busy. The browser goes on as in any long script: the reader scrolls what is painted, closes the tab or leaves, and leaving ends the wait.
+
+- One task waits at most 30 s for all its requests together. Then the request fails with an error. Chrome once had a limit of 10 s for each request by mistake (crbug.com/844268), and WPT has a test against it, which took 12 s, so our first limit of 10 s was wrong too.
+- *A page that nobody looks at gets 1 s.* All tabs share one thread for scripts, so its wait holds up the tab being read. That goes for a hidden tab and a covered window, with their frames of any origin. All hidden pages together get no more than that 1 s either, and what was used comes back ten times slower, so they can take a tenth of the time at most. A page that used up its own second is refused, before anything is sent, until it has asked for nothing for 10 s. A refusal is a plain `NetworkError`.
+- *The page counts as hidden the moment the reader goes away*, also in the middle of a request. A server that never answers, and the reader goes to another tab, opens a new one, or covers the window: the wait went on for 0.99 s each time, from the page itself and from a frame of another origin. Two hidden tabs that ask in a loop, and a timer of 10 ms in the tab in front: it stood still for 1.02 s at most, and for 1.5 s of 8 s altogether.
+- What it costs: the page in front can still hold up everything for 30 s while the reader stays with it. A page that loads in a background tab and needs more than 1 s of synchronous requests for that loads broken, where Chrome would wait.
+
+WPT `xhr`, with the server of WPT: 194 → 273 of 416 files pass whole, 1,465 of 2,123 subtests.
+
+**Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
+
+It is still not right. The map of Poland itself stays white: the page reads the descriptions of its layers and then never asks for one of their pictures. The cause is not known. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
