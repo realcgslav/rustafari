@@ -158,3 +158,12 @@ fn positioned_in_a_transformed_inline_box() {
     let html = "<div style='columns:2'>some words <b style='position:relative;transform:translate(3px)'>a<i id=x style='position:absolute;width:10px;height:10px'></i></b></div>";
     assert_eq!(parts(html, "x").len(), 1);
 }
+
+/// Three containers of columns in each other. At some height nothing gets to the last row of the innermost one, so making that row
+/// higher helps nobody. The height is Chromium's.
+#[test]
+fn a_row_of_columns_that_nothing_gets_to() {
+    let html = "<div id=a style='columns:2;width:384px;font:10px/15px Arial'><div>before</div><div style='columns:2'>a<div><img width=60 height=30> yab cd ef gh ij kl mn op qr st uv wx yz</div>\
+        <fieldset style='columns:2;margin:0 2px;padding:3.5px 7.5px 6.25px;border:2px solid'>x <div>y</div><img width=20 height=30 style='height:70px'>ab cd ef gh ij kl mn op qr st uv wx yz</fieldset> y</div>x</div>";
+    check(html, "a", &[[0., 0., 89.]]);
+}

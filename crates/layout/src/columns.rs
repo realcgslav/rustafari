@@ -349,7 +349,8 @@ impl Layout<'_> {
                     let used = flow.ports.iter().filter(|p| p.row == r).count();
                     flow.ports.truncate(known.0);
                     flow.rows.truncate(known.1);
-                    if used <= flow.strip.cols && !flow.violated || h >= limit - EPS || flow.short.is_infinite() {
+                    // A row that nothing gets to at this height can't be too low, and what is noted there comes from the one before.
+                    if used == 0 || used <= flow.strip.cols && !flow.violated || h >= limit - EPS || flow.short.is_infinite() {
                         break;
                     }
                     if fits && h < more - EPS {
