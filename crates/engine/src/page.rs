@@ -22,7 +22,7 @@ use crate::{
 use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}, selector::stir};
 use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Changes, Frag, Id, Kind, Natural, Tree};
-use rf_net::{Response, Url, trace};
+use rf_net::{Credentials, Response, Url, trace};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
 use rf_script::Fit;
 use rf_text::{Display, Fonts};
@@ -837,8 +837,8 @@ impl Page {
     /// Orders an image that the layout uses.
     fn want(&mut self, key: String, url: Url, loader: &Loader) {
         self.waiting += 1;
-        let cors = assumed_cors(&self.doc, self.assumed.get(&key));
-        self.push(loader, Job::Image(url, cors));
+        let consent = asked_consent(&self.doc, self.assumed.get(&key));
+        self.push(loader, Job::Image(url, consent));
         self.images.insert(key, None);
     }
 
@@ -1371,8 +1371,8 @@ fn refresh(s: &str) -> Option<(f32, &str)> {
 }
 
 /// Czy któryś z elementów z tym obrazem prosi o zgodę na czytanie jego pikseli.
-fn assumed_cors(doc: &Document, nodes: Option<&HashMap<NodeId, f32>>) -> bool {
-    nodes.into_iter().flat_map(|n| n.keys()).any(|&n| doc.attr(n, "crossorigin").is_some())
+fn asked_consent(doc: &Document, nodes: Option<&HashMap<NodeId, f32>>) -> (bool, Credentials) {
+    Credentials::of(nodes.into_iter().flat_map(|n| n.keys()).find_map(|&n| doc.attr(n, "crossorigin")))
 }
 
 /// Obraz z adresu `data:` wewnątrz pliku SVG. Sam może być plikiem SVG, ale już bez dalszych obrazów.

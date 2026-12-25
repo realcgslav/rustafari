@@ -5,7 +5,7 @@
 //! wrong: a file fetched for nothing costs a little traffic, and one it misses is found later in the usual way.
 
 use rf_html::start_tag;
-use rf_net::{Rank, Request, Url};
+use rf_net::{Credentials, Rank, Request, Url};
 use std::{collections::HashSet, sync::Arc};
 
 /// Connect ahead of time to at most this many servers that only have images.
@@ -17,29 +17,30 @@ pub(crate) enum Ahead {
     Connect(Url),
 }
 
-/// What an element asks for: an address, whether the server must agree to it, and how urgent it is.
-type Want<'a> = (&'a str, bool, Rank);
+/// What an element asks for: an address, whether the server must agree to it and get cookies, and how urgent it is.
+type Want<'a> = (&'a str, (bool, Credentials), Rank);
 
 /// What `<link>` needs right away. `None` as the inner value means just a connection.
 pub(crate) fn link<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> Option<(&'a str, Option<Want<'a>>)> {
     let get = |a: &str| attr(a).unwrap_or_default().trim();
-    let (href, rel, cors) = (attr("href")?, get("rel").to_ascii_lowercase(), attr("crossorigin").is_some());
+    let (href, rel, consent) = (attr("href")?, get("rel").to_ascii_lowercase(), Credentials::of(attr("crossorigin")));
+    let module = (true, Credentials::module(attr("crossorigin")));
     let has = |r: &str| rel.split_ascii_whitespace().any(|x| x == r);
     let media = get("media");
     if href.trim().is_empty() || media.eq_ignore_ascii_case("print") {
         return None;
     }
     let want = if has("stylesheet") && !has("alternate") && attr("disabled").is_none() {
-        (href, false, Rank::Now)
+        (href, Credentials::of(None), Rank::Now)
     } else if has("modulepreload") {
-        (href, true, Rank::Soon)
+        (href, module, Rank::Soon)
     } else if has("preload") && media.is_empty() {
         match &*get("as").to_ascii_lowercase() {
             // Sheets are never asked for with CORS, so neither is their preload.
-            "style" => (href, false, Rank::Now),
-            "font" if matches!(&*get("type").to_ascii_lowercase(), "" | "font/woff2" | "font/woff" | "font/ttf" | "font/otf") => (href, true, Rank::Soon),
-            "script" | "fetch" => (href, cors, Rank::Soon),
-            "image" if attr("imagesrcset").is_none() => (href, cors, Rank::Late),
+            "style" => (href, Credentials::of(None), Rank::Now),
+            "font" if matches!(&*get("type").to_ascii_lowercase(), "" | "font/woff2" | "font/woff" | "font/ttf" | "font/otf") => (href, (true, Credentials::Same), Rank::Soon),
+            "script" | "fetch" => (href, consent, Rank::Soon),
+            "image" if attr("imagesrcset").is_none() => (href, consent, Rank::Late),
             _ => return None,
         }
     } else {
@@ -151,7 +152,7 @@ impl Lookahead {
         }
         let Some(tag) = start_tag(&String::from_utf8_lossy(text)) else { return };
         let attr = |a: &str| tag.attr(a);
-        let cors = attr("crossorigin").is_some();
+        let consent = Credentials::of(attr("crossorigin"));
         let want = match &*tag.name {
             "base" => {
                 if let Some(u) = attr("href").and_then(|h| self.page.join(h)).filter(Url::is_http) {
@@ -165,19 +166,19 @@ impl Lookahead {
                 let code = kind.is_empty() || kind.ends_with("/javascript") || kind.ends_with("/ecmascript");
                 let module = kind == "module";
                 let rank = if module || attr("defer").is_some() || attr("async").is_some() { Rank::Soon } else { Rank::Now };
-                (code || module).then_some((src, Some((src, cors || module, rank))))
+                (code || module).then_some((src, Some((src, if module { (true, Credentials::module(attr("crossorigin"))) } else { consent }, rank))))
             }),
             // An image with variants needs the page's width, and a lazy one may never be needed. Their server will be.
             _ => attr("src").map(|src| {
                 let simple = self.pictures == 0 && attr("srcset").is_none() && !attr("loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"));
-                (src, simple.then_some((src, cors, Rank::Late)))
+                (src, simple.then_some((src, consent, Rank::Late)))
             }),
         };
         let Some((href, want)) = want else { return };
         let Some(url) = self.base.join(href.trim()).filter(Url::is_http) else { return };
-        if let Some((_, cors, rank)) = want {
+        if let Some((_, (cors, credentials), rank)) = want {
             if self.seen.insert(url.to_string()) {
-                out.push(Ahead::Fetch(Request { cors, rank, within: self.within.clone(), ..Request::part(url, &self.page) }));
+                out.push(Ahead::Fetch(Request { cors, credentials, rank, within: self.within.clone(), ..Request::part(url, &self.page) }));
             }
         } else if url.origin() != self.page.origin() && (tag.name == "link" || self.hosts.len() < HOSTS) && self.hosts.insert(url.origin()) {
             out.push(Ahead::Connect(url));

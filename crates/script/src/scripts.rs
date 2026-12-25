@@ -10,7 +10,7 @@ use crate::{
 use rf_dom::{Document, NodeData, NodeId, Ns};
 use rf_html::Parser;
 use rf_js::{Handle, ModuleId, Throw, Value, Vm};
-use rf_net::{Response, Url, trace};
+use rf_net::{Credentials, Response, Url, trace};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     mem::take,
@@ -63,6 +63,8 @@ pub(crate) struct Scripts {
     soon: Vec<Item>,
     ready: HashMap<u64, Source>,
     modules: HashMap<String, Entry>,
+    /// Modules asked for together with cookies, because of `crossorigin=use-credentials` on the script they came from.
+    trusting: HashSet<String>,
     waiters: Vec<(String, Waiter)>,
     imports: Option<Handle>,
     /// Obrazy, które zamówi koniec bieżącego kodu.
@@ -448,11 +450,15 @@ pub(crate) fn prepare(vm: &mut Vm, n: NodeId) -> R<()> {
         };
         if kind == Kind::Module {
             let name = Url { fragment: None, ..url }.to_string();
+            let attribute = world(vm).doc(|d| Credentials::module(d.attr(n, "crossorigin")));
+            if attribute == Credentials::Include {
+                w.scripts.borrow_mut().trusting.insert(name.clone());
+            }
             load_module(vm, &name, "")?;
             wait_module(vm, name, Waiter::Script(id))
         } else {
-            let cors = world(vm).doc(|d| d.attr(n, "crossorigin").is_some());
-            net::script(vm, url, id, cors, blocks);
+            let consent = world(vm).doc(|d| Credentials::of(d.attr(n, "crossorigin")));
+            net::script(vm, url, id, consent, blocks);
             Ok(())
         }
     };
@@ -621,7 +627,8 @@ fn load_module(vm: &mut Vm, url: &str, ty: &str) -> R<()> {
     }
     if let Some(u) = Url::parse(url) {
         w.scripts.borrow_mut().modules.insert(key, Entry::Loading);
-        net::module(vm, u, url.to_owned(), ty.to_owned());
+        let credentials = if w.scripts.borrow().trusting.contains(url) { Credentials::Include } else { Credentials::Same };
+        net::module(vm, u, url.to_owned(), ty.to_owned(), credentials);
     }
     Ok(())
 }
@@ -671,9 +678,15 @@ pub(crate) fn module_arrived(vm: &mut Vm, url: String, ty: String, reply: Result
 fn settle_module(vm: &mut Vm, key: &str, m: ModuleId) -> R<()> {
     let w = world(vm);
     w.scripts.borrow_mut().modules.insert(key.to_owned(), Entry::Ready(m));
+    let trusting = w.scripts.borrow().trusting.contains(key);
     for (spec, ty) in vm.module_requests(m) {
         match dep(vm, m, &spec) {
-            Ok(u) => load_module(vm, &u, &ty)?,
+            Ok(u) => {
+                if trusting {
+                    w.scripts.borrow_mut().trusting.insert(u.clone());
+                }
+                load_module(vm, &u, &ty)?
+            }
             Err(t) if t.is_termination() => return Err(t),
             Err(t) => {
                 let h = vm.handle(t.value());

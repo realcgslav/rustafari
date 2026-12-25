@@ -3,7 +3,7 @@
 use rf_css::State;
 use rf_dom::{Document, NodeId};
 use rf_net::{Response, Url};
-use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Net, Note, Reply, Runtime, Shared, Travel};
+use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Net, Note, Reply, Runtime, Shared, Socket, Travel};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -48,6 +48,7 @@ impl Net for Files {
         std::thread::spawn(move || done(me.answer(f)));
     }
     fn abort(&self, _: u64) {}
+    fn socket(&self, _: Socket) {}
     fn fork(&self, _: &Url) -> Arc<dyn Net> {
         Arc::new(self.clone())
     }
@@ -60,6 +61,7 @@ struct Page {
     focus: Option<NodeId>,
     notes: Vec<Note>,
     fetches: Vec<Fetch>,
+    sockets: Vec<Socket>,
     travels: Vec<Travel>,
     changes: Vec<String>,
     cookies: Vec<String>,
@@ -104,7 +106,7 @@ impl Frame for Window {
 
 impl Page {
     fn new() -> Page {
-        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None, files: Files::default() }
+        Page { doc: Document::new(), url: Url::parse("https://example.com/dir/page.html?q=1").unwrap(), focus: None, notes: vec![], fetches: vec![], sockets: vec![], travels: vec![], changes: vec![], cookies: vec![], motion: Default::default(), window: Weak::new(), run: None, files: Files::default() }
     }
 }
 
@@ -232,6 +234,9 @@ impl Host for Page {
     }
     fn abort(&mut self, id: u64) {
         self.fetches.retain(|f| f.id != id);
+    }
+    fn socket(&mut self, s: Socket) {
+        self.sockets.push(s);
     }
     fn travel(&mut self, t: Travel) {
         if let Travel::State { url, .. } = &t {

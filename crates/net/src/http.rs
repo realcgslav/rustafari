@@ -2,11 +2,13 @@
 
 use crate::{
     Url,
+    alive::{self, Moment},
     body::Body,
     budget::{Budget, Share, full},
-    cache::{Cache, Headers, Hit, Raw},
+    cache::{Cache, Headers, Hit, MAX_ENTRY, Raw, forbidden},
     cancel::Cancel,
     cookies::{Access, Changes, Jar},
+    cors::{Credentials, Permits, REFUSED, Redirects, allows, is_question, names_user},
     date,
     h2::{Again, Connection},
     site::site,
@@ -21,7 +23,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// For connecting, and for bytes that the server should take from us.
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
+/// For the status and the headers of an answer. After them a server may be silent as long as it likes: that is how chats
+/// and notifications work. `alive` notices when it is gone.
+pub(crate) const HEAD: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 300 });
+/// A connection that nobody used for so long is closed instead of being used again.
+pub(crate) const IDLE: Duration = Duration::from_secs(60);
 pub(crate) const MAX_BODY: u64 = 64 << 20;
 pub(crate) const MAX_HEADERS: u64 = 256 << 10;
 const MAX_REDIRECTS: usize = 20;
@@ -52,8 +60,14 @@ pub struct Request {
     pub navigation: bool,
     /// Tryb CORS, w którym obcy serwer musi się zgodzić na użycie odpowiedzi. Tak działają fonty i `fetch()`.
     pub cors: bool,
-    /// Only the server asked may answer: a redirect to another one is an error, and that one learns nothing.
-    pub stay: bool,
+    pub credentials: Credentials,
+    /// Another server has to agree in advance to a method or headers that forms can't send. Scripts ask like this.
+    pub asks: bool,
+    pub redirects: Redirects,
+    /// `Client` notes here that the request has been at another server than the page's.
+    pub strayed: bool,
+    /// And that such a server sent it on to yet another one, so nobody can say any more who really asks.
+    pub lost: bool,
     /// Pyta serwer także wtedy, gdy zapisana odpowiedź jest świeża.
     pub reload: bool,
     pub rank: Rank,
@@ -77,7 +91,7 @@ pub enum Rank {
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, stay: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, lost: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
     }
 }
 
@@ -109,8 +123,22 @@ impl Request {
         self.from.as_ref().is_some_and(|f| f.origin() != self.url.origin())
     }
 
+    /// Who asks, as servers see it.
+    fn origin(&self) -> String {
+        self.from.as_ref().filter(|_| !self.lost).map_or("null".into(), sender)
+    }
+
+    /// The one that the server has to allow to read the answer, if it has to.
+    fn reader(&self) -> Option<String> {
+        (self.cors && self.url.is_http() && (self.crosses() || self.strayed)).then(|| self.origin())
+    }
+
     /// Czy wolno wysłać i przyjąć ciasteczka. Ciasteczka stron trzecich są zablokowane.
     fn access(&self) -> Option<Access> {
+        let far = self.crosses() || self.strayed;
+        if self.credentials == Credentials::Omit || self.credentials == Credentials::Same && far || is_question(self) {
+            return None;
+        }
         if self.within.iter().any(|w| site(w) != site(&self.url)) {
             return None;
         }
@@ -120,14 +148,12 @@ impl Request {
                 true if self.reads() => Some(Access::CrossLink),
                 true => Some(Access::CrossPost),
             },
-            _ if self.cors && self.crosses() => None,
             _ => Some(Access::Same),
         }
     }
 
     /// Nie przepuszcza znaków, którymi dałoby się dopisać drugie żądanie.
     fn valid(&self) -> bool {
-        let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
         token(&self.method) && self.headers.iter().all(|h| token(&h.0) && !h.1.contains(['\r', '\n', '\0']))
     }
 }
@@ -163,20 +189,24 @@ pub(crate) struct Out<'a, 'b> {
     url: Url,
     /// The sender that the server has to allow to read the response.
     sender: Option<String>,
+    credentials: Credentials,
     choose: &'a mut Choose<'b>,
     asked: bool,
     sink: Option<Sink>,
-    /// The packed content of a page, for the cache.
-    packed: Vec<u8>,
+    /// The packed content of a page, for the cache. `None` when the cache won't take it.
+    packed: Option<Vec<u8>>,
 }
 
 /// Passes content on and keeps a copy.
-struct Tee<'a, R>(R, &'a mut Vec<u8>);
+struct Tee<'a, R>(R, &'a mut Option<Vec<u8>>);
 
 impl<R: Read> Read for Tee<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.0.read(buf)?;
-        self.1.extend_from_slice(&buf[..n]);
+        if self.1.as_mut().is_some_and(|v| v.len() + n > MAX_ENTRY) {
+            *self.1 = None;
+        }
+        self.1.iter_mut().for_each(|v| v.extend_from_slice(&buf[..n]));
         Ok(n)
     }
 }
@@ -186,7 +216,7 @@ impl Out<'_, '_> {
     pub fn takes(&mut self, status: u16, headers: &Headers) -> bool {
         if !self.asked && status != 304 && !(moved(status) && find(headers, "location").is_some()) {
             self.asked = true;
-            if !allows(headers, self.sender.as_deref()) {
+            if !allows(headers, self.sender.as_deref(), self.credentials) {
                 return false;
             }
             self.sink = (self.choose)(&self.url, status, headers);
@@ -211,17 +241,13 @@ impl Out<'_, '_> {
             None => Ok(()),
             Some(Sink::File(to)) => pour(&mut body, to),
             Some(Sink::Page(to)) => {
-                self.packed.clear();
+                // A stream of messages has no end that would be worth keeping.
+                let endless = find(headers, "content-type").is_some_and(|t| t.trim_start().starts_with("text/event-stream"));
+                self.packed = self.packed.take().filter(|_| !endless && !forbidden(headers)).map(|_| vec![]);
                 pour(&mut Tee(body, &mut self.packed), to)
             }
         }
     }
-}
-
-/// Whether the server lets the sender read its response. Without a sender it needs no permission.
-fn allows(headers: &Headers, sender: Option<&str>) -> bool {
-    let allowed = find(headers, "access-control-allow-origin").map(str::trim);
-    sender.is_none() || allowed == Some("*") || allowed == sender
 }
 
 fn moved(status: u16) -> bool {
@@ -232,6 +258,11 @@ pub(crate) fn find<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'
     headers.iter().find(|h| h.0.eq_ignore_ascii_case(name)).map(|h| &*h.1)
 }
 
+/// Whether the text can be a method or the name of a header.
+pub(crate) fn token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
 trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
@@ -239,6 +270,8 @@ struct Conn {
     io: BufReader<Box<dyn Stream>>,
     /// To samo gniazdo, żeby inny wątek mógł je zamknąć.
     sock: Arc<TcpStream>,
+    /// When its last answer ended.
+    used: Moment,
 }
 
 /// Serwer, port i czy używa TLS.
@@ -260,12 +293,13 @@ struct Host {
 pub struct Client {
     tls: Arc<rustls::ClientConfig>,
     /// To samo bez propozycji HTTP/2, dla serwerów, które go nie mają.
-    plain: Arc<rustls::ClientConfig>,
+    pub(crate) plain: Arc<rustls::ClientConfig>,
     hosts: Mutex<HashMap<Key, Host>>,
     /// Zwolniło się połączenie HTTP/1.1.
     freed: Condvar,
     cookies: Mutex<Jar>,
     cache: Mutex<Cache>,
+    pub(crate) permits: Permits,
     budget: Arc<Budget>,
     /// Responses being fetched ahead of need. A request for the same thing waits for them instead of asking twice.
     ahead: Mutex<HashSet<String>>,
@@ -293,12 +327,18 @@ impl Drop for Client {
     }
 }
 
+/// Ports of services that could take a request for commands of their own. The list comes from the Fetch standard.
+const BARRED: &[u16] = &[
+    0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+    540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+];
+
 /// Pochodzenie w nagłówku `Origin`. Plik z dysku i strona w piaskownicy nie mają własnego.
-fn sender(from: &Url) -> String {
+pub(crate) fn sender(from: &Url) -> String {
     if from.is_http() { from.origin() } else { "null".into() }
 }
 
-fn bad(msg: &str) -> io::Error {
+pub(crate) fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
@@ -312,7 +352,7 @@ impl Client {
             .with_no_client_auth();
         let plain = Arc::new(tls.clone());
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default(), budget: Arc::default(), ahead: Mutex::default(), landed: Condvar::new(), opened: OnceLock::new() }
+        Client { tls: Arc::new(tls), plain, hosts: Mutex::default(), freed: Condvar::new(), cookies: Mutex::default(), cache: Mutex::default(), permits: Permits::default(), budget: Arc::default(), ahead: Mutex::default(), landed: Condvar::new(), opened: OnceLock::new() }
     }
 
     pub fn get(&self, url: &Url) -> io::Result<Response> {
@@ -369,8 +409,11 @@ impl Client {
             return Err(bad("nieprawidłowe żądanie"));
         }
         for _ in 0..=MAX_REDIRECTS {
-            let by = if req.cors && req.url.is_http() && req.crosses() { req.from.as_ref().map(sender) } else { None };
-            let mut out = Out { url: req.url.clone(), sender: by.clone(), choose: &mut *choose, asked: false, sink: None, packed: vec![] };
+            let by = req.reader();
+            if let Some(by) = by.as_ref().filter(|_| req.asks) {
+                self.permit(&req, by, cancel)?;
+            }
+            let mut out = Out { url: req.url.clone(), sender: by.clone(), credentials: req.credentials, choose: &mut *choose, asked: false, sink: None, packed: None };
             let r = match req.url.scheme.as_str() {
                 "http" | "https" => self.budget.run(!req.reads(), cancel, |share| self.fetch(&req, cancel, share, &mut out))?,
                 "file" => {
@@ -395,16 +438,20 @@ impl Client {
                 "about" if req.url.path == "blank" => Response { body: Vec::new().into(), url: req.url.clone(), status: 200, headers: vec![("content-type".into(), "text/html".into())] },
                 _ => return Err(bad("nieobsługiwany rodzaj adresu")),
             };
-            if !allows(&r.headers, by.as_deref()) {
-                return Err(bad("serwer nie zgadza się na użycie przez tę stronę"));
+            if !allows(&r.headers, by.as_deref(), req.credentials) {
+                return Err(bad(REFUSED));
             }
             let target = r.header("location").filter(|_| moved(r.status)).and_then(|l| req.url.join(l));
             match target {
-                Some(t) if req.stay && t.origin() != req.url.origin() => return Err(bad("a redirect to another server")),
+                Some(_) if req.redirects == Redirects::Never => return Err(bad("a redirect where none is allowed")),
+                Some(t) if req.redirects == Redirects::Near && t.origin() != req.url.origin() => return Err(bad("a redirect to another server")),
+                Some(t) if req.cors && (by.is_some() || req.from.as_ref().is_some_and(|f| f.origin() != t.origin())) && r.header("location").is_some_and(names_user) => return Err(bad("a redirect that names a user")),
                 // Strona z sieci nie może przekierować do pliku na dysku.
                 Some(t) if t.is_http() => {
                     let fragment = t.fragment.clone().or(req.url.fragment.take());
+                    req.strayed |= req.crosses();
                     if t.origin() != req.url.origin() {
+                        req.lost |= req.crosses();
                         req.headers.retain(|h| !h.0.eq_ignore_ascii_case("authorization"));
                     }
                     req.redirect(r.status);
@@ -454,9 +501,10 @@ impl Client {
     pub fn wipe_cookies(&self) {
         self.jar().wipe();
         *self.cache.lock().unwrap() = Cache::default();
+        self.permits.forget();
     }
 
-    fn headers(&self, req: &Request) -> Headers {
+    pub(crate) fn headers(&self, req: &Request) -> Headers {
         let mut out = req.headers.clone();
         let mut add = |name: &str, value: String| {
             if find(&out, name).is_none() {
@@ -473,11 +521,9 @@ impl Client {
             if !(f.scheme == "https" && req.url.scheme == "http") {
                 add("Referer", if req.crosses() { format!("{}/", f.origin()) } else { Url { fragment: None, ..f.clone() }.to_string() });
             }
-            if !req.reads() || req.cors && req.crosses() {
-                add("Origin", f.origin());
-            }
-        } else if req.from.is_some() && (!req.reads() || req.cors) {
-            add("Origin", "null".into());
+        }
+        if req.from.is_some() && (!req.reads() || req.reader().is_some()) {
+            add("Origin", req.origin());
         }
         if let Some(access) = req.access()
             && let Some(c) = self.jar().open().read(&req.url, access, false, date::now())
@@ -487,6 +533,16 @@ impl Client {
         out
     }
 
+    /// Keeps the cookies from an answer, if the one who asked may have them.
+    pub(crate) fn take_cookies(&self, req: &Request, headers: &Headers, now: u64) {
+        if req.access().is_some() {
+            let mut jar = self.jar();
+            for (_, v) in headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
+                jar.store(&req.url, v, false, now);
+            }
+        }
+    }
+
     /// Jedno żądanie HTTP bez przekierowań: ciasteczka, pamięć podręczna, sieć.
     fn fetch(&self, req: &Request, cancel: &Cancel, share: &mut Share, out: &mut Out) -> io::Result<Response> {
         let start = Instant::now();
@@ -494,7 +550,10 @@ impl Client {
         let now = date::now();
         // Pamięć podręczna jest osobna dla każdej strony. Wspólna zdradzałaby, co otwierano gdzie indziej.
         let page = req.within.first().or(req.from.as_ref().filter(|_| !req.navigation)).unwrap_or(&req.url);
-        let key = format!("{} {}", site(page).1, Url { fragment: None, ..req.url.clone() });
+        let site = site(page).1;
+        // An answer made for someone the server knows must not serve a request without cookies, nor the other way round.
+        let place = |cookies: bool| format!("{site} {} {}", if cookies { '+' } else { '-' }, Url { fragment: None, ..req.url.clone() });
+        let key = place(req.access().is_some());
         let own = |h: &(String, String)| h.0.eq_ignore_ascii_case("range") || h.0.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("if-"));
         let cached = req.method == "GET" && !req.headers.iter().any(own);
         if cached {
@@ -506,20 +565,18 @@ impl Client {
                 None => {}
             }
         }
+        out.packed = cached.then(Vec::new);
         let mut raw = self.request(req, &headers, cancel, share, out)?;
         trace(Some(start), || format!("net {} {} B {}", raw.status, raw.body.len(), req.url));
-        if req.access().is_some() {
-            let mut jar = self.jar();
-            for (_, v) in raw.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
-                jar.store(&req.url, v, false, now);
-            }
-        }
-        match out.sink {
-            Some(Sink::Page(_)) => raw.body = std::mem::take(&mut out.packed).into(),
+        self.take_cookies(req, &raw.headers, now);
+        let whole = match out.sink {
+            Some(Sink::Page(_)) => out.packed.take().map(|p| raw.body = p.into()).is_some(),
             Some(Sink::File(_)) => return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: raw.body }),
-            None => {}
-        }
-        if cached {
+            None => true,
+        };
+        if cached && !whole {
+            self.cache.lock().unwrap().remove(&key);
+        } else if cached {
             let mut cache = self.cache.lock().unwrap();
             if raw.status == 304 {
                 raw = cache.confirm(&key, &headers, raw.headers, now, req.ahead).ok_or_else(|| bad("serwer potwierdził nieznaną odpowiedź"))?;
@@ -528,7 +585,9 @@ impl Client {
             }
         } else if !req.reads() {
             // Zmiana na serwerze unieważnia to, co zapisaliśmy.
-            self.cache.lock().unwrap().remove(&key);
+            let mut cache = self.cache.lock().unwrap();
+            cache.remove(&place(true));
+            cache.remove(&place(false));
         }
         if out.used() {
             return Ok(Response { url: req.url.clone(), status: raw.status, headers: raw.headers, body: Arc::default() });
@@ -631,7 +690,8 @@ impl Client {
         host.busy += 1;
         // Serwer mógł w międzyczasie zamknąć połączenie. Wtedy próbujemy na nowym. Formularza nie wolno
         // wysłać dwa razy, więc od razu dostaje nowe.
-        let reused = if req.reads() && first.is_none() { host.idle.pop() } else { None };
+        host.idle.retain(|c| c.used.elapsed() < IDLE);
+        let reused = if (req.reads() || is_question(req)) && first.is_none() { host.idle.pop() } else { None };
         drop(hosts);
         let mut run = |c: Conn, out: &mut Out| {
             let sock = c.sock.clone();
@@ -656,7 +716,10 @@ impl Client {
     }
 
     /// Nowe połączenie, dla HTTPS już po uzgodnieniu szyfrowania.
-    fn connect(&self, (host, port, secure): &Key, config: &Arc<rustls::ClientConfig>) -> io::Result<(TcpStream, Option<rustls::ClientConnection>)> {
+    pub(crate) fn connect(&self, (host, port, secure): &Key, config: &Arc<rustls::ClientConfig>) -> io::Result<(TcpStream, Option<rustls::ClientConnection>)> {
+        if BARRED.contains(port) {
+            return Err(bad("the port belongs to another service"));
+        }
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         let mut last = bad("nie znaleziono serwera");
         let start = Instant::now();
@@ -674,6 +737,7 @@ impl Client {
             s.set_read_timeout(Some(TIMEOUT))?;
             s.set_write_timeout(Some(TIMEOUT))?;
             s.set_nodelay(true)?;
+            alive::watch(&s);
             if !secure {
                 return Ok((s, None));
             }
@@ -695,7 +759,7 @@ fn buffered(sock: TcpStream, tls: Option<rustls::ClientConnection>) -> io::Resul
         Some(tls) => Box::new(rustls::StreamOwned::new(tls, sock)),
         None => Box::new(sock),
     };
-    Ok(Conn { io: BufReader::with_capacity(16 << 10, stream), sock: same })
+    Ok(Conn { io: BufReader::with_capacity(16 << 10, stream), sock: same, used: Moment::now() })
 }
 
 fn key(url: &Url) -> Key {
@@ -704,11 +768,12 @@ fn key(url: &Url) -> Key {
 
 /// What a response fetched ahead can stand in for.
 fn spot(req: &Request) -> String {
-    format!("{} {} {}", req.cors, req.from.as_ref().map(|f| site(f).1).unwrap_or_default(), Url { fragment: None, ..req.url.clone() })
+    format!("{} {} {} {}", req.cors, req.access().is_some(), req.from.as_ref().map(|f| site(f).1).unwrap_or_default(), Url { fragment: None, ..req.url.clone() })
 }
 
 /// Jedno żądanie HTTP/1.1. Oddaje też połączenie, jeśli wolno go użyć ponownie.
 fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share, out: &mut Out) -> io::Result<(Raw, Option<Conn>)> {
+    conn.sock.set_read_timeout(Some(HEAD))?;
     let c = &mut conn.io;
     let mut head = format!("{} {} HTTP/1.1\r\nHost: {}\r\nConnection: keep-alive\r\n", req.method, req.url.path, req.url.authority());
     for (n, v) in headers {
@@ -728,9 +793,10 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share,
             break h;
         }
     };
+    conn.sock.set_read_timeout(None)?;
     let get = |n: &str| find(&headers, n);
     let length = get("content-length").and_then(|v| v.trim().parse::<u64>().ok());
-    let left = if req.method == "HEAD" || matches!(status, 204 | 304) {
+    let mut left = if req.method == "HEAD" || matches!(status, 204 | 304) {
         Left::Length(0)
     } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
         Left::Chunk(0)
@@ -738,6 +804,10 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share,
         length.map_or(Left::Close(true), Left::Length)
     };
     let mut keep = !matches!(left, Left::Close(_)) && !http10 && !get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
+    // Nobody reads what comes with a permission, and it may never end.
+    if is_question(req) && !matches!(left, Left::Length(0)) {
+        (left, keep) = (Left::Length(0), false);
+    }
     let mut raw = Vec::new();
     if out.takes(status, &headers) {
         let mut body = Incoming { c, left };
@@ -754,6 +824,7 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share,
             return Err(large());
         }
     }
+    conn.used = Moment::now();
     Ok((Raw { status, headers, body: raw.into() }, keep.then_some(conn)))
 }
 
@@ -874,7 +945,7 @@ fn read_line(c: &mut impl BufRead) -> io::Result<String> {
 
 type Head = (u16, Vec<(String, String)>, bool);
 
-fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
+pub(crate) fn read_head(c: &mut impl BufRead) -> io::Result<Head> {
     let first = read_line(c)?;
     let status = first.split(' ').nth(1).and_then(|s| s.parse().ok()).filter(|_| first.starts_with("HTTP/1.")).ok_or_else(|| bad("zła odpowiedź serwera"))?;
     let mut headers = Vec::new();
@@ -954,7 +1025,7 @@ fn decode64(s: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::Part;
     use std::net::TcpListener;
@@ -967,7 +1038,7 @@ mod tests {
     }
 
     /// Serwer, który przyjmuje jedno połączenie, odpowiada po kolei i zwraca otrzymane żądania.
-    fn serve(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    pub(crate) fn serve(answers: Vec<String>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let run = std::thread::spawn(move || {
@@ -995,7 +1066,7 @@ mod tests {
         (port, run)
     }
 
-    fn answer(status: &str, headers: &str, body: &str) -> String {
+    pub(crate) fn answer(status: &str, headers: &str, body: &str) -> String {
         format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
     }
 
@@ -1084,7 +1155,7 @@ mod tests {
         let page = Url::parse("https://strona.pl/x").unwrap();
         for (allow, ok) in [("", false), ("Access-Control-Allow-Origin: *\r\n", true), ("Access-Control-Allow-Origin: https://strona.pl\r\n", true), ("Access-Control-Allow-Origin: https://inna.pl\r\n", false)] {
             let (port, server) = serve(vec![answer("200 OK", allow, "font")]);
-            let r = Client::default().send(Request { cors: true, ..Request::part(url(port, "/f"), &page) }, &Cancel::default());
+            let r = Client::default().send(Request { cors: true, credentials: Credentials::Same, ..Request::part(url(port, "/f"), &page) }, &Cancel::default());
             assert_eq!(r.is_ok(), ok, "{allow}");
             assert!(server.join().unwrap()[0].contains("Origin: https://strona.pl\r\n"));
         }
@@ -1099,7 +1170,7 @@ mod tests {
             answer("302 x", &format!("Location: http://127.0.0.1:{far}/\r\n"), ""),
             answer("302 x", "Location: data:text/javascript,1\r\n", ""),
         ]);
-        let get = |path| Client::default().send(Request { stay: true, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default());
+        let get = |path| Client::default().send(Request { redirects: Redirects::Near, ..Request::part(url(port, path), &url(port, "/")) }, &Cancel::default());
         assert_eq!(&*get("/a").unwrap().body, b"near");
         assert!(get("/far").is_err() && get("/data").is_err());
         server.join().unwrap();
@@ -1184,7 +1255,7 @@ mod tests {
         let raw = |e: &str, body: Vec<u8>| Raw { status: 200, headers: vec![("Content-Encoding".into(), e.into())], body: body.into() };
         let u = Url::parse("https://a.pl/").unwrap();
         let unpacked = |u: &Url, raw: Raw| {
-            let mut out = Out { url: u.clone(), sender: None, choose: &mut |_, _, _| None, asked: false, sink: None, packed: vec![] };
+            let mut out = Out { url: u.clone(), sender: None, credentials: Credentials::Same, choose: &mut |_, _, _| None, asked: false, sink: None, packed: None };
             Arc::new(Budget::default()).run(true, &Cancel::default(), |s| finished(raw.clone(), s, &mut out))
         };
         assert_eq!(unpacked(&u, raw("br", br.clone())).unwrap().body[..], *"Zażółć gęślą jaźń ".repeat(20).as_bytes());

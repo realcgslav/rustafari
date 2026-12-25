@@ -4,11 +4,12 @@
 //! od razu wiadomo, że serwer je zamknął. Wysyła ten, kto akurat ma co wysłać.
 
 use crate::{
+    alive::Moment,
     budget::Share,
     cache::{Headers, Raw},
     cancel::Cancel,
     hpack::{Decoder, Encoder},
-    http::{MAX_BODY, MAX_HEADERS, Out, Rank, Request, TIMEOUT, find},
+    http::{HEAD, IDLE, MAX_BODY, MAX_HEADERS, Out, Rank, Request, TIMEOUT, find},
 };
 use std::{
     collections::HashMap,
@@ -25,8 +26,6 @@ const WINDOW: usize = 16 << 20;
 const MAX_FRAME: usize = 16 << 10;
 /// Tyle ramek może mieć jeden blok nagłówków i tyle potwierdzeń może czekać na wysłanie. Chroni przed zalewaniem pustymi ramkami.
 const MAX_FLOOD: usize = 1000;
-/// Bezczynne połączenie zamykamy, żeby nie zajmowało pamięci.
-const IDLE: Duration = Duration::from_secs(60);
 /// Po tak długiej ciszy połączenie mogło umrzeć bez śladu, na przykład po uśpieniu laptopa.
 const DOUBT: Duration = Duration::from_secs(10);
 /// Tyle czekamy wtedy na jakikolwiek znak życia.
@@ -187,8 +186,8 @@ struct State {
     leaving: bool,
     dead: Option<Fail>,
     /// Kiedy ostatnio coś przyszło i kiedy ostatnio coś robiliśmy.
-    heard: Instant,
-    used: Instant,
+    heard: Moment,
+    used: Moment,
 }
 
 fn number(b: &[u8]) -> u32 {
@@ -237,7 +236,7 @@ impl State {
         }
         frame(&mut out, kind::SETTINGS, 0, 0, &settings);
         frame(&mut out, kind::WINDOW, 0, 0, &(WINDOW as u32 - 65_535).to_be_bytes());
-        let now = Instant::now();
+        let now = Moment::now();
         State {
             tls,
             out,
@@ -634,7 +633,7 @@ impl Connection {
             if n == 0 {
                 continue;
             }
-            s.heard = Instant::now();
+            s.heard = Moment::now();
             let mut input = &sealed[..n];
             let mut open = true;
             while open && !input.is_empty() {
@@ -759,12 +758,13 @@ impl Connection {
                 s = self.flush(s);
                 continue;
             }
-            let mut wait = TIMEOUT.saturating_sub(st.progress.elapsed());
+            // After the head only the end of the connection ends the waiting.
+            let mut wait = if st.head.is_some() && left == 0 { HEAD } else { HEAD.saturating_sub(st.progress.elapsed()) };
             if wait.is_zero() {
                 self.expire(&mut s, id);
                 break;
             }
-            if doubt && heard < now {
+            if doubt && heard.at < now {
                 let alive = ALIVE.saturating_sub(now.elapsed());
                 if alive.is_zero() {
                     self.kill(&mut s, Fail::lost("połączenie umarło po przerwie"));
@@ -776,7 +776,7 @@ impl Connection {
         }
         let Some(st) = s.streams.remove(&id) else { return Err(Fail::bad("zgubiona odpowiedź")) };
         *share = st.share;
-        s.used = Instant::now();
+        s.used = Moment::now();
         if left > 0 && matches!(st.end, Some(Ok(()))) {
             // Serwer odpowiedział, nie czekając na resztę treści.
             frame(&mut s.out, kind::RESET, 0, id, &code::NONE.to_be_bytes());
@@ -805,14 +805,14 @@ impl Connection {
     /// Odpowiedź utknęła. Gdy milczy całe połączenie, następne żądania mają dostać nowe.
     fn expire(&self, s: &mut State, id: u32) {
         s.reset(id, code::CANCEL, Fail::new(Again::Never, ErrorKind::TimedOut, "serwer nie odpowiada"));
-        if s.heard.elapsed() >= TIMEOUT {
+        if s.heard.elapsed() >= HEAD {
             self.kill(s, Fail::new(Again::Never, ErrorKind::TimedOut, "serwer nie odpowiada"));
         }
     }
 
     /// Czeka na miejsce wśród równoczesnych żądań. Obrazy przepuszczają przodem style i fonty.
     fn slot(&self, late: bool, cancel: &Cancel) -> Result<MutexGuard<'_, State>, Fail> {
-        let start = Instant::now();
+        let start = Moment::now();
         let mut s = self.lock();
         s.used = start;
         let mut waits = false;
@@ -826,7 +826,7 @@ impl Connection {
             if s.streams.len() < s.max_streams && !(late && s.urgent > 0) {
                 break Ok(());
             }
-            if start.elapsed().min(s.heard.elapsed()) >= TIMEOUT {
+            if start.elapsed().min(s.heard.elapsed()) >= HEAD {
                 break Err(Fail::new(Again::Never, ErrorKind::TimedOut, "serwer nie przyjmuje żądań"));
             }
             if !late && !waits {
@@ -862,7 +862,6 @@ impl Read for Incoming<'_> {
                 let Some(st) = s.streams.get_mut(&self.id) else { return Ok(0) };
                 if !st.body.is_empty() {
                     self.now = std::mem::take(&mut st.body);
-                    st.progress = Instant::now();
                     let read = std::mem::take(&mut st.unread) as u32;
                     if st.end.is_none() && read > 0 {
                         frame(&mut s.out, kind::WINDOW, 0, self.id, &read.to_be_bytes());
@@ -877,12 +876,7 @@ impl Read for Incoming<'_> {
                     s.reset(self.id, code::CANCEL, Fail::cancelled());
                     continue;
                 }
-                let wait = TIMEOUT.saturating_sub(st.progress.elapsed());
-                if wait.is_zero() {
-                    self.c.expire(&mut s, self.id);
-                    continue;
-                }
-                s = self.ready.wait_timeout(s, wait).unwrap().0;
+                s = self.ready.wait(s).unwrap();
             }
         }
         let n = buf.len().min(self.now.len() - self.at);

@@ -153,7 +153,7 @@ fn secure(vm: &mut Vm, _: Args) -> R {
     let w = world(vm);
     let h = w.host.borrow();
     let u = h.site();
-    Ok((u.scheme == "https" || u.scheme == "file" || matches!(&*u.host, "localhost" | "127.0.0.1" | "[::1]")).into())
+    Ok((u.scheme == "file" || net::safe(&u)).into())
 }
 fn origin(vm: &mut Vm, _: Args) -> R {
     let s = {
@@ -705,7 +705,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("pull", 0, net::pull), ("socket", 0, net::socket), ("socketSend", 0, net::socket_send), ("socketClose", 0, net::socket_close), ("socketSize", 0, net::socket_size), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("agent", 0, agent), ("random", 0, random), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),

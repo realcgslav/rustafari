@@ -1,6 +1,9 @@
 //! Testy skryptów WPT oparte na `testharness.js`: liczy podtesty, które przeszły.
 //!
 //! `testharness KATALOG_WPT PLIK_Z_BŁĘDAMI dom html/dom domparsing css/selectors ...`
+//!
+//! Our own server knows only files. Tests that need scripts on the server or WebSocket want the one from WPT: with
+//! `WPT_SERVER=PORT` the tests come from it, and its `browser_host` has to be `web-platform.localhost`.
 
 #[path = "wpt/server.rs"]
 mod server;
@@ -45,7 +48,13 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, report, dirs @ ..] = &args[..] else { panic!("użycie: testharness KATALOG_WPT PLIK_Z_BŁĘDAMI KATALOGI...") };
     let root = PathBuf::from(root).canonicalize().expect("katalog WPT");
-    let port = server::serve(root.clone(), REPORT);
+    let port = match std::env::var("WPT_SERVER") {
+        Ok(port) => {
+            std::fs::write(root.join("resources/testharnessreport.js"), REPORT).expect("the report script");
+            port.parse().expect("a port")
+        }
+        Err(_) => server::serve(root.clone(), REPORT),
+    };
     let mut tests = Vec::new();
     dirs.iter().for_each(|d| collect(&root.join(d), &root, &mut tests));
     tests.sort();

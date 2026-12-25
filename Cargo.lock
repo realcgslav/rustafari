@@ -1323,6 +1323,8 @@ version = "0.1.0"
 dependencies = [
  "brotli-decompressor",
  "flate2",
+ "ring",
+ "rustix 1.1.7",
  "rustls",
  "webpki-roots",
 ]
@@ -1401,6 +1403,7 @@ dependencies = [
  "rf-media",
  "rf-net",
  "rf-text",
+ "ring",
  "smithay-clipboard",
  "softbuffer",
  "winit",

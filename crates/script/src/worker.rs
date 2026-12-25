@@ -5,7 +5,7 @@ use crate::{
     Agent, Runtime, call_export, chunks,
     events::{self, Failure},
     frames,
-    host::{Change, Fetch, Fit, Host, Metrics, Note, Reply, Shared, Travel},
+    host::{Change, Fetch, Fit, Host, Metrics, Note, Reply, Shared, Socket, Travel},
     iface::{Attr, Method},
     messages::{self, End, Hub, Inbox, Mail, Parcel, SharedBlob, lock},
     net, window,
@@ -13,7 +13,7 @@ use crate::{
 };
 use rf_dom::{Document, NodeId};
 use rf_js::{Args, Value, Vm};
-use rf_net::{Response, Url};
+use rf_net::{Credentials, Redirects, Response, Url};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -30,6 +30,7 @@ pub trait Net: Send + Sync {
     /// The answer comes from another thread.
     fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>);
     fn abort(&self, id: u64);
+    fn socket(&self, s: Socket);
     /// The network for a worker started by this one at the address `worker`.
     fn fork(&self, worker: &Url) -> Arc<dyn Net>;
 }
@@ -309,7 +310,7 @@ fn block(w: &World, id: u64) -> Reply {
 /// Asks for a script and waits. With `stay` only the server asked may answer.
 fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
-    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, stay, urgent: true, flow: None });
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, credentials: Credentials::Include, asks: false, redirects: if stay { Redirects::Near } else { Redirects::Follow }, urgent: true, flow: None });
     block(w, id).ok()
 }
 
@@ -432,7 +433,7 @@ EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent Prog
 DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \
 ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest \
 WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy \
-TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
+TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch WebSocket EventSource XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
 TextEncoder TextDecoder ImageData Worker";
 
 /// Names of the global object that differ from those of a window, or `None` when it has no such name.
@@ -476,6 +477,10 @@ impl Host for Place {
         if self.sent.remove(&id) {
             self.net.abort(id);
         }
+    }
+    fn socket(&mut self, s: Socket) {
+        self.sent.insert(s.id);
+        self.net.socket(s);
     }
     fn doc(&self) -> &Document {
         &self.doc

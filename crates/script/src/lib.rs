@@ -34,9 +34,9 @@ mod world;
 mod zip;
 
 pub use canvas::size as canvas_size;
-pub use flow::Flow;
+pub use flow::{Flow, Wire};
 pub use frames::{is_host, own_source};
-pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Travel, find_frame};
+pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Socket, Travel, find_frame};
 pub use rf_dom::NodeId;
 pub use scripts::preload;
 pub use storage::{forget_sites, forget_tab};
