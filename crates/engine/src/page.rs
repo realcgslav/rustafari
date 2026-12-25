@@ -1219,10 +1219,11 @@ impl Page {
         let known = cascade.known.take();
         list.fill(&tree, &window, &own, &ground, &replaced, &mut rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground));
         cascade.known = known;
+        // Nothing has scrolled since the last time, so whoever needed another layout for it has asked already.
+        list.settle(&window);
         trace(Some(start), || format!("commands for {} boxes", tree.boxes.len()));
         (self.view, self.cascade) = (Some((tree, list)), Some(cascade));
         self.order(asks, loader);
-        self.settle();
     }
 
     /// [`Page::complete`] outside a frame.

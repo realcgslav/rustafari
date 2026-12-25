@@ -439,6 +439,18 @@ mod tests {
         }
     }
 
+    /// Making the paint commands must not ask for another layout, or the page never rests.
+    #[test]
+    fn a_follower_of_a_sticky_box_rests() {
+        let (mut p, fonts) = (page("<!doctype html><style>:root { padding: 40px; block-size: 200% } body { height: 100% } #s { position: sticky; top: 0; anchor-name: --s } #a { position: absolute; position-anchor: --s; position-area: bottom span-right } #b { position: absolute; position-anchor: --s; top: anchor(outside); right: anchor(inside) }</style><div id=s>s</div><div id=a>a</div><div id=b>b</div>"), Fonts::system());
+        p.update(SIZE, &fonts, None);
+        p.scroll_to((0.0, 100.0));
+        for _ in 0..3 {
+            p.update(SIZE, &fonts, None);
+        }
+        assert!(!p.outdated());
+    }
+
     /// The first picture of a long page comes from its start, and nobody but the reader notices.
     #[test]
     fn the_start_of_a_long_page_comes_first() {
