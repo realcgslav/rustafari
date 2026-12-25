@@ -8,13 +8,13 @@ const LOST: u64 = 128 << 10;
 
 /// The header of one frame.
 #[derive(Clone, Copy, PartialEq, Debug)]
-struct Head {
-    codec: Codec,
+pub(super) struct Head {
+    pub codec: Codec,
     /// Bytes with the header. Zero when only the next frame tells, as in FLAC.
-    size: u32,
-    rate: u32,
-    channels: u16,
-    samples: u32,
+    pub size: u32,
+    pub rate: u32,
+    pub channels: u16,
+    pub samples: u32,
     /// The number of the first sample, where the frame says it.
     first: Option<u64>,
 }
@@ -41,6 +41,27 @@ fn adts(b: &[u8]) -> Option<Head> {
     let size = (b[3] as u32 & 3) << 11 | (b[4] as u32) << 3 | b[5] as u32 >> 5;
     let channels = (b[2] as u16 & 1) << 2 | b[3] as u16 >> 6;
     (size > 7).then_some(Head { codec: Codec::Aac, size, rate, channels: channels.max(1), samples: 1024 * (b[6] as u32 % 4 + 1), first: None })
+}
+
+/// The header of a frame of MP3 or AAC.
+pub(super) fn known(b: &[u8]) -> Option<Head> {
+    mp3(b).or_else(|| adts(b))
+}
+
+/// What an MP3 frame that describes the file says, from the word that marks it.
+fn description<'a>(h: &Head, data: &'a [u8]) -> Option<Bytes<'a>> {
+    let side = match (h.samples, h.channels) {
+        (1152, 1) => 17,
+        (1152, _) => 32,
+        (_, 1) => 9,
+        _ => 17,
+    };
+    let marked = |at: usize, marks: &[&[u8; 4]]| data.get(at..).filter(|b| marks.iter().any(|m| b.starts_with(*m))).map(Bytes);
+    marked(4 + side, &[b"Xing", b"Info"]).or_else(|| marked(36, &[b"VBRI"]))
+}
+
+pub(super) fn describes(h: &Head, data: &[u8]) -> bool {
+    h.codec == Codec::Mp3 && description(h, data).is_some()
 }
 
 /// The rate and the channels from the header of a FLAC file.
@@ -175,18 +196,8 @@ impl Frames {
 
     /// The first frame of many MP3 files is silent and describes the file.
     fn read_xing(&mut self, h: &Head, data: &[u8]) -> Option<()> {
-        let side = match (h.samples, h.channels) {
-            (1152, 1) => 17,
-            (1152, _) => 32,
-            (_, 1) => 9,
-            _ => 17,
-        };
-        let mut b = Bytes(data.get(4 + side..)?);
-        if !matches!(b.take(4)?, b"Xing" | b"Info") {
-            let mut b = Bytes(data.get(36..)?);
-            if b.take(4)? != b"VBRI" {
-                return None;
-            }
+        let mut b = description(h, data)?;
+        if b.take(4)? == b"VBRI" {
             b.skip(10)?;
             self.total = Some(b.u32()? as i64 * h.samples as i64);
             return Some(());
@@ -216,8 +227,8 @@ impl Frames {
 
     /// The first frame at or after `at`. `sure` asks for another one right behind it, because chance bytes can look like a header.
     fn frame(&self, s: &mut dyn Source, at: u64, sure: bool) -> io::Result<Option<(u64, Head, Vec<u8>)>> {
-        let known = |b: &[u8]| {
-            let h = if self.track[0].setup.is_empty() { mp3(b).or_else(|| adts(b)) } else { flac(b, &self.track[0].setup) }?;
+        let fits = |b: &[u8]| {
+            let h = if self.track[0].setup.is_empty() { known(b) } else { flac(b, &self.track[0].setup) }?;
             (self.track[0].rate == 0 || h.codec == self.track[0].codec).then_some(h)
         };
         let mut b = vec![0; 16 << 10];
@@ -227,7 +238,7 @@ impl Frames {
             if i + 16 > have {
                 if have < b.len() || i as u64 > LOST {
                     // The last frame may be shorter than any header we look for.
-                    if i >= have || known(&b[i..have]).is_none() {
+                    if i >= have || fits(&b[i..have]).is_none() {
                         return Ok(None);
                     }
                 } else {
@@ -236,7 +247,7 @@ impl Frames {
                     continue;
                 }
             }
-            let Some(h) = known(&b[i..have]) else {
+            let Some(h) = fits(&b[i..have]) else {
                 i += 1;
                 continue;
             };
@@ -258,7 +269,7 @@ impl Frames {
                         have += fill(s, at + have as u64, &mut b[have..])?;
                         continue;
                     }
-                    if known(&b[j..have]).is_some_and(next) {
+                    if fits(&b[j..have]).is_some_and(next) {
                         break;
                     }
                     j += 1;
@@ -271,7 +282,7 @@ impl Frames {
                 continue;
             }
             let end = (i + size).min(have);
-            let follows = || end >= have || known(&b[end..have]).is_some_and(|n| n.codec == h.codec && n.rate == h.rate);
+            let follows = || end >= have || fits(&b[end..have]).is_some_and(|n| n.codec == h.codec && n.rate == h.rate);
             if (sure || i > 0) && !follows() {
                 i += 1;
                 continue;

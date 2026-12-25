@@ -125,7 +125,8 @@
       if (!found) throw err("Failed to execute 'createImageBitmap' on 'Window': The source image is not available.", 'InvalidStateError');
       size = found;
     } else if (source instanceof window.HTMLVideoElement) {
-      throw err("Failed to execute 'createImageBitmap' on 'Window': The provided element has not retrieved data.", 'InvalidStateError');
+      size = [source.videoWidth, source.videoHeight];
+      if (source.readyState < 2 || !size[0]) throw err("Failed to execute 'createImageBitmap' on 'Window': The provided element has not retrieved data.", 'InvalidStateError');
     } else {
       throw new TypeError("Failed to execute 'createImageBitmap' on 'Window': The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or ImageData or OffscreenCanvas or SVGImageElement or VideoFrame)'.");
     }

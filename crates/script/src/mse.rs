@@ -6,7 +6,7 @@ use crate::{
     world::{R, world},
 };
 use rf_js::{Args, Value, Vm};
-use rf_media::mse::{Feed, Trouble};
+use rf_media::mse::{Feed, Form, Trouble};
 use std::sync::Arc;
 
 /// The source an object from [`new`] stands for.
@@ -45,9 +45,19 @@ macro_rules! calls {
         }
     )* };
 }
+
+/// `mse.js` calls them 0, 1 and 2.
+fn form(vm: &mut Vm, a: &Args, i: usize) -> R<Form> {
+    Ok(match num(vm, a, i)? as u32 {
+        0 => Form::Mp4,
+        1 => Form::Webm,
+        _ => Form::Bare,
+    })
+}
+
 const DONE: Value = Value::UNDEFINED;
 calls! {
-    add |vm, a, f| Value::int(f.add(flag(vm, &a, 1)) as i32);
+    add |vm, a, f| Value::int(f.add(form(vm, &a, 1)?) as i32);
     drop_buffer |vm, a, f, id| { f.drop_buffer(id); DONE };
     append |vm, a, f, id| {
         let data = a.at(vm, 2);
@@ -62,7 +72,7 @@ calls! {
         }
     };
     reset |vm, a, f, id| { f.reset(id); DONE };
-    retype |vm, a, f, id| { f.retype(id, flag(vm, &a, 2)); DONE };
+    retype |vm, a, f, id| { f.retype(id, form(vm, &a, 2)?); DONE };
     remove |vm, a, f, id| { f.remove(id, num(vm, &a, 2)?, num(vm, &a, 3)?); DONE };
     buffered |vm, a, f, id| media::pairs(vm, &f.buffered(id));
     inside |vm, a, f, id| f.inside(id);

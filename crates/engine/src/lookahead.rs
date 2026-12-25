@@ -17,8 +17,8 @@ pub(crate) enum Ahead {
     Connect(Url),
 }
 
-/// What an element asks for: an address, whether the server must agree to it and get cookies, and how urgent it is.
-type Want<'a> = (&'a str, (bool, Credentials), Rank);
+/// What an element asks for: an address, whether the server must agree to it and get cookies, how urgent it is, and what it is for.
+type Want<'a> = (&'a str, (bool, Credentials), Rank, &'static str);
 
 /// What `<link>` needs right away. `None` as the inner value means just a connection.
 pub(crate) fn link<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> Option<(&'a str, Option<Want<'a>>)> {
@@ -31,15 +31,16 @@ pub(crate) fn link<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> Option<(&'a st
         return None;
     }
     let want = if has("stylesheet") && !has("alternate") && attr("disabled").is_none() {
-        (href, consent, Rank::Now)
+        (href, consent, Rank::Now, "style")
     } else if has("modulepreload") {
-        (href, module, Rank::Soon)
+        (href, module, Rank::Soon, "script")
     } else if has("preload") && media.is_empty() {
         match &*get("as").to_ascii_lowercase() {
-            "style" => (href, consent, Rank::Now),
-            "font" if matches!(&*get("type").to_ascii_lowercase(), "" | "font/woff2" | "font/woff" | "font/ttf" | "font/otf") => (href, (true, Credentials::Same), Rank::Soon),
-            "script" | "fetch" => (href, consent, Rank::Soon),
-            "image" if attr("imagesrcset").is_none() => (href, consent, Rank::Late),
+            "style" => (href, consent, Rank::Now, "style"),
+            "font" if matches!(&*get("type").to_ascii_lowercase(), "" | "font/woff2" | "font/woff" | "font/ttf" | "font/otf") => (href, (true, Credentials::Same), Rank::Soon, "font"),
+            "script" => (href, consent, Rank::Soon, "script"),
+            "fetch" => (href, consent, Rank::Soon, "empty"),
+            "image" if attr("imagesrcset").is_none() => (href, consent, Rank::Late, "image"),
             _ => return None,
         }
     } else {
@@ -49,6 +50,7 @@ pub(crate) fn link<'a>(attr: impl Fn(&str) -> Option<&'a str>) -> Option<(&'a st
 }
 
 pub(crate) struct Lookahead {
+    /// In whose name to ask.
     pub page: Url,
     base: Url,
     within: Arc<[Url]>,
@@ -84,8 +86,8 @@ fn tag_len(text: &[u8]) -> Option<usize> {
 }
 
 impl Lookahead {
-    pub fn new(page: Url, within: Arc<[Url]>) -> Self {
-        Lookahead { base: page.clone(), page, within, left: vec![], raw: None, templates: 0, pictures: 0, seen: HashSet::new(), hosts: HashSet::new() }
+    pub fn new(base: Url, page: Url, within: Arc<[Url]>) -> Self {
+        Lookahead { base, page, within, left: vec![], raw: None, templates: 0, pictures: 0, seen: HashSet::new(), hosts: HashSet::new() }
     }
 
     /// Reads the next piece of the page.
@@ -154,7 +156,7 @@ impl Lookahead {
         let consent = Credentials::of(attr("crossorigin"));
         let want = match &*tag.name {
             "base" => {
-                if let Some(u) = attr("href").and_then(|h| self.page.join(h)).filter(Url::is_http) {
+                if let Some(u) = attr("href").and_then(|h| self.base.join(h)).filter(Url::is_http) {
                     self.base = u;
                 }
                 None
@@ -165,19 +167,19 @@ impl Lookahead {
                 let code = kind.is_empty() || kind.ends_with("/javascript") || kind.ends_with("/ecmascript");
                 let module = kind == "module";
                 let rank = if module || attr("defer").is_some() || attr("async").is_some() { Rank::Soon } else { Rank::Now };
-                (code || module).then_some((src, Some((src, if module { (true, Credentials::module(attr("crossorigin"))) } else { consent }, rank))))
+                (code || module).then_some((src, Some((src, if module { (true, Credentials::module(attr("crossorigin"))) } else { consent }, rank, "script"))))
             }),
             // An image with variants needs the page's width, and a lazy one may never be needed. Their server will be.
             _ => attr("src").map(|src| {
                 let simple = self.pictures == 0 && attr("srcset").is_none() && !attr("loading").is_some_and(|l| l.eq_ignore_ascii_case("lazy"));
-                (src, simple.then_some((src, consent, Rank::Late)))
+                (src, simple.then_some((src, consent, Rank::Late, "image")))
             }),
         };
         let Some((href, want)) = want else { return };
         let Some(url) = self.base.join(href.trim()).filter(Url::is_http) else { return };
-        if let Some((_, (cors, credentials), rank)) = want {
+        if let Some((_, (cors, credentials), rank, dest)) = want {
             if self.seen.insert(url.to_string()) {
-                out.push(Ahead::Fetch(Request { cors, credentials, rank, awaited: rank == Rank::Now, within: self.within.clone(), ..Request::part(url, &self.page) }));
+                out.push(Ahead::Fetch(Request { cors, credentials, rank, dest, awaited: rank == Rank::Now, within: self.within.clone(), ..Request::part(url, &self.page) }));
             }
         } else if url.origin() != self.page.origin() && (tag.name == "link" || self.hosts.len() < HOSTS) && self.hosts.insert(url.origin()) {
             out.push(Ahead::Connect(url));
@@ -201,7 +203,7 @@ mod tests {
     fn finds_the_same_however_the_page_is_cut() {
         let page = Url::parse("https://a.pl/x/y").unwrap();
         for size in [1, 2, 7, 64, PAGE.len()] {
-            let mut l = Lookahead::new(page.clone(), Arc::default());
+            let mut l = Lookahead::new(page.clone(), page.clone(), Arc::default());
             let found: Vec<String> = PAGE
                 .as_bytes()
                 .chunks(size)

@@ -1309,7 +1309,7 @@ fn source(vm: &mut Vm, v: Value, what: &str, on: Option<(f32, f32)>) -> R<Option
             }
             Ok(Some(Source { pixels: Arc::new(Pixels { w: 1, h: 1, data: vec![0] }), size: (w as f32, h as f32), clean: true }))
         }
-        Some((_, "video")) => Ok(None),
+        Some((n, "video")) => Ok(world(vm).host.borrow_mut().film_picture(n, on).map(|(pixels, size, clean)| Source { pixels, size, clean })),
         Some((n, "img" | "image")) => {
             let w = world(vm);
             let found = w.host.borrow_mut().picture(n);

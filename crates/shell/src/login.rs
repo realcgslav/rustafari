@@ -50,7 +50,7 @@ impl Browser {
         self.close_list();
         if let Some(l) = login.filter(|_| id == "ok") {
             self.loader.client().sign_in(&l.url, &name, &password);
-            self.reload_in(at);
+            self.reload_in(at, true);
             self.tabs[at].signing = true;
         }
     }

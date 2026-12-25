@@ -46,7 +46,7 @@ pub use rf_dom::NodeId;
 pub use rf_js::hurry;
 pub use scripts::preload;
 pub use timers::beat;
-pub use shelf::{forget_sites, forget_tab, keep_sites, site_changes, sites_changed, write_site};
+pub use shelf::{forget_sites, forget_tab, keep_sites, place_of, site_changes, site_clearer, sites_changed, write_site};
 pub use windows::{enter as enter_window, enter_frame, frame_gone, is_opener, moved as window_moved, name_of as window_name, named as named_window};
 pub use worker::Net;
 

@@ -52,6 +52,11 @@ pub fn site(url: &Url) -> (&str, &str) {
     (&url.scheme, registrable(&url.host).unwrap_or(&url.host))
 }
 
+/// Whether two addresses belong to the same site. Most of the time the hosts are equal and nothing has to be looked up.
+pub fn same_site(a: &Url, b: &Url) -> bool {
+    a.scheme == b.scheme && (a.host == b.host || site(a) == site(b))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

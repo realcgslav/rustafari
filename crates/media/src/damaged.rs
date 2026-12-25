@@ -2,7 +2,7 @@
 
 use crate::{
     demux::Demux,
-    mse::{Feed, Reader},
+    mse::{Feed, Form, Reader},
 };
 use std::sync::Arc;
 
@@ -21,15 +21,19 @@ impl Dice {
 #[test]
 fn damaged_pieces_never_panic() {
     let var = |name: &str, or: u64| std::env::var(name).map_or(or, |v| v.parse().unwrap());
-    let files = ["frag.mp4", "a.mp4", "vp9.webm", "av1.webm"].map(|n| (n, std::fs::read(format!("{}/tests/data/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap()));
+    let files = ["frag.mp4", "a.mp4", "vp9.webm", "av1.webm", "a.mp3", "a.aac"].map(|n| (n, std::fs::read(format!("{}/tests/data/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap()));
     let (from, mut frames) = (var("SEED", 1), 0);
     for seed in from..from + var("COUNT", 300) {
         let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut got = 0;
             let feed = Arc::new(Feed::new());
-            let (name, clean) = &files[d.below(4)];
-            let id = feed.add(name.ends_with("webm"));
+            let (name, clean) = &files[d.below(6)];
+            let id = feed.add(match *name {
+                "vp9.webm" | "av1.webm" => Form::Webm,
+                "a.mp3" | "a.aac" => Form::Bare,
+                _ => Form::Mp4,
+            });
             for _ in 0..3 {
                 let mut data = clean.clone();
                 // Tables are a small part of a file, so most of the damage goes to its start and to names of boxes.
@@ -45,7 +49,7 @@ fn damaged_pieces_never_panic() {
                     *b = [0, 1, 0x7F, 0x80, 0xFF, d.0 as u8][d.below(6)];
                 }
                 let times = [0.0, -1.0, 0.3, 1.0, 5.0, 1e9, -1e300, f64::INFINITY];
-                let mut time = |d: &mut Dice| times[d.below(times.len())];
+                let time = |d: &mut Dice| times[d.below(times.len())];
                 match d.below(6) {
                     0 => feed.set_offset(id, time(&mut d)),
                     1 => feed.set_window(id, time(&mut d), time(&mut d)),
@@ -87,7 +91,7 @@ fn empty_frames_are_not_free() {
     let made = |name: &[u8; 4], body: Vec<u8>| [&(body.len() as u32 + 8).to_be_bytes()[..], name, &body].concat();
     let words = |w: &[u32]| w.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>();
     let feed = Feed::new();
-    let id = feed.add(false);
+    let id = feed.add(Form::Mp4);
     let first = clean.windows(4).position(|w| w == b"moof").unwrap() - 4;
     assert!(feed.append(id, &clean[..first]) && feed.parse(id).is_ok());
     let mut failed = false;

@@ -2683,7 +2683,9 @@ Worth another look when 4K films or a laptop on battery matter. Power was not me
 
 **Two older faults found on the way.**
 - *A jump to a place that hadn't come yet lost a picture.* Moving a silent film before playing it could hang for ever at "seeking", or show a later key picture: a jump to 3 s led to the picture of 4 s. The sign that tells a waiting reader to give up also hit the first read at the new place, and that read was the picture all others build on. With sound it was often a packet of sound that got lost, so nobody noticed.
-- *A looping film in a covered window sometimes woke its decoder for a second*, about 16 pictures nobody saw. The jump back to the start came while the clock was telling the page of the end, and the clock took it for a need of the decoder. Two tests had failed once on a busy computer. One was caught at it, and for the other it is the likely reason. They now ask whether the decoder rests instead of waiting a fixed time.
+- *A looping film in a covered window sometimes woke its decoder for a second*, about 16 pictures nobody saw. The jump back to the start came while the clock was telling the page of the end, and the clock took it for a need of the decoder. A test caught it on a busy computer. It now asks whether the decoder rests instead of waiting a fixed time.
+- *A resting film counted one picture too many.* `a_film_played_in_the_background_rests` went on failing, about once in many full runs, and the reason first given here for it was wrong. Nothing woke the decoder. Between the moment it is sent away and the moment its line is cut, a little later, a picture could still come in. It lay there until the film reached its end, where the clock stops dozing until the page jumps back, and was then shown. The test looked for 1.5 s and the end came after 1.96 s, so it failed only when the computer stretched the wait. 60 runs under load on purpose never showed it. With the gap widened to 50 ms and a look of 2.5 s, 60 of 60 runs failed, and none of 60 after the repair: a decoder that is sent away ends its turn, so whatever it still says is old. The test looks for 2.5 s now, and another one hands over a late picture directly.
+- *The bar went on saying "loading" when a film was the last thing a page waited for.* The red line and the ✕ in place of the reload button stayed until something else changed the bar: every time on a page with a film and no scripts, now and then on others. Events of films don't repaint the bar, which was done here to save work, and one of them ends the waiting. It showed as a test that failed once on a busy computer, with different pixels in the toolbar (`a_film_that_skips_the_page_looks_the_same`). The test was right.
 
 ## 119. Synchronous requests, frames that keep their page, and `arguments` without an object
 
@@ -2875,7 +2877,99 @@ So registers, five times faster than running the bytes here, although Wizard sho
 
 *What it won't give.* Google Earth and large games will be too slow to use, and Earth needs WebGL too. The gain is for small modules: passwords, compression, pictures, documents.
 
-## 123. The longest wait, and whatever can nest
+## 123. Films on a canvas, sound without a container, shadows, and the three browsers next to each other
+
+**`drawImage` and `createImageBitmap` take a film.** Pages make previews and thumbnails this way, often from a film that is never on the page. Ours makes no pixels for a film nobody sees, so the script now asks for them: the player remembers the size for two seconds, and a paused film decodes its picture once more. The first call waits for that, at most 300 ms, and draws nothing when that is too short. A film drawn small is halved step by step first, like photos, so it doesn't flicker with single pixels.
+
+**What another server sent stays secret.** A canvas with such a film can't be read, unless the server agrees (`crossorigin`). An address that leads to another server and back counts as foreign too, because the other server chose where it ends. Pictures had this gap before: `<img>` looked only at the last address. The request now carries a mark that `Client` sets.
+
+**MP3 and AAC without a container in `SourceBuffer`.** Such frames say nothing about time, so they are heard in the order in which they come, and `mode` can't be `segments`. ID3 tags, the frame that only describes the file, and up to 128 kB of rubbish are skipped. 40,000 damaged files ended without a crash.
+
+**`mediasource-duration.html` passed 3 or 4 times out of 12, now 11 of 12.** After a shorter `duration` the page asked whether the film stands beyond the new end, but the player had sometimes moved it there already. Now it asks first. The one failure left was not looked into.
+
+**Shadows of boxes.** Each pixel of a blurred shadow was counted anew in every frame that touched it. Now it is counted once. How dark a pixel is depends only on the distance from the edges, so the four corners with one row and one column between them are enough for a box of any size, and boxes with the same corners and blur share them. One byte per pixel will do, because painting rounds to 1/255 anyway. At most 512 kB is kept for one shadow and 4 MB for all, and only while the last frame uses them. Larger ones are counted each time.
+
+A page with nine cards of 380x180 px, corners of 12 px and a blur of 40 px, all of it painted again in each frame, millions of instructions per frame without the 2.8 for the rest of the page:
+
+| | |
+|---|---:|
+| before | 270 |
+| kept, pixel by pixel | 39 |
+| kept, a stretch at a time | 9.5 |
+| kept, a true blur | 9.2 |
+
+The memory of that page went from 29.4 to between 29.7 and 30.0 MB.
+
+*First with the same pixels, then with better ones.* The first version gave exactly the old pixels: 0 of 3.8 million were different. Only then did a look at the picture show that the old ones were wrong. The distance from a round corner was a rough one, and it jumped where the corner begins, so large shadows had square seams at their corners. Now the shadow is what the specification asks for, a box under a Gaussian blur: exact along the rows, and down the columns a sum of strips that are thinnest at the tip of a corner. Six kinds of boxes are within 1.5 of 255 of a slow reference from a blur of 5 px up. Against Chrome, on a page with seven kinds of shadows:
+
+| | before | now |
+|---|---:|---:|
+| mean difference of 255 | 1.92 | 0.65 |
+| pixels more than 8 apart | 7.06% | 0.06% |
+
+What is left are single pixels on round edges.
+
+*What didn't work.* Adding the width of a pixel to the blur made straight edges worse, 8 of 255 instead of 4 at a blur of 2 px, because they lie on whole pixels already.
+
+**Next to the others again.** The same way of measuring as in section 101: local pages, no windows, no graphics card, no sound, whole process trees, release build, the three browsers in turn. The computer was busy (load 21 to 30), the same for all. The middle one of three runs:
+
+| | Rustafari | Chromium | Firefox |
+|---|---:|---:|---:|
+| 720p30 H.264, part of a core | 24% | 23% | 106% |
+| 1080p60 H.264 | 105% | 88% | 161% |
+| 720p30 drawn on a 640 px canvas | 54% | 54% | 119% |
+| Memory (PSS), 720p30 | 106 MB | 390 MB | 703 MB |
+| Memory (PSS), 1080p60 | 169 MB | 444 MB | 696 MB |
+| Memory (PSS), canvas | 94 MB | 844 MB | 668 MB |
+| Dropped of 480, 1080p60, three runs | 0, 0, 0 | 12, 1, 2 | 20, 15, 20 |
+| First counted picture after `play()`, 720p30 | 52 ms | 6 ms | 156 ms |
+
+In section 101 it was 45% against 20% at 720p, and 164% against 82% at 1080p60. Now 720p costs the same as in Chromium with about a quarter of the memory, and 1080p60 still a fifth more. The first picture comes 30 to 50 ms later than in Chromium, because our decoder starts only when somebody wants to see the film.
+
+This doesn't say how it is in a window. There the others decode and compose with the graphics card, and all three also pay for showing the picture. Browsers in windows were not compared.
+
+## 124. Who asks and what for, and a server that empties its data
+
+**`Sec-Fetch-*`.** Servers use these four headers to refuse requests forged by another site. We sent none. The reference was Chrome 159 with a local server on three origins (own, same site, foreign): 145 kinds of requests, with redirects between the origins, links, forms, scripts with and without a click, loading again and going back, frames, sandboxes and workers.
+
+| Compared kinds | Count |
+|---|---|
+| different before | 126 of 128 |
+| different now | 12 of 145 |
+
+The twelve that are left:
+
+| Kind | Ours | Chrome |
+|---|---|---|
+| WebSocket (2) | `websocket`, `empty`, as the specification says | nothing |
+| `<object>` and `<embed>` with a page (2) | first tried as a picture, then asked for as a page, so the server gets two requests | one request |
+| `SharedWorker`, `<track>`, the manifest (3) | not asked for at all | asked for |
+| the site icon after loading again (5) | kept | asked for again |
+
+- A redirect is remembered: own → foreign → own is `cross-site`. The page that typed the address is `none`, also after a redirect.
+- `Sec-Fetch-User` needs the reader's click within the last five seconds, or the reader's own act in our interface. It isn't sent when a page moves by itself.
+- They go only over connections nobody can listen to (HTTPS and the own computer), as the specification says. A page on a router gets none.
+- Our cache takes `Vary: Sec-Fetch-Dest` seriously, so things fetched ahead carry the same words as the later real request.
+- Three faults came out of the comparison. The parts of a sandboxed page were fetched ahead in the name of its server, with its cookies, and then once more without them. `location.reload()` repeated the request of whoever had led to the page. An outside drawing in `<use>` followed redirects to foreign servers.
+
+**`Clear-Site-Data`** emptied only cookies and logins. Now `"storage"` empties `localStorage`, `IndexedDB` and `sessionStorage` of all tabs, `"cache"` the cached answers, and `"*"` everything. It happens before anybody gets the answer, so the next script sees the empty storage. A server shown inside a page of another site can empty only what it keeps there. Requests without credentials change nothing. Thirteen steps on two origins gave the same results as Chrome. `"executionContexts"` and `"clientHints"` are ignored.
+
+**The two unknown causes from section 120** are both outside the browser:
+
+- *The row of the clinic.* The page chooses its layout by `screen.availWidth`, and Chrome without a window says 800 px, so it was Chrome that got the layout for phones. Read from the page's code and the numbers both browsers gave. A second run with a real screen got an empty page, so there is no direct proof. Comparisons now give Chrome a screen of 1920x1080.
+- *The shop's `undefined (reading 'prototype')`.* The page reads `window.HIncludeElement.prototype`, which nothing on it defines in the scripts we could read, catches the error itself and prints it. Any browser would.
+
+## 125. Session cookies last as long as the tabs
+
+A site that signs in with a cookie without a date forgot the reader at every start, even when the browser brought the last tabs back. Chrome and Firefox keep such cookies then. Now we do too, only with the setting "Last tabs".
+
+- They have a file of their own, `cookies-session`, with the same rules as the other: readable by the owner only, replaced whole, shared by several windows under a lock. Turning the setting off is then the removal of one file, and the start doesn't have to read anything to know that nothing was left.
+- *The setting on the disk decides at every save.* A window that still remembers "on" would otherwise bring the file back after another window has turned it off.
+- With the setting off nothing is noted or written. A file left by a run that ended badly goes away at the start, before any page.
+- "Cookies and site data", `Clear-Site-Data` and a server that takes a cookie back empty both files. Logins of HTTP Basic stay in memory only.
+- *What it costs the reader:* with "Last tabs" on, "until the browser closes" no longer means that. A site's own sign-out still works, and so does deleting cookies.
+
+## 126. The longest wait, and whatever can nest
 
 **Question.** The median wait for the wheel on wp.pl was fine, and yet once in every ride the page stood still for 0.1 to 0.9 s. What runs then? And after a page had nested the postponed wheel until the program died (section 117), what else can a page nest?
 

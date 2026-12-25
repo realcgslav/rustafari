@@ -53,8 +53,9 @@ pub enum Act {
     Save { request: Request, name: String, data: Option<(String, Vec<u8>)> },
     /// Something for a tab that a script opened, by its number.
     Window(u64, Order<Request>),
-    /// Skrypt odświeża stronę albo chodzi po historii karty.
-    Reload,
+    /// The page asks for itself once more, perhaps because of what the reader did.
+    Reload(bool),
+    /// A script walks through the history of the tab.
     Step(i32),
     /// Skrypt zmienił adres bez wczytywania strony.
     State { url: Url, replace: bool },
@@ -408,7 +409,7 @@ impl Page {
                     return Some(act);
                 }
                 let target = self.doc.attr(n, "target").map(str::to_owned);
-                return Some(self.leave_for(url.into(), target.as_deref(), tab, false));
+                return Some(self.leave_for(Request { activated: true, ..url.into() }, target.as_deref(), tab, false));
             }
             if let Some(kind) = self.doc.control(n) {
                 if self.doc.is_disabled(n) {
@@ -689,7 +690,7 @@ impl Page {
         let request = form::request(&self.doc, form, button, at, &self.url, self.base())?;
         let target = button.and_then(|b| self.doc.attr(b, "formtarget")).or_else(|| self.doc.attr(form, "target"));
         let target = target.map(str::to_owned);
-        Some(self.leave_for(request, target.as_deref(), tab, false))
+        Some(self.leave_for(Request { activated: true, ..request }, target.as_deref(), tab, false))
     }
 
     /// Enter w polu wysyła formularz tak, jakby naciśnięto jego pierwszy przycisk.
