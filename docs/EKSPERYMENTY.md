@@ -3057,7 +3057,7 @@ A search over random documents, each changed step by step, compares the layout a
 - Shared borders of a table were painted over a box out of the flow that only stands in a row. Chromium paints them under it.
 - A `<body>` that got its first background from a change of colours alone left the page white.
 
-## 128. Changes that can't get out of their element
+## 129. Changes that can't get out of their element
 
 A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although the field is a fixed box and nothing around it can tell what is written there. A script that moved a hidden element of its own (`div.imeselector`, several times per letter) cost as much.
 
@@ -3093,7 +3093,7 @@ A search on other seeds, run before the merge, still found two differences, so 3
 
 While these were checked, a third one turned up, once in about 10,000 documents: an element whose `::after` appeared was taken for one that already had it, because a child with `display: contents` had the same one, and what such a child generates lies in the parent's box.
 
-Wider and wider searches followed, with tens of thousands of documents. Most of what they found was on main too, and section 127 lists it. Two more came with this work. A `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
+Wider and wider searches followed, with tens of thousands of documents. Most of what they found was on main too, and section 128 lists it. Two more came with this work. A `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
 
 The other was a `<body>` with `position: absolute`. It counted as an element that nothing around can look into, but the page takes its background and scrolling from it, so a new background stayed inside. Now `<html>` and `<body>` are never such elements.
 
