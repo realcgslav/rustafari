@@ -292,3 +292,11 @@ fn a_turned_box_in_a_small_clip() {
         div { position: absolute; left: -900px; width: 10px; height: 10px; background: #f00; transform: translateX(900px) rotate(45deg) }";
     assert_eq!(pixels("<section><div>", css, 0.0, &[(85, 85), (75, 85)]), [0xFF0000, 0xFFFFFF]);
 }
+
+/// Tailwind writes its pills this way.
+#[test]
+fn an_infinite_radius_makes_a_pill() {
+    for r in ["9999px", "calc(infinity * 1px)", "3.4e38px"] {
+        assert_eq!(pixels(BOX, &format!("{RED} border-radius: {r} }}"), 0.0, &[(20, 20), (1, 1), (1, 20)]), [0xFF0000, 0xFFFFFF, 0xFF0000], "{r}");
+    }
+}
