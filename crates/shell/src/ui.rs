@@ -3,7 +3,7 @@
 //! The page is what matters, so the interface takes one line: the tabs, and the active one is the address. What is current is
 //! told by a lighter surface and darker letters, never by a loud colour. Red has one meaning: something is on its way.
 
-use rf_engine::{Frame, Glyphs, Page, escape, urlencode};
+use rf_engine::{Frame, Glyphs, Page, Question, escape, urlencode};
 use rf_net::{Url, date};
 use rf_text::Fonts;
 
@@ -558,6 +558,23 @@ pub fn settings(look: usize, engine: usize, restore: bool, zoom: f32, folder: &s
         row("Page zoom", "", &steps),
         row("Downloads", folder, "<button class=plain id=folder>Change…</button>"),
         data.iter().map(clear).collect::<String>().replacen("class='r", "class='r cut", 1)
+    )
+}
+
+/// The question of a script. The site signs it, so that nobody takes it for the browser's own words.
+pub fn question(host: &str, text: &str, q: &Question, again: bool) -> String {
+    let field = if let Question::Text(first) = q { format!("<input id=query value='{}'>", escape(first)) } else { String::new() };
+    let button = |show: bool, html: &'static str| if show { html } else { "" };
+    format!(
+        "{BASE}{POPUP}
+        #all {{ padding: 15px 19px 15px }} #who {{ font-size: 12px; line-height: 16px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }}
+        #text {{ margin: 6px 0 16px; line-height: 20px; max-height: 45vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere }} #query {{ display: block; box-sizing: border-box; width: 100%; margin-bottom: 16px }}
+        #foot {{ display: flex; gap: 8px; justify-content: flex-end }} #enough {{ margin: 0 auto 0 -12px; color: var(--dim) }}
+        </style><body><div id=all><div id=who>{}</div><div id=text>{}</div>{field}<div id=foot>{}{}<button class=plain id=ok>OK</button></div></div>",
+        if host.is_empty() { "This page".into() } else { escape(host) },
+        escape(text),
+        button(again, "<button id=enough>Stop asking</button>"),
+        button(*q != Question::Tell, "<button id=no>Cancel</button>"),
     )
 }
 

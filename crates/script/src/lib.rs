@@ -60,6 +60,22 @@ pub fn on_pause(f: fn() -> bool) {
     let _ = PAUSE.set(f);
 }
 
+/// What a script stops for until the reader answers: `alert`, `confirm`, or `prompt` with the text that is there at first.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Question {
+    Tell,
+    Sure,
+    Text(String),
+}
+
+type Ask = fn(&str, &Question) -> Option<String>;
+static ASK: OnceLock<Ask> = OnceLock::new();
+
+/// `f` shows the text of a script with its question, and comes back with the answer. `None` means a refusal.
+pub fn on_ask(f: Ask) {
+    let _ = ASK.set(f);
+}
+
 /// Pola zdarzenia z wejścia. Wartości idą wprost do zdarzenia.
 #[derive(Clone, Debug)]
 pub enum Field {

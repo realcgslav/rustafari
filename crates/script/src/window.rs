@@ -223,18 +223,36 @@ fn scroll_by(vm: &mut Vm, a: Args) -> R {
     w.host.borrow_mut().scroll_to(None, (from.0 + t[0].unwrap_or(0.0), from.1 + t[1].unwrap_or(0.0)));
     Ok(Value::UNDEFINED)
 }
-/// Okna dialogowe zatrzymałyby całą przeglądarkę, więc na razie tylko zapisujemy treść w konsoli.
-fn alert(vm: &mut Vm, a: Args) -> R {
+/// Asks the reader. Only for the site that the address bar names: a dialog of an advert would speak in the page's name.
+fn ask(vm: &mut Vm, a: Args, kind: &str, q: crate::Question) -> Result<Option<String>, rf_js::Throw> {
     let v = a.at(vm, 0);
-    let s = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
-    world(vm).print("alert", &s);
-    Ok(Value::UNDEFINED)
+    let s = if v.is_undefined() { String::new() } else { vm.to_text(v)?.replace("\r\n", "\n") };
+    let w = world(vm);
+    w.print(kind, &s);
+    let Some(ask) = crate::ASK.get() else { return Ok(None) };
+    let mine = w.host.borrow().origin();
+    let Some(frame) = w.host.borrow().frame() else { return Ok(None) };
+    let outer = std::iter::successors(frame.parent(), |f| f.parent()).all(|f| f.page().borrow().origin() == mine);
+    if !outer {
+        return Ok(None);
+    }
+    // A page that has never been laid out has nothing to show behind the question.
+    w.host.borrow_mut().node_at((0.0, 0.0));
+    Ok(vm.outside(|| ask(&s, &q)))
+}
+fn alert(vm: &mut Vm, a: Args) -> R {
+    ask(vm, a, "alert", crate::Question::Tell).map(|_| Value::UNDEFINED)
 }
 fn confirm(vm: &mut Vm, a: Args) -> R {
-    alert(vm, a).map(|_| false.into())
+    ask(vm, a, "confirm", crate::Question::Sure).map(|s| s.is_some().into())
 }
 fn prompt(vm: &mut Vm, a: Args) -> R {
-    alert(vm, a).map(|_| Value::NULL)
+    let v = a.at(vm, 1);
+    let first = if v.is_undefined() { String::new() } else { vm.to_text(v)? };
+    Ok(match ask(vm, a, "prompt", crate::Question::Text(first))? {
+        Some(s) => vm.string(&*s),
+        None => Value::NULL,
+    })
 }
 /// Nowe okno tylko w odpowiedzi na działanie użytkownika, inaczej strona zasypałaby go kartami.
 fn open(vm: &mut Vm, a: Args) -> R {

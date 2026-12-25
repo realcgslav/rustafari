@@ -69,6 +69,7 @@ impl Driver {
 
     pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
         rf_engine::on_pause(meanwhile::pause);
+        rf_engine::on_ask(meanwhile::ask);
         let mut browser = Browser::new(Loader::new(|| {}), dirs);
         browser.resize(size, scale);
         let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![] };
@@ -202,7 +203,7 @@ impl Driver {
         let moves = Rc::new(moves);
         let (serve, own) = (Rc::new(serve), moves.clone());
         let (desk, waiting) = (serve.clone(), self.browser.meanwhile.waiting.clone());
-        self.browser.meanwhile.desk = Some(Rc::new(move |b| {
+        self.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
             waiting.store(false, Ordering::Relaxed);
             desk(b, own.try_iter().collect());
         }));

@@ -641,6 +641,8 @@ impl Browser {
     fn close(&mut self, i: usize) {
         if self.held(i) {
             let id = self.tabs[i].id;
+            // A script that waits for an answer would never end.
+            self.close_list();
             return self.put_off(move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
         }
         if self.tabs.len() == 1 && !self.may_quit() {
@@ -765,6 +767,7 @@ impl Browser {
 
     pub fn go(&mut self, step: isize) {
         if self.held(self.at) {
+            self.close_list();
             return self.put_off(move |b| b.go(step));
         }
         self.go_in(self.at, step);
@@ -1736,6 +1739,9 @@ impl Browser {
     /// `late` is a press that had to wait for a script. The keyboard has followed it already, and may be elsewhere by now.
     fn press_now(&mut self, middle: bool, late: bool) {
         let l = self.layer();
+        if self.asks() && l == Layer::Page {
+            return;
+        }
         if self.waits(l) && !(l == Layer::Page && self.target(l).is_some_and(|(p, at)| p.on_bar(at))) {
             // The keyboard follows the click at once. The keys after it wait as well, and shortcuts don't have to.
             if l == Layer::Page {
@@ -1826,6 +1832,9 @@ impl Browser {
 
     /// The right button opens a menu for what is under it. An empty part of the bar has the window's own menu.
     pub fn press_right(&mut self) {
+        if self.asks() {
+            return;
+        }
         if self.waits(self.layer()) {
             return self.redo(Browser::press_right);
         }
@@ -1924,6 +1933,9 @@ impl Browser {
         self.unpinch();
         let l = self.layer();
         if l == Layer::Page {
+            if self.asks() {
+                return;
+            }
             self.close_list();
         }
         if l == Layer::Bar && dx + dy != 0.0 {

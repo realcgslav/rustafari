@@ -562,7 +562,7 @@ fn during(d: &mut Driver, code: &str, reader: impl Fn(&mut Browser) + 'static) -
     let (done, waiting) = (Rc::new(Cell::new(false)), d.browser.meanwhile.waiting.clone());
     let (seen, more) = (done.clone(), waiting.clone());
     waiting.store(true, Ordering::Relaxed);
-    d.browser.meanwhile.desk = Some(Rc::new(move |b| {
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
         more.store(false, Ordering::Relaxed);
         assert!(b.in_script());
         reader(b);
@@ -1711,4 +1711,57 @@ fn a_full_screen_belongs_to_the_page() {
     assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x0000FF, 0x1B1B1A));
     run(&mut d, "light");
     assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x00FF00, 0xF1F1EF));
+}
+
+/// Runs `code`, whose question the reader answers with `reader`.
+fn asked(d: &mut Driver, code: &str, reader: impl Fn(&mut Browser) + 'static) -> String {
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| if b.asks() { reader(b) }));
+    let out = d.browser.eval(code).unwrap_or_else(|e| e);
+    d.browser.meanwhile.desk = None;
+    assert!(!d.browser.asks());
+    out
+}
+
+#[test]
+fn a_script_waits_for_the_readers_answer() {
+    let (mut d, _, _) = open("/busy");
+    let click = |id: &'static str| move |b: &mut Browser| {
+        // A click beside the question does nothing.
+        b.moved((5.0, 400.0));
+        b.press(false);
+        b.release(false);
+        assert!(b.asks());
+        b.moved(b.locate(id).unwrap());
+        b.press(false);
+        b.release(false);
+    };
+    let key = |k: Key| move |b: &mut Browser| b.key(k.clone());
+    assert_eq!(asked(&mut d, "confirm('Delete?')", click("ok")), "true");
+    assert_eq!(asked(&mut d, "confirm('Delete?')", click("no")), "false");
+    assert_eq!(asked(&mut d, "confirm('Delete?')", key(Key::Enter)), "true");
+    assert_eq!(asked(&mut d, "confirm('Delete?')", key(Key::Escape)), "false");
+    assert_eq!(asked(&mut d, "String(alert('a\\nb'))", key(Key::Enter)), "undefined");
+    assert_eq!(asked(&mut d, "String(prompt('Name', 'old'))", key(Key::Escape)), "null");
+    assert_eq!(asked(&mut d, "prompt('Name', 'old')", key(Key::Enter)), "old");
+    let typed = |b: &mut Browser| {
+        b.mods.ctrl = true;
+        b.key(Key::Text("a".into()));
+        b.mods.ctrl = false;
+        b.insert("Żó");
+        b.key(Key::Text(" ".into()));
+        b.key(Key::Text("w".into()));
+        b.key(Key::Enter);
+    };
+    assert_eq!(asked(&mut d, "prompt('Name', 'old')", typed), "Żó w");
+    assert_eq!(js(&mut d, "clicks"), "0", "the page got none of the clicks");
+    // Another tab is a refusal, and so is a page that has asked enough.
+    assert_eq!(asked(&mut d, "confirm(1)", |b| b.new_tab(None, true)), "false");
+    run(&mut d, "key Ctrl+w");
+    let times = Rc::new(Cell::new(0));
+    let seen = times.clone();
+    let out = asked(&mut d, "[confirm(1), confirm(2), confirm(3)].join()", move |b| {
+        seen.set(seen.get() + 1);
+        b.answer_question("enough");
+    });
+    assert_eq!((out.as_str(), times.get()), ("false,false,false", 1));
 }

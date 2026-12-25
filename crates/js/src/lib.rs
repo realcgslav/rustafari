@@ -400,6 +400,13 @@ impl Vm {
     pub fn set_pause(&mut self, f: Option<fn() -> bool>) {
         self.pause = f;
     }
+    /// Does something outside of the script, whose limit of time stands still meanwhile.
+    pub fn outside<T>(&mut self, f: impl FnOnce() -> T) -> T {
+        let began = std::time::Instant::now();
+        let out = f();
+        self.deadline = self.deadline.map(|d| d + began.elapsed());
+        out
+    }
     /// The limit of memory of the heap in bytes (1 GB by default). A script that crosses it is interrupted.
     pub fn set_memory_limit(&mut self, bytes: usize) {
         self.heap.limit = bytes;
