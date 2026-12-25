@@ -209,6 +209,8 @@ pub(super) struct Nook {
     own: Cell<Rules>,
     copiers: RefCell<Copiers>,
     refresh: RefCell<Option<(Instant, Url)>>,
+    /// The page, the state of its scripts and its size after a turn that left nothing to do. Any change of the page clears it.
+    rest: Cell<Option<(u64, u32, (f32, f32))>>,
 }
 
 /// Wpis historii karty dodany bez zmiany strony głównej.
@@ -365,6 +367,7 @@ impl Nook {
             awake: Cell::new(false),
             closed: Cell::new(false),
             told: Cell::new(false),
+            rest: Cell::new(None),
             lazy: Cell::new(false),
             aside: Cell::new(false),
             fixed: Cell::new(false),
@@ -408,6 +411,7 @@ impl Nook {
 
     /// Zmienia stronę na jej miejscu. Skrypty w tym czasie nie działają, więc nic innego po nią nie sięgnie.
     fn poke<T>(&self, f: impl FnOnce(&mut Page) -> T) -> T {
+        self.rest.set(None);
         let page = self.page.borrow().clone();
         let mut p = page.borrow_mut();
         f(&mut p.0)
@@ -415,6 +419,7 @@ impl Nook {
 
     /// Wyjmuje stronę na czas `f`. `None`, gdy ktoś już ją wyjął.
     fn with<T>(&self, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        self.rest.set(None);
         let cell = self.page.borrow().clone();
         let mut page = {
             let mut c = cell.try_borrow_mut().ok()?;
@@ -650,6 +655,14 @@ impl Nook {
             return None;
         }
         let near = self.zone.get() > Zone::Far;
+        // A turn takes the whole page out and puts it back. A tab full of adverts has dozens of frames, and each timer of any
+        // of them would cost a turn of them all.
+        if self.rest.get().is_some_and(|r| r == self.state()) && (near || !self.awake.get()) {
+            let due = self.due();
+            if due != Some(Duration::ZERO) {
+                return due;
+            }
+        }
         if self.lazy.get() && near {
             self.begin(nest);
         }
@@ -713,6 +726,10 @@ impl Nook {
             nest.rested.set(true);
             self.with(Page::sleep);
         }
+        let idle = |p: &Page| p.media.is_none() && p.live.as_ref().is_none_or(|l| l.acts.is_empty());
+        if self.told.get() && !self.lazy.get() && self.wait.borrow().is_none() && self.refresh.borrow().is_none() && self.peek(idle) {
+            self.rest.set(Some(self.state()));
+        }
         [wait.flatten(), due.map(|t| t.saturating_duration_since(Instant::now()))].into_iter().flatten().min()
     }
 
@@ -737,6 +754,10 @@ impl Nook {
             other => other,
         };
         self.navigate(source, heir, true);
+    }
+
+    fn state(&self) -> (u64, u32, (f32, f32)) {
+        (self.shows.get(), self.peek(|p| p.runtime().map_or(0, |r| r.version())), self.size.get())
     }
 
     /// Czy strona ma coś do zrobienia od razu: wiadomość albo zdarzenie od innej strony.

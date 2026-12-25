@@ -2496,6 +2496,11 @@ impl Browser {
         (self.mouse.1 - self.size.1 + 8.0).max(0.0) + (self.mouse.1 - self.top()).min(0.0)
     }
 
+    /// Whether something the reader did isn't on the screen yet, whatever the page itself has to show.
+    pub fn owes_reader(&self) -> bool {
+        self.scrolled || self.gliding() || self.stale[1]
+    }
+
     pub fn is_covered(&self) -> bool {
         self.covered
     }

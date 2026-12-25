@@ -2749,7 +2749,70 @@ Suggestions, calendars, menus and filters answered to the mouse and the keyboard
 
 A login refused after a sent form asks again with GET, so the form has to be sent once more. A server with two different realms asks again when the reader moves between them. `Digest` is not supported. Tested with two local servers and made-up values. Taking out any of five parts of it (who may ask, which origin, only Basic, waiting for the reader in another tab, the words after a refusal) makes the test fail.
 
-## 121. Who asks and what for, and a server that empties its data
+## 121. At rest, and in a real window
+
+**The question.** Section 117 said that gazeta.pl at rest takes us 35% of a core and Chrome 12%, and that letters there got slower. All numbers on scrolling came from `--drive`, which has no screen. `tools/window.py` opens browsers in a real window on a hidden screen, measures them at rest, and moves two fingers on a touchpad. It runs on a bus of its own, so it can't touch the reader's windows.
+
+**Letters and the arrow on gazeta.pl are not worse.** Nine rounds in changing order, most of them started on a quiet computer, medians of the rounds:
+
+| | arrow, 95% | worst | letters, median | worst |
+|---|---|---|---|---|
+| `main` with section 114, without 117 | 33 ms | 53 ms | 65 ms | 263 ms |
+| section 117 without 114 | 19 ms | 45 ms | 222 ms | 776 ms |
+| both | 28 ms | 50 ms | 56 ms | 300 ms |
+
+The slow letters were real, but only before the two works were put together.
+
+**What gazeta.pl does at rest.**
+
+- *The 35% were no rest.* Those 20 s came right after scrolling, which makes the page load adverts for another 15 s. Then it takes 5 to 9%.
+- *After a minute the page opens itself anew* at `/0,0.html`. That is the peak in the table below, in Chrome too.
+- *Then a loop asks 233 times a second* whether `pp_gemius_identifier` exists. It gives `setTimeout` an undefined delay. Nobody can see it, and Chrome runs it as often (2,340 calls in 10 s, we 2,361). The page's own code takes 8 ms of each second, we took 75.
+
+**What was done.**
+
+- *A frame that nobody touched gets no turn.* Each wake-up of a page took every frame's page out, asked its scripts and put it back, and gazeta.pl has 21 frames. A frame now remembers that it had nothing to do until its page, scripts or size change.
+- *In a real window the reader gets pictures also during a frame's own layout.* The window asked for one picture at a time and took the request back only after that layout. So the page could be moved during it, but nobody saw that. Now the reader's movement may ask for another one. The page's own scripts still may not, because the window would draw more pictures than the screen shows.
+
+| | before | now |
+|---|---|---|
+| 30 idle frames and a 4 ms timer, 20 s | 4,150 M instructions | 770 M |
+| the same without frames | 149 M | 148 M |
+| gazeta.pl from 95 s to 115 s, `--drive`, 3 rounds | 7.4, 7.7, 7.6% of a core | 3.5, 4.4, 3.4% |
+
+**Rest in the window**, gazeta.pl untouched, its consent dialog open, 2 rounds, % of a core:
+
+| seconds | 10-30 | 30-50 | 50-70 | 70-90 | 90-110 | 110-130 | mean |
+|---|---|---|---|---|---|---|---|
+| before | 2.8, 1.2 | 0.6, 0.6 | 1.1, 7.2 | 26.5, 20.6 | 5.2, 4.8 | 4.9, 4.3 | 6.7 |
+| now | 1.0, 1.0 | 0.4, 0.5 | 12.3, 5.2 | 8.5, 15.8 | 3.7, 4.2 | 4.1, 4.0 | 5.1 |
+| Chrome | 18.0, 17.6 | 2.4, 2.4 | 13.6, 14.4 | 14.1, 35.5 | 6.3, 18.5 | 0.8, 14.5 | 13.2 |
+
+Chrome counts with all its processes. In one round of two it ended lower than we do.
+
+**The ride in the window**, 8 s at 900 px/s, medians of the rounds. The computer was fully taken by other work, so only the comparison counts:
+
+| | pictures apart, 95% before | now | worst before | now |
+|---|---|---|---|---|
+| Wikipedia, "Polska" (6 rounds) | 67 ms | 59 ms | 124 ms | 98 ms |
+| gazeta.pl, consent refused (8) | 41 ms | 40 ms | 73 ms | 65 ms |
+| bbc.com, 6 s after it opened (6) | 25 ms | 25 ms | 46 ms | 41 ms |
+
+On bbc.com the page is still loading 6 s after it opened, and the difference is in how long the first picture takes. In three rounds of six it came 726 to 888 ms after the first movement, now 62 ms at most in all six. Six rounds are few for something that happens in half of them. The table doesn't show it, because the tool counted gaps from the first picture; now it counts from the first movement. Chrome, in the same rounds, stood still for 2.3 to 2.7 s in every one.
+
+**What it costs.** An empty window: 26.9 MB before and 27.1 MB now, first frame after 48 and 44 ms (8 starts on the loaded computer; "now" also holds section 118).
+
+**What still waits.** The aim, 95% of pictures within 17 ms, is not reached on any of these pages. On Wikipedia a layout can't show anything at its end: 33 to 41 ms for the geometry of 36,000 to 44,000 boxes, then commands and painting. The page asks for about 30 such layouts in 8 s. On gazeta.pl no single thing is left: painting takes 9 ms under this load (4 to 5 on a quieter computer), and a picture waits about 6 ms for its turn.
+
+**Tried and not taken.** Again the picture before the scripts in every frame of a glide (section 117). In the window it changed nothing on Wikipedia in five rounds. The gaps between pictures measured for it with the arrow were worthless, see below.
+
+**Measurements that were wrong at first.**
+
+- *`--drive` drew a gliding page only when a key came*, every 33 ms, while a script ran. A window has a screen that asks for pictures in between. The drive command now has one too, so its gaps with the arrow can't be compared with older ones.
+- *`--drive` never showed the fault with the requests*, because only the window has them.
+- *The first two rounds on Wikipedia said 37 ms instead of 70.* Six rounds said 59 instead of 67.
+
+## 122. Who asks and what for, and a server that empties its data
 
 **`Sec-Fetch-*`.** Servers use these four headers to refuse requests forged by another site. We sent none. The reference was Chrome 159 with a local server on three origins (own, same site, foreign): 145 kinds of requests, with redirects between the origins, links, forms, scripts with and without a click, loading again and going back, frames, sandboxes and workers.
 
@@ -2780,7 +2843,7 @@ The twelve that are left:
 - *The row of the clinic.* The page chooses its layout by `screen.availWidth`, and Chrome without a window says 800 px, so it was Chrome that got the layout for phones. Read from the page's code and the numbers both browsers gave. A second run with a real screen got an empty page, so there is no direct proof. Comparisons now give Chrome a screen of 1920x1080.
 - *The shop's `undefined (reading 'prototype')`.* The page reads `window.HIncludeElement.prototype`, which nothing on it defines in the scripts we could read, catches the error itself and prints it. Any browser would.
 
-## 122. Session cookies last as long as the tabs
+## 123. Session cookies last as long as the tabs
 
 A site that signs in with a cookie without a date forgot the reader at every start, even when the browser brought the last tabs back. Chrome and Firefox keep such cookies then. Now we do too, only with the setting "Last tabs".
 

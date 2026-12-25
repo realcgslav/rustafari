@@ -172,6 +172,8 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - YouTube plays only the first minute of a film: then its server asks for a proof that we are a browser it knows, and we don't work around that. Films under DRM don't play at all. Films aren't decoded on the graphics card: a 1080p film at 60 frames a second takes about one processor core and a 720p one at 30 about a quarter, decoder included
 - saved passwords, passkeys, `Digest` sign-in, and calling functions of the window that opened this one
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
+- scrolling a long Wikipedia article in a real window: 95% of the gaps between pictures are under 59 ms, in Chrome under about 20 ms (medians of 6 rounds on a fully loaded computer, 25 December 2026)
+- wp.pl can still stand still for 0.2 to 0.9 s once in a long scroll while its adverts load
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
 - in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
@@ -235,6 +237,7 @@ One computer, a 1280×800 window, unless noted:
 |---|---|
 | Blank start, release build (measured on a second computer) | 19.3 million instructions, 25 MB peak memory; the program is 32.3 MB, of which about 1.4 MB came with hyphenation patterns and word dictionaries |
 | Next frame (Hacker News, MDN, Wikipedia, onet) | 0.5–3 ms |
+| gazeta.pl left alone in a window for 2 minutes, consent question open | 5.1% of a core on average, Chrome 13.2% (2 rounds; in one of them Chrome ended lower than we did) |
 | The "Polska" article on Wikipedia, with network and images | about 2 s |
 | Memory (PSS) with that article, no window | 69 MB, down from 125 MB |
 | The Guardian's home page, no window | 35 MB, down from 72 MB |
