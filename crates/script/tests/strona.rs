@@ -374,11 +374,16 @@ fn nothing_without_the_user_or_a_secure_connection() {
             out.push(await state('clipboard-write'), await state('clipboard-read'), await state('geolocation'), await state('notifications'), await state('camera'), await state('microphone'));
             out.push(await new Promise((ok) => navigator.geolocation.getCurrentPosition(() => ok('found'), (e) => ok(e.code))), Notification.permission, await Notification.requestPermission());
             out.push([typeof c, typeof ClipboardItem, typeof navigator.mediaDevices, typeof navigator.locks, typeof navigator.storage, typeof crypto.subtle, typeof crypto.randomUUID, typeof crypto.getRandomValues].join());
+            out.push(typeof WorkerGlobalScope);
+            const code = 'postMessage([isSecureContext, typeof navigator.locks, typeof navigator.storage, typeof navigator.userAgent].join())';
+            const w = new Worker(URL.createObjectURL(new Blob([code])));
+            out.push(await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.onerror = (e) => ok(e.message); }));
+            w.terminate();
         })().catch((e) => out.push(e.stack));
     </script>";
     for (url, want) in [
-        ("https://example.com/", "true,true,false,NotAllowedError,NotAllowedError,NotAllowedError,NotAllowedError,granted,denied,denied,denied,denied,denied,1,denied,denied,object,function,object,object,object,object,function,function"),
-        ("http://example.com/", "false,true,false,denied,denied,denied,denied,denied,denied,1,denied,denied,undefined,undefined,undefined,undefined,undefined,undefined,undefined,function"),
+        ("https://example.com/", "true,true,false,NotAllowedError,NotAllowedError,NotAllowedError,NotAllowedError,granted,denied,denied,denied,denied,denied,1,denied,denied,object,function,object,object,object,object,function,function,undefined,true,object,object,string"),
+        ("http://example.com/", "false,true,false,denied,denied,denied,denied,denied,denied,1,denied,denied,undefined,undefined,undefined,undefined,undefined,undefined,undefined,function,undefined,false,undefined,undefined,string"),
     ] {
         let t = load_into(Page { url: Url::parse(url).unwrap(), user: false, ..Page::new() }, ask, &HashMap::new());
         assert_eq!(t.run.eval("out.join()").as_deref(), Ok(want), "{url}");

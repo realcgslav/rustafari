@@ -234,3 +234,15 @@ fn a_page_that_leaves_ends_the_conversation() {
     assert_eq!(last, Some(lost()));
     assert!(start.elapsed() < Duration::from_secs(3));
 }
+
+#[test]
+fn a_login_goes_with_sockets_of_its_own_pages_only() {
+    for (own, page) in [(true, None), (false, Some("http://127.0.0.1/page")), (false, Some("https://strona.pl/"))] {
+        let (url, head) = serve("", drop);
+        let client = Client::default();
+        client.sign_in(&url, "admin", "made up");
+        let page = page.map_or_else(|| url.clone(), |p| Url::parse(p).unwrap());
+        client.converse(Request::part(url, &page), &[], &Outbox::default(), &Cancel::default(), &mut |_| true);
+        assert_eq!(head.recv().unwrap().contains("Authorization: Basic "), own, "{page:?}");
+    }
+}

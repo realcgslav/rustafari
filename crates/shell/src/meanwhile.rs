@@ -13,7 +13,7 @@ use crate::{
     popup::{Kind, Popup},
     ui,
 };
-use rf_engine::{Lent, Page, Question, Rect};
+use rf_engine::{Lent, Page, Question, Reader, Rect};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -41,10 +41,14 @@ pub struct Meanwhile {
     pub wheeled: Option<(f32, f32)>,
     /// What has to wait for the end of the script.
     later: Vec<Box<dyn FnOnce(&mut Browser)>>,
+    /// Those things are being done now.
+    catching_up: bool,
     /// What the reader has answered to a script.
     pub answer: Option<String>,
     /// The page that asked last, how many times, and whether the reader wants no more of it.
     pub asked: (u64, u32, bool),
+    /// The reader is leaving the page whose script is running.
+    gone: bool,
     /// An empty browser that stands in for the real one while that one is parked.
     spare: Option<Box<Browser>>,
 }
@@ -78,6 +82,18 @@ pub fn ask(text: &str, q: &Question) -> Option<String> {
     b.0.as_mut()?.ask(text, q)
 }
 
+/// Where the reader is while a page's script is running.
+pub fn reader() -> Option<Reader> {
+    let b = PARKED.take()?;
+    let at = match &b.meanwhile.running {
+        _ if b.meanwhile.gone || b.quit => Reader::Leaving,
+        Some(r) if r.0 != b.tab().id || b.is_covered() => Reader::Elsewhere,
+        _ => Reader::Here,
+    };
+    PARKED.set(Some(b));
+    Some(at)
+}
+
 /// Puts the browser back in its place, also when something fails on the way.
 struct Parked(Option<Box<Browser>>);
 
@@ -101,6 +117,7 @@ impl Drop for Work<'_> {
             self.browser.meanwhile.spare = Some(b);
         }
         self.browser.meanwhile.running = None;
+        self.browser.meanwhile.gone = false;
         if let Some(t) = self.browser.tabs.iter_mut().find(|t| t.id == self.tab) {
             t.page = self.page.take();
         }
@@ -110,7 +127,10 @@ impl Drop for Work<'_> {
 impl Browser {
     /// Does something with the page of tab `i` that may run its scripts. The reader doesn't wait for them.
     pub fn busy<T>(&mut self, i: usize, f: impl FnOnce(&mut Page, &Fonts) -> T) -> Option<T> {
-        let t = self.tabs.get_mut(i)?;
+        // What came first is done first, and it may close tabs.
+        let id = self.tabs.get(i)?.id;
+        self.catch_up();
+        let t = self.tabs.iter_mut().find(|t| t.id == id)?;
         let lent = self.meanwhile.desk.is_some().then(|| t.page.as_ref()?.lent()).flatten();
         let Some(lent) = lent.filter(|_| self.meanwhile.running.is_none()) else {
             return t.page.as_mut().map(|p| f(p, &self.fonts));
@@ -128,10 +148,32 @@ impl Browser {
             out
         });
         drop(work);
+        self.catch_up();
+        out
+    }
+
+    /// Does what had to wait for the end of a script. That runs scripts again, and what has to wait for those stays for the next
+    /// turn. Done at once it would nest: a page that answers the wheel slower than the wheel turns once used up the whole stack.
+    pub fn catch_up(&mut self) {
+        if self.meanwhile.catching_up || self.in_script() {
+            return;
+        }
+        self.meanwhile.catching_up = true;
         for f in std::mem::take(&mut self.meanwhile.later) {
             f(self);
         }
-        out
+        self.meanwhile.catching_up = false;
+    }
+
+    /// The same at the beginning of a turn, when nothing can be in the middle of it any more, even after a panic.
+    pub fn catch_up_anew(&mut self) {
+        self.meanwhile.catching_up &= self.in_script();
+        self.catch_up();
+    }
+
+    /// Whether something still has to be done and nothing stands in the way.
+    pub fn is_behind(&self) -> bool {
+        !self.meanwhile.later.is_empty() && !self.in_script()
     }
 
     /// Whether a script of tab `i` is running, so its page can only be looked at and moved.
@@ -155,6 +197,12 @@ impl Browser {
         l == Layer::Page && !self.mods.ctrl && self.popup.is_none() && self.target(l).is_some_and(|(p, at)| !p.frame_scrolls(at))
     }
 
+    /// The same for what takes the reader away from tab `i`. A script that waits for its server gives up.
+    pub fn put_off_leaving(&mut self, i: usize, f: impl FnOnce(&mut Browser) + 'static) {
+        self.meanwhile.gone |= self.held(i);
+        self.put_off(f);
+    }
+
     pub fn put_off(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
         self.meanwhile.later.push(Box::new(f));
     }
@@ -165,7 +213,7 @@ impl Browser {
         let t = &self.tabs[i];
         let id = t.id;
         if self.held(i) || self.in_script() && t.page.as_ref().is_some_and(Page::may_object) {
-            self.put_off(move |b| if let Some(i) = b.tabs.iter().position(|t| t.id == id) { again(b, i) });
+            self.put_off_leaving(i, move |b| if let Some(i) = b.tabs.iter().position(|t| t.id == id) { again(b, i) });
             return None;
         }
         // A window that can't be seen must not wait for an answer.
@@ -226,15 +274,20 @@ impl Browser {
         self.close_list();
         self.meanwhile.answer = None;
         let host = self.page().map_or(String::new(), |p| p.url.host.to_string());
+        self.show_sheet(Kind::Ask, ui::question(&host, text, q, again), if matches!(q, Question::Text(_)) { "query" } else { "ok" });
+    }
+
+    /// Shows a question at the top of the page, as tall as its text, with the keyboard in its element `first`.
+    pub fn show_sheet(&mut self, kind: Kind, html: String, first: &str) {
         let (top, size) = (self.top(), self.size);
         let (w, most) = (420.0f32.min(size.0 - 16.0), (size.1 - top - 24.0).max(1.0));
         let rect = |h: f32| Rect::new(((size.0 - w) / 2.0).max(0.0), top + 8.0, w, h);
-        self.show_popup(Kind::Ask, 0, ui::question(&host, text, q, again), rect(most));
+        self.show_popup(kind, 0, html, rect(most));
         if let Some(l) = &mut self.list {
             l.page.update((w, most), &self.fonts, None);
             let tall = l.page.by_id("all").and_then(|n| l.page.window_rect(n)).map_or(most, |r| r.h() + 2.0);
             l.rect = rect(tall.min(most));
-            l.page.focus_on(if matches!(q, Question::Text(_)) { "query" } else { "ok" });
+            l.page.focus_on(first);
         }
     }
 

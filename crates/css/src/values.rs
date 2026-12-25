@@ -286,13 +286,18 @@ impl<'a> Cur<'a> {
 
     /// Dzieli resztę wartości na części rozdzielone przecinkami najwyższego poziomu.
     pub fn split_commas(&mut self) -> Vec<Cur<'a>> {
+        self.split_by(Token::Comma)
+    }
+
+    /// The same at any token, such as the `/` between rows and columns. One inside `calc()` or a comment doesn't count.
+    pub fn split_by(&mut self, by: Token) -> Vec<Cur<'a>> {
         let mut parts = Vec::new();
         let mut start = self.lex.pos;
         loop {
             let at = self.lex.pos;
             match self.lex.next() {
                 Some(Token::Open(_) | Token::Function(_)) => { self.lex.skip_block(); }
-                Some(Token::Comma) => {
+                Some(t) if t == by => {
                     parts.push(Cur::new(&self.lex.src[start..at], self.units));
                     start = self.lex.pos;
                 }

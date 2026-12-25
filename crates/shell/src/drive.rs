@@ -87,6 +87,7 @@ impl Driver {
         rf_engine::on_pause(meanwhile::pause);
         rf_engine::on_show(meanwhile::show);
         rf_engine::on_ask(meanwhile::ask);
+        rf_engine::on_reader(meanwhile::reader);
         rf_engine::on_release(system::trim_memory);
         let mut browser = Browser::new(Loader::new(move || _ = ring.try_send(())), dirs);
         browser.resize(size, scale);

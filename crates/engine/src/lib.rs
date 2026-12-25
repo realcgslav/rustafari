@@ -22,5 +22,5 @@ pub use page::{ALL_MAY_START, Lent, Page, escape};
 pub use rf_css::style::Cursor;
 pub use rf_dom::NodeId;
 pub use rf_net::Request;
-pub use rf_script::{Order, Question, beat, forget_sites, forget_tab, is_opener, keep_sites, on_ask, on_pause, on_release, on_show, site_changes, sites_changed, write_site};
+pub use rf_script::{Order, Question, Reader, beat, forget_sites, forget_tab, is_opener, keep_sites, on_ask, on_pause, on_reader, on_release, on_show, site_changes, sites_changed, write_site};
 pub use rf_render::{Frame, Glyphs, Patch, Rect};

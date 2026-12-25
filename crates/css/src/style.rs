@@ -7,6 +7,7 @@ use crate::{
     figure,
     font::{self, Feature, FontPalette, Tag},
     gaps::{self, Beside, Cut, Inset, Run},
+    lexer::Token,
     mix::{Mix, Mixer},
     offset::{OffsetPath, Reach, Turn},
     timing::{self, Easing},
@@ -3807,7 +3808,6 @@ fn align(c: &mut Cur) -> Option<Align> {
 }
 
 fn track(c: &mut Cur) -> Option<Track> {
-    use crate::lexer::Token;
     if let Some(fr) = c.accept(|t| match t {
         Token::Dim(n, u) if u.eq_ignore_ascii_case("fr") => Some(n),
         _ => None,
@@ -3941,13 +3941,18 @@ fn areas(rows: Vec<Vec<Box<str>>>) -> Option<List<Vec<Box<str>>>> {
     Some(list(rows))
 }
 
+/// What stands before and after the only `/`, if there is one.
+fn halves<'a>(c: &Cur<'a>) -> Option<(&'a str, Option<&'a str>)> {
+    let all = c.clone().split_by(Token::Delim('/'));
+    (all.len() < 3).then(|| (all[0].rest(), all.get(1).map(Cur::rest)))
+}
+
 fn grid_template(s: &mut Style, c: &mut Cur) -> Option<()> {
     if c.keyword("none") {
         (s.grid_rows, s.grid_columns, s.grid_areas) = (Rc::default(), Rc::default(), None);
         return c.done().then_some(());
     }
-    let value = c.rest();
-    let (rows, columns) = value.split_once('/').map_or((value, None), |(r, c)| (r, Some(c)));
+    let (rows, columns) = halves(c)?;
     let mut r = Cur::new(rows, c.units);
     let (mut cells, mut row_tracks) = (Vec::new(), Tracks::default());
     if rows.contains(['"', '\'']) {
@@ -3970,7 +3975,7 @@ fn grid_template(s: &mut Style, c: &mut Cur) -> Option<()> {
 
 /// `grid`: szablon albo `auto-flow` po jednej ze stron ukośnika.
 fn grid(s: &mut Style, c: &mut Cur) -> Option<()> {
-    let (value, units) = (c.rest(), c.units);
+    let units = c.units;
     let flow = |src: &str| {
         let mut c = Cur::new(src, units);
         let (mut flow, mut dense) = (false, false);
@@ -3979,7 +3984,7 @@ fn grid(s: &mut Style, c: &mut Cur) -> Option<()> {
         }
         flow.then(|| if c.done() { Some((dense, None)) } else { sizes(&mut c).map(|t| (dense, t)) })
     };
-    if let Some((rows, columns)) = value.split_once('/') {
+    if let (rows, Some(columns)) = halves(c)? {
         let of = |src: &str| tracks(&mut Cur::new(src, units)).map(Rc::new);
         if let Some(auto) = flow(rows) {
             let ((dense, auto), columns) = (auto?, of(columns)?);

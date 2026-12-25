@@ -539,7 +539,10 @@
     get responseURL() { return this.#to; }
     get upload() { return this.#upload; }
     get timeout() { return this.#timeout; }
-    set timeout(v) { this.#timeout = +v || 0; }
+    set timeout(v) {
+      if (this.#sync && window.document) throw err("Failed to set the 'timeout' property on 'XMLHttpRequest': Timeouts cannot be set for synchronous requests made from a document.", 'InvalidAccessError');
+      this.#timeout = +v || 0;
+    }
     get withCredentials() { return this.#credentials; }
     set withCredentials(v) {
       if (this.#state > 1 || this.#sent) throw err("Failed to set the 'withCredentials' property on 'XMLHttpRequest': The value may only be set if the object's state is UNSENT or OPENED.", 'InvalidStateError');
@@ -548,15 +551,17 @@
     get responseType() { return this.#type; }
     set responseType(v) {
       if (this.#state > 2) throw err("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.", 'InvalidStateError');
+      if (this.#sync && window.document) throw err("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be changed for synchronous requests made from a document.", 'InvalidAccessError');
       if (['', 'arraybuffer', 'blob', 'document', 'json', 'text'].includes(`${v}`)) this.#type = `${v}`;
     }
     #go(state) { this.#state = state; $.fire(this, 'Event', 'readystatechange'); }
-    open(m, url, async = true, user, password) {
+    open(m, url, ...rest) {
+      // As in every browser, an `undefined` that was passed means `false`.
+      const async = !rest.length || !!rest[0];
       m = method(m);
       const p = $.url(`${url}`, $.baseURL());
       if (!p) throw err("Failed to execute 'open' on 'XMLHttpRequest': Invalid URL", 'SyntaxError');
-      // Only a worker can stop and wait.
-      if (!async && window.document) throw err("Failed to execute 'open' on 'XMLHttpRequest': Synchronous requests are not supported.", 'InvalidAccessError');
+      if (!async && window.document && (this.#timeout || this.#type)) throw err("Failed to execute 'open' on 'XMLHttpRequest': Synchronous requests from a document must not set a timeout or a response type.", 'InvalidAccessError');
       this.#sync = !async;
       this.#stop();
       this.#method = m; this.#url = p[0].split('#')[0]; this.#headers = new Headers(); this.#sent = false;
@@ -576,34 +581,45 @@
       if (type && !this.#headers.has('content-type')) this.#headers.set('content-type', type);
       if (!this.#headers.has('accept')) this.#headers.set('accept', '*/*');
       this.#sent = true;
-      $.fire(this, 'ProgressEvent', 'loadstart');
       const size = data?.length ?? 0;
-      if (size) $.fire(this.#upload, 'ProgressEvent', 'loadstart', { lengthComputable: true, total: size });
+      if (!this.#sync) $.fire(this, 'ProgressEvent', 'loadstart');
+      if (size && !this.#sync) $.fire(this.#upload, 'ProgressEvent', 'loadstart', { lengthComputable: true, total: size });
+      let came = false;
       const done = (e, status, to, headers, buffer) => {
         clearTimeout(this.#timer);
         this.#id = null;
-        if (e !== null) return this.#fail('error');
-        if (size) for (const k of ['progress', 'load', 'loadend']) $.fire(this.#upload, 'ProgressEvent', k, { lengthComputable: true, loaded: size, total: size });
+        if (e !== null) return this.#sync || this.#fail('error');
+        if (size && !this.#sync) for (const k of ['progress', 'load', 'loadend']) $.fire(this.#upload, 'ProgressEvent', k, { lengthComputable: true, loaded: size, total: size });
         this.#status = status; this.#to = to; this.#reply = pairs(headers);
-        this.#go(2);
-        if (this.#state !== 2) return;
+        came = true;
+        // Whoever waits hears only of the end.
+        if (!this.#sync) {
+          this.#go(2);
+          if (this.#state !== 2) return;
+        }
         this.#data = new Uint8Array(buffer);
         const n = this.#data.length, info = { lengthComputable: this.#reply.has('content-length'), loaded: n, total: n };
-        this.#go(3);
-        if (this.#state !== 3) return;
-        $.fire(this, 'ProgressEvent', 'progress', info);
+        if (!this.#sync) {
+          this.#go(3);
+          if (this.#state !== 3) return;
+          $.fire(this, 'ProgressEvent', 'progress', info);
+        }
         this.#sent = false;
         this.#go(4);
         for (const k of ['load', 'loadend']) if (this.#state === 4) $.fire(this, 'ProgressEvent', k, info);
       };
       const blob = local(this.#url);
       if (blob) { (this.#sync ? (f, ...a) => f(...a) : $.task)(done, null, 200, this.#url, ['content-type', blob.type], blobBytes(blob).slice().buffer); return; }
-      this.#id = $.fetch(done, this.#url, this.#method, [...this.#headers].flat(), data, 'cors', false, this.#credentials ? 'include' : 'same-origin');
+      this.#id = $.fetch(done, this.#url, this.#method, [...this.#headers].flat(), data, 'cors', false, this.#credentials ? 'include' : 'same-origin', '', this.#sync);
       if (this.#sync) {
-        $.wait(this.#id);
-        if (!this.#reply) throw err(`Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${this.#url}'.`, 'NetworkError');
+        const id = this.#id, late = $.wait(id, this.#timeout);
+        if (late) $.abort(id);
+        if (!came) this.#broken();
+        if (late && this.#timeout) throw err(`Failed to execute 'send' on 'XMLHttpRequest': '${this.#url}' took longer than ${this.#timeout} ms.`, 'TimeoutError');
+        if (!came) throw err(`Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${this.#url}'.`, 'NetworkError');
       } else if (this.#timeout) this.#timer = setTimeout(() => { this.#stop(); this.#fail('timeout'); }, this.#timeout);
     }
+    #broken() { this.#sent = false; this.#id = null; this.#clear(); this.#state = 4; }
     #fail(kind) {
       this.#sent = false;
       this.#clear();

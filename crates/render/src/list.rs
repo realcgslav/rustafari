@@ -1510,7 +1510,8 @@ impl<'a> Planner<'a> {
         let deco = self.list.plan.decorator(self.tree, id, deco);
         let item = matches!(b.kind, Kind::Flex | Kind::Grid);
         // Dla komórek tabeli obszarem odniesienia jest cała tabela, a pudełka bez własnego elementu się nie liczą.
-        let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) || b.node.is_none() && s.content.is_none() { area } else { (shape_of(self.tree, id, BgBox::Content).rect, id, inner) };
+        // The same goes for an inline element broken up by a block, as in `<app-root><header>`: it is no containing block.
+        let area = if plain || matches!(b.kind, Kind::Row | Kind::RowGroup) || b.opened || b.node.is_none() && s.content.is_none() { area } else { (shape_of(self.tree, id, BgBox::Content).rect, id, inner) };
         for &c in &self.tree.boxes[id].children {
             if plain && let Some(&g) = self.list.plan.group.get(&id) {
                 self.list.plan.group.insert(c, g);

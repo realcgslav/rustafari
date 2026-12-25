@@ -792,7 +792,8 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let centered = matches!(b.widget, Widget::Field { .. } | Widget::File | Widget::Button | Widget::Select);
         let free = b.h - b.border.v() - b.padding.v() - content;
-        if !centered || free <= 0.0 {
+        // A line taller than its text field sticks out evenly at both ends, so that the text stays in the middle.
+        if !centered || free <= 0.0 && !matches!(b.widget, Widget::Field { .. }) {
             return;
         }
         match b.kind {

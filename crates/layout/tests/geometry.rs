@@ -773,6 +773,18 @@ fn wiersz_pola_tekstowego_nie_nizszy_niz_normal() {
     check(&field("3"), &[("a", [0., 0., 100., 48.])]);
 }
 
+/// Bootstrap gives fields a line as tall as the whole box, on top of the padding. The text stays in the middle, as in Chrome.
+#[test]
+fn a_tall_line_sticks_out_of_a_field_evenly() {
+    let text = |css: &str| {
+        let (_, t) = page(&format!("<input value=a style='display:block;font:16px Arial;border:0;width:100px;box-sizing:border-box;{css}'>"));
+        t.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).find_map(|f| if let Frag::Text { y, .. } = f { Some(*y) } else { None }).unwrap()
+    };
+    let middle = text("height:45px;line-height:45px;padding:0");
+    assert_eq!(text("height:45px;line-height:45px;padding:6px"), middle);
+    assert_eq!(text("height:45px;line-height:145px;padding:0"), middle);
+}
+
 /// The old `-webkit-line-clamp` cuts letters off the line that is full anyway, the new one breaks the line before a whole word.
 #[test]
 fn the_ellipsis_of_a_clamped_line() {

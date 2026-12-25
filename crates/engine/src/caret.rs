@@ -6,7 +6,7 @@ use crate::{
     input::{Act, Key, Mods},
     marks::{Order, Spot, byte_of, carry},
     page::Page,
-    text::text_of,
+    text::{stem, text_of},
 };
 use rf_dom::NodeId;
 use rf_layout::{Frag, Id, Kind, clusters, spec, stretch};
@@ -76,7 +76,9 @@ impl Page {
         let (tree, _) = self.view.as_ref()?;
         if let Some((id, line, x)) = self.caret_line(at) {
             let l = tree.boxes[id].lines.get(line)?;
-            return Some((id, tree.turn(id).rect((x, l.y, 1.0, l.h)).into()));
+            let owner = tree.boxes.iter().position(|b| b.node == Some(at.0) && matches!(b.kind, Kind::Text(_)));
+            let (y, h) = self.fonts.as_deref().map_or((l.y, l.h), |f| stem(tree, f, id, l, owner.unwrap_or(id)));
+            return Some((id, tree.turn(id).rect((x, y, 1.0, h)).into()));
         }
         // An empty element has no line, so the caret stands where the first one would be.
         if self.doc.text(at.0).is_some() {

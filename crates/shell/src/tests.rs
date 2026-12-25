@@ -275,7 +275,11 @@ fn server_at(address: &str) -> (String, Arc<Mutex<Vec<String>>>) {
                     if path == "/wolna" || path.starts_with("/slow/") {
                         std::thread::sleep(Duration::from_millis(400));
                     }
+                    if let Some(ms) = path.strip_prefix("/nap/") {
+                        std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                    }
                     let html: Vec<u8> = match path.as_str() {
+                        p if p.starts_with("/nap/") => "slept".into(),
                         p if p.starts_with("/obraz/") => picture(&p[7..]),
                         p if p.starts_with("/slow/") => picture(&p[6..]),
                         "/late" => late_picture("/slow/1", "/obraz/2").into(),
@@ -727,6 +731,130 @@ fn the_reader_scrolls_while_a_script_runs() {
     assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,2", "and it hears about the second one too");
 }
 
+/// A script that stops for its server: nothing of the page runs meanwhile, and the reader goes on.
+#[test]
+fn a_script_waits_for_its_server() {
+    let (mut d, base, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    js(&mut d, "log = []; ask = (u, prepare = () => 0) => { const x = new XMLHttpRequest; x.open('GET', u, false); prepare(x); x.send(); return x }; name_of = (f) => { try { return f() } catch (e) { return e.name } }; 0");
+    let told = during(
+        &mut d,
+        "setTimeout(() => log.push('timer')); Promise.resolve().then(() => log.push('promise')); fetch('/nap/1').then(() => log.push('fetch'));
+        const x = ask('/nap/300', (x) => { for (const k of ['readystatechange', 'loadstart', 'progress', 'load', 'loadend']) x.addEventListener(k, () => log.push(k + x.readyState)); });
+        log.push('end'); [x.status, x.responseText, scrollY, ...log].join()",
+        |b| b.wheel(0.0, 500.0, true),
+    );
+    assert_eq!(told, "200,slept,0,readystatechange4,load4,loadend4,end");
+    run(&mut d, "wait");
+    assert_eq!(js(&mut d, "[scrollY, log.slice(4).sort()].join()"), "500,fetch,promise,timer");
+    // What Chrome refuses is refused here too.
+    assert_eq!(js(&mut d, "[() => ask('/nap/1', (x) => { x.timeout = 5 }), () => ask('/nap/1', (x) => { x.responseType = 'json' }), () => ask('http://127.0.0.1:1/').status, () => ask('ftp://a/').status, () => ask('data:,abc').responseText].map(name_of).join()"), "InvalidAccessError,InvalidAccessError,NetworkError,NetworkError,abc");
+    // One request may begin in the events of another.
+    assert_eq!(js(&mut d, "let inner; const y = ask('/nap/1', (x) => { x.onload = () => { inner = ask('/nap/2').responseText } }); [y.responseText, inner].join()"), "slept,slept");
+    // Closing the page, or going elsewhere, doesn't wait for the server.
+    let start = Instant::now();
+    let left = during(&mut d, "name_of(() => ask('/nap/9000').status)", |b| b.reload());
+    assert_eq!(left, "NetworkError");
+    run(&mut d, "wait");
+    assert_eq!(js(&mut d, "typeof ask"), "undefined", "the page has been loaded again");
+    // Nor does a goodbye.
+    js(&mut d, "onpagehide = () => { const x = new XMLHttpRequest; x.open('GET', '/nap/9000', false); x.send() }; 0");
+    run(&mut d, &format!("open {base}/dalej\nwait"));
+    assert!(d.browser.tab().url().ends_with("/dalej"));
+    assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+}
+
+/// A server that never answers holds a script for half a minute altogether.
+#[test]
+fn waiting_for_a_server_has_an_end() {
+    let (mut d, _, _) = open("/busy");
+    let start = Instant::now();
+    let told = js(&mut d, "[1, 2, 3].map(() => { try { const x = new XMLHttpRequest; x.open('GET', '/nap/60000', false); x.send(); return x.status } catch (e) { return e.name } }).join()");
+    assert_eq!(told, "NetworkError,NetworkError,NetworkError");
+    assert!((29..45).contains(&start.elapsed().as_secs()), "{:?}", start.elapsed());
+    assert_eq!(js(&mut d, "1 + 1"), "2", "the page lives on");
+}
+
+/// All tabs share a thread, so a page that nobody looks at must not hold up the one being read. The server here never answers.
+/// Both hidden tabs ask for as long as they can, and then one of them asks politely.
+#[test]
+fn a_hidden_page_waits_for_a_second() {
+    let (mut d, base, _) = open("/busy");
+    d.browser.meanwhile.desk = Some(Rc::new(|_, _| {}));
+    let greedy = "ask = (u) => { const x = new XMLHttpRequest, t = performance.now(); x.open('GET', u, false); let r; try { x.send(); r = x.responseText } catch (e) { r = e.name } asked.push([r, performance.now() - t]); return r }; asked = []; again = setInterval(() => { for (let i = 0; i < 20; i++) ask('/nap/60000') }, 10); 0";
+    let watched = "last = performance.now(); gaps = []; setInterval(() => { const t = performance.now(); gaps.push(t - last); last = t }, 10); 0";
+    for _ in 0..2 {
+        run(&mut d, &format!("open {base}/busy"));
+        // The timer begins after the tab is hidden.
+        js(&mut d, &format!("setTimeout(() => {{ {greedy} }}, 300); 0"));
+        d.browser.new_tab(None, true);
+    }
+    run(&mut d, &format!("open {base}/busy"));
+    js(&mut d, watched);
+    run(&mut d, "watch 8");
+    let still: f32 = js(&mut d, "gaps.filter((g) => g > 60).reduce((a, b) => a + b, 0)").parse().unwrap();
+    let longest: f32 = js(&mut d, "Math.max(...gaps)").parse().unwrap();
+    println!("the timer in front stood still for {still} ms, at most {longest} ms at once");
+    assert!(longest > 500.0, "nobody waited: {longest}");
+    assert!(longest < 1500.0 && still < 2600.0, "{longest} {still}");
+    // A page in front has all its patience at once, and a polite one gets an answer in the background later.
+    d.browser.switch(0);
+    assert_eq!(js(&mut d, "clearInterval(again); ask('/nap/1500')"), "slept");
+    js(&mut d, "asked = []; setTimeout(() => ask('/nap/20'), 11500); 0");
+    d.browser.switch(2);
+    run(&mut d, "watch 13");
+    d.browser.switch(0);
+    assert_eq!(js(&mut d, "asked[0][0]"), "slept");
+}
+
+/// The reader goes elsewhere while a page waits: to another tab, to a new one, or behind another window. A frame of another
+/// origin follows the page around it.
+#[test]
+fn a_wait_ends_soon_after_the_reader_goes_away() {
+    let ways: [fn(&mut Browser); 3] = [|b| b.switch(1), |b| b.new_tab(None, true), |b| b.cover(true)];
+    for (i, away) in ways.into_iter().enumerate() {
+        for framed in [false, true] {
+            // Every thread has patience of its own, and here one test would use up that of the next.
+            std::thread::spawn(move || {
+                let (mut d, base, _) = open("/busy");
+                d.browser.new_tab(None, false);
+                let ask = format!("const x = new XMLHttpRequest; x.open('GET', '{base}/nap/60000', false); try {{ x.send() }} catch (e) {{ told = e.name }}");
+                js(&mut d, "out = []; told = ''; onmessage = (e) => { if (e.data == 'ready') ready = 1; else told = e.data }; ready = 0; 0");
+                if framed {
+                    js(&mut d, &format!("const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.srcdoc = `<script>let told; onmessage = () => {{ {ask}; parent.postMessage(told + origin, '*') }}; parent.postMessage('ready', '*')</script>`; document.body.prepend(f); 0"));
+                    until(&mut d, "ready");
+                    js(&mut d, "setTimeout(() => document.querySelector('iframe').contentWindow.postMessage(1, '*'), 50); 0");
+                } else {
+                    js(&mut d, &format!("setTimeout(() => {{ {ask} }}, 50); 0"));
+                }
+                let (left, waiting) = (Rc::new(Cell::new(None)), d.browser.meanwhile.waiting.clone());
+                let (at, start) = (left.clone(), Instant::now());
+                waiting.store(true, Ordering::Relaxed);
+                d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+                    if !b.glancing() && b.in_script() && start.elapsed() > Duration::from_millis(1500) && at.get().is_none() {
+                        at.set(Some(Instant::now()));
+                        away(b);
+                    }
+                }));
+                while left.get().is_none() {
+                    assert!(start.elapsed() < Duration::from_secs(20), "nobody waited");
+                    d.browser.tick(Instant::now());
+                }
+                let after = left.get().unwrap().elapsed();
+                println!("way {i}, frame {framed}: the wait went on for {after:?}");
+                assert!((900..1500).contains(&after.as_millis()), "{after:?}");
+                d.browser.cover(false);
+                d.browser.switch(0);
+                d.browser.meanwhile.desk = None;
+                until(&mut d, "told");
+                assert_eq!(js(&mut d, "told"), if framed { "NetworkErrornull" } else { "NetworkError" });
+            })
+            .join()
+            .unwrap();
+        }
+    }
+}
+
 /// A layout asked for by a script is one long piece of work, and the page still moves under the reader's fingers.
 #[test]
 fn the_reader_scrolls_during_a_layout() {
@@ -841,6 +969,38 @@ fn the_page_hears_about_the_wheel_afterwards() {
     js(&mut d, "keep = true");
     d.browser.wheel(0.0, 10.0, true);
     assert_eq!(turn(&mut d), "0,150");
+}
+
+/// A page may answer the wheel and the keys slower than they come. That must not nest, or the stack runs out.
+#[test]
+fn a_slow_page_does_not_pile_up_the_wheel() {
+    let (mut d, _, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    js(&mut d, "heard = 0; addEventListener('wheel', (e) => { heard += e.deltaY; long(4) }); addEventListener('keydown', () => long(4))");
+    let (left, deepest) = (Rc::new(Cell::new(200)), Rc::new(Cell::new(usize::MAX)));
+    let (n, deep, waiting) = (left.clone(), deepest.clone(), d.browser.meanwhile.waiting.clone());
+    waiting.store(true, Ordering::Relaxed);
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+        let here = 0u8;
+        deep.set(deep.get().min(&raw const here as usize));
+        // One movement for each answer of the page: that is what nests.
+        if !b.glancing() && b.meanwhile.wheeled.is_none() && n.get() > 0 {
+            n.set(n.get() - 1);
+            b.wheel(0.0, 1.0, true);
+            b.key(Key::Text("x".into()));
+        }
+    }));
+    let top = 0u8;
+    d.browser.wheel(0.0, 1.0, true);
+    let start = Instant::now();
+    while left.get() > 0 || d.browser.is_behind() {
+        assert!(start.elapsed() < Duration::from_secs(30), "{} left", left.get());
+        d.browser.tick(Instant::now());
+    }
+    d.browser.meanwhile.desk = None;
+    assert_eq!(js(&mut d, "heard"), "201");
+    let used = (&raw const top as usize).saturating_sub(deepest.get());
+    assert!(used < 1 << 20, "{used} bytes of the stack");
 }
 
 /// A letter is on the screen before the page begins to think about it.
@@ -2663,4 +2823,85 @@ fn tabs_in_the_background_let_the_processor_sleep() {
     run(&mut d, "cover on");
     let n = wakes(&mut d);
     assert!(n <= 4, "{n} times a second under a cover");
+}
+
+/// Wants a name and a password for everything but `/open` and pages of a stranger, and notes what it got.
+fn router() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let mut lines = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty());
+            let path = lines.next().unwrap_or_default().split(' ').nth(1).unwrap_or("/").to_owned();
+            let login = lines.filter_map(|l| l.strip_prefix("Authorization: ").map(str::to_owned)).last().unwrap_or("-".into());
+            seen.lock().unwrap().push(format!("{path} {login}"));
+            // "admin:tajne".
+            let (status, more, body) = match path.as_str() {
+                "/digest" => ("401 x", "WWW-Authenticate: Digest realm=\"x\"\r\n", "<title>no way</title>".to_owned()),
+                p if p.starts_with("/stranger?") => ("200 OK", "", format!("<title>stranger</title><img src='{0}/img'><iframe src='{0}/frame'></iframe><a id=l href='{0}/link'>link</a><script>fetch('{0}/fetch', {{ credentials: 'include', mode: 'no-cors' }})</script>", &p[10..])),
+                p if p.starts_with("/off?") => ("302 x", &*format!("Location: {}/landed\r\n", &p[5..]), String::new()),
+                _ if login == "Basic YWRtaW46dGFqbmU=" => ("200 OK", "", "<title>inside</title><img src=/own.png><script>1</script>".into()),
+                _ => ("401 x", "WWW-Authenticate: Basic realm=\"Type your bank password\"\r\n", "<title>refused</title>".into()),
+            };
+            let _ = write!(&s, "HTTP/1.1 {status}\r\nContent-Type: text/html\r\n{more}Connection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    });
+    (base, log)
+}
+
+#[test]
+fn signing_in_to_a_router() {
+    let ((a, seen), (b, other), place) = (router(), router(), Place::new("login"));
+    let mut d = place.driver();
+    let title = |d: &Driver| d.browser.page().unwrap().title.clone();
+    let asked = |d: &Driver| {
+        let l = d.browser.tabs[d.browser.at].login.as_ref().filter(|_| d.browser.locate("password").is_some())?;
+        Some((l.url.origin(), l.refused))
+    };
+    let got = |log: &Arc<Mutex<Vec<String>>>, path: &str| log.lock().unwrap().iter().filter_map(|l| l.strip_prefix(path)?.strip_prefix(' ').map(str::to_owned)).last();
+    // The answer of the server is on the screen, and above it a question about its address.
+    run(&mut d, &format!("open {a}/x\nwait"));
+    assert_eq!((asked(&d), title(&d)), (Some((a.clone(), false)), "refused".into()));
+    // A wrong password brings it back, and says so.
+    run(&mut d, "type admin\nkey Enter\ntype zle\nkey Enter\nwait");
+    assert_eq!(asked(&d), Some((a.clone(), true)));
+    // It waits for the reader who looks into another tab.
+    run(&mut d, "key Ctrl+t");
+    assert!(asked(&d).is_none());
+    run(&mut d, "key Ctrl+w\nwait");
+    run(&mut d, "type admin\nkey Tab\ntype tajne\nkey Enter\nwait");
+    assert_eq!((title(&d), asked(&d)), ("inside".into(), None));
+    assert_eq!(got(&seen, "/own.png").as_deref(), Some("Basic YWRtaW46dGFqbmU="));
+    // It goes nowhere else, not even after a redirect. The question of the other server is about the other server.
+    run(&mut d, &format!("open {a}/off?{b}\nwait"));
+    assert_eq!(got(&other, "/landed").as_deref(), Some("-"));
+    assert_eq!(asked(&d), Some((b.clone(), false)));
+    run(&mut d, "key Escape\nwait");
+    assert!(asked(&d).is_none() && title(&d) == "refused");
+    // Nothing on a page of a stranger gets it or asks for it.
+    run(&mut d, &format!("open {b}/stranger?{a}\nwait\nwatch 0.3"));
+    for path in ["/img", "/frame", "/fetch"] {
+        assert_eq!(got(&seen, path).as_deref(), Some("-"), "{path}");
+    }
+    assert!(asked(&d).is_none());
+    // The other way of signing in isn't ours to answer.
+    run(&mut d, &format!("open {b}/digest\nwait"));
+    assert!(asked(&d).is_none() && title(&d) == "no way");
+    // Nothing of it stays on the disk or after the program.
+    d.browser.finish();
+    let files = |dir: &std::path::Path| std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).collect::<Vec<_>>();
+    let mut list = files(&place.0);
+    while let Some(f) = list.pop() {
+        if f.is_dir() {
+            list.extend(files(&f));
+        } else {
+            let data = std::fs::read(&f).unwrap();
+            assert!(["tajne", "YWRtaW46"].iter().all(|w| !data.windows(w.len()).any(|x| x == w.as_bytes())), "{f:?}");
+        }
+    }
+    let mut d = place.driver();
+    run(&mut d, &format!("open {a}/again\nwait"));
+    assert_eq!(got(&seen, "/again").as_deref(), Some("-"));
 }
