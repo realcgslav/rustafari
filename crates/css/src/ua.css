@@ -85,7 +85,7 @@ svg { overflow: hidden }
 audio { width: 300px; height: 54px }
 /* Kontrolki. Wymiary i kolory zmierzone w Chrome. `-rf-native-*` działa, dopóki strona nie zmieni tła ani ramki, a `-rf-styled-*` potem. */
 input, select, button, textarea, ::file-selector-button {
-  display: inline-block; margin: 0; font: 13.3333px sans-serif; color: black; letter-spacing: normal; word-spacing: normal;
+  display: inline-block; margin: 0; font: 13.3333px Arial; color: black; letter-spacing: normal; word-spacing: normal;
   text-transform: none; text-indent: 0; text-align: start; cursor: default; line-height: normal; appearance: auto;
 }
 input { background: white; border: 2px inset #767676; -rf-native-border-radius: 2px; padding: 1px 2px; cursor: text; white-space: pre }
