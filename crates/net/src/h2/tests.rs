@@ -569,7 +569,7 @@ fn polaczenie_po_przerwie() {
     let c = client();
     let age = || {
         let line = c.shared(&url(port, "/")).unwrap();
-        line.lock().heard = Instant::now() - DOUBT;
+        line.lock().heard = Moment::ago(DOUBT);
         line
     };
     assert_eq!(text(c.get(&url(port, "/a"))), "ok");
@@ -773,4 +773,80 @@ fn losowe_ramki() {
             }
         }
     }
+}
+
+/// Takes a response part by part, and tells when each came.
+struct Tell(std::sync::mpsc::Sender<Vec<u8>>);
+
+impl Write for Tell {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        _ = self.0.send(b.to_vec());
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn stream(client: &Client, url: Url) -> (std::sync::mpsc::Receiver<Vec<u8>>, impl FnOnce() -> io::Result<Response>) {
+    let (tx, rx) = channel();
+    (rx, move || client.save(url.into(), &Cancel::default(), &mut |_, _, _| Some(Sink::Page(Box::new(Tell(tx.clone()))))))
+}
+
+#[test]
+fn silence_after_the_head() {
+    let port = serve(|_, s| {
+        while let Some((id, fields, _)) = s.request() {
+            if find(&fields, ":path") == Some("/never") {
+                continue;
+            }
+            s.head(id, 0, &[(":status", "200")]);
+            s.send(kind::DATA, 0, id, b"one");
+            std::thread::sleep(HEAD + Duration::from_millis(1500));
+            s.send(kind::DATA, END_STREAM, id, b"two");
+        }
+    });
+    let client = client();
+    let (parts, run) = stream(&client, url(port, "/"));
+    run().unwrap();
+    assert_eq!(parts.try_iter().collect::<Vec<_>>().concat(), b"onetwo");
+    // The head itself has a limit.
+    assert_eq!(client.get(&url(port, "/never")).map(drop).unwrap_err().kind(), ErrorKind::TimedOut);
+}
+
+/// Run it alone where the network may be cut: `unshare -rn sh -c 'ip link set lo up; BINARY --ignored a_network_that_is_gone'`.
+#[test]
+#[ignore]
+fn a_network_that_is_gone() {
+    let port = serve(|_, s| {
+        while let Some((id, ..)) = s.request() {
+            s.head(id, 0, &[(":status", "200")]);
+            s.send(kind::DATA, 0, id, b"one");
+        }
+    });
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let old = Url::parse(&format!("http://{}/", l.local_addr().unwrap())).unwrap();
+    spawn(move || {
+        let mut s = l.accept().unwrap().0;
+        _ = s.read(&mut [0; 4096]);
+        s.write_all(b"HTTP/1.1 200 OK\r\n\r\none").unwrap();
+        std::thread::sleep(Duration::from_secs(1000));
+    });
+    let client = client();
+    std::thread::scope(|t| {
+        let all = [("HTTP/2", url(port, "/")), ("HTTP/1.1", old)].map(|(name, url)| {
+            let (parts, run) = stream(&client, url);
+            let run = t.spawn(run);
+            assert_eq!(parts.recv().unwrap(), b"one");
+            (name, run)
+        });
+        assert!(std::process::Command::new("ip").args(["link", "set", "lo", "down"]).status().unwrap().success());
+        let start = Instant::now();
+        for (name, run) in all {
+            // An answer without a length ends with its connection, so here only the time counts.
+            _ = run.join().unwrap();
+            println!("{name}: noticed after {:?}", start.elapsed());
+            assert!(start.elapsed() < Duration::from_secs(90), "{name}");
+        }
+    });
 }

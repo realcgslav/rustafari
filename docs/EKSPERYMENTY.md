@@ -2169,6 +2169,74 @@ The program grew by at least 0.3 MB, to 31.1 MB. At first onet.pl seemed to cost
 - Sideways scrolling on Wikipedia and gazeta.pl is as wide in Chromium (2539 and 1320 pixels).
 
 **What is left.** While a results page of Bing loads, every script it adds to `<body>` costs about 35 ms of styles and 75 ms of painting the whole window; it is quiet after about 14 seconds. pl.wikipedia.org/wiki/Polska (36,600 boxes) pays 70 to 110 ms of layout and 60 ms of list for any change. Missing: undo and bold in `contenteditable`, `beforeunload`, `EventSource`, XPath, `Intl.DisplayNames`, WebSocket and IndexedDB in workers. Pages behind bot checks (allegro, mediaexpert, Stack Overflow, claude.ai) could not be judged.
+## 107. Connections that stay silent, and who gets cookies
+
+**The problem.** An answer with no new bytes for 20 seconds was broken off. Chats, notifications and `EventSource` are silent for minutes. `EventSource` and `WebSocket` were missing. And the `credentials` of a request never reached the network: a request to another server of the same site went without cookies, even when both sides wanted them.
+
+**Silence.**
+
+- *A limit of time only where silence means trouble:* 20 s for connecting and for data that the server should take, 5 minutes for the head of an answer, and 30 s for a sheet or a script that the parser waits for. After the head there is none.
+- *Dead connections are found by asking.* The system asks a silent connection after 45 s and then every 10 s, and gives up 30 s after something it sent was not confirmed. HTTP/2 also sends a ping along with a new request on a connection that has been silent. Time asleep counts, because the clock on the wall is read too. Measured once with a network taken away in the middle of an answer: 58 s over HTTP/1.1, and 30 s over HTTP/2, where something was still waiting to be confirmed. On Windows the system isn't told to ask yet, so there a silent answer can hang on a dead connection.
+- *A request given up closes its connection at once*, so the server knows. Leaving a page does the same with everything it had open.
+- *Silent answers don't take the threads that load pages.* Test: 84 silent streams on one page, and the next request is still answered.
+
+`EventSource` comes back by itself with `Last-Event-ID`, listens to `retry`, and gives up for good when the server refuses. `WebSocket` answers pings, holds back a page that sends faster than the network takes, and has no compression. A page that came over HTTPS can open a plain `ws:` line only to this computer (one from this computer may also reach devices nearby), and its frames and workers without an address of their own can't get around that.
+
+**Two of them at once.** Section 106 brought another WebSocket, written at the same time. One is left: this one, because it holds back a fast sender and counts what waits. From the other come its tests and the rule about secure pages.
+
+**Cookies.** Now `fetch`, `XMLHttpRequest`, `EventSource`, workers and `crossorigin` say whether cookies may go along. Cookies of other sites stay blocked in every case. When cookies may go along, the consent must name the page and say `Access-Control-Allow-Credentials: true`, and `*` is only a name.
+
+- *The question before an unusual request* (`OPTIONS`) moved from the scripts to the network. Now a redirect to another server asks there too, a consent is remembered for as long as the server says (at most 2 hours), and the question reuses an open connection.
+- *After a redirect through another server* the last one hears `Origin: null`, and a redirect with a name or password in the address is refused.
+- *The cache keeps answers with and without cookies apart.*
+
+**Measured.** WPT with its own server, passed subtests. The pages have to be on `web-platform.test`: on `.localhost` they are secure contexts, so the rule about plain lines stops 216 more subtests of `websockets`. "Before" has the new connections and the old handling of cookies. The first two had nothing before.
+
+| | before | after |
+|---|---|---|
+| `eventsource` | | 142 of 153 |
+| `websockets` | | 805 of 840 |
+| `fetch/api/cors` | 190 | 642 of 690 |
+| `fetch/api/credentials` | 17 | 23 of 30 |
+| `cors` | 215 | 313 of 459 |
+
+In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` a `SharedWorker`. Tests with `https` fail because the certificate of the test server is not trusted here. WebSocket cookies for another site are refused on purpose.
+
+**What doesn't work.** Synchronous `XMLHttpRequest`, `redirect: 'manual'`, `window.stop()`, passwords of HTTP, compression in WebSocket and WebSocket over HTTP/2.
+
+**What got worse:** a server that takes the connection and never answers holds up a page for up to 30 s, before 20 s. The first use of a preflight cache can keep an old consent for the time the server allowed. Start and a small page with a script cost the same as before: 24.0 and 28.1 million instructions, and 21.5 and 26.0 MB (0.3 MB more for the second). wp.pl takes 112 MB and gazeta.pl 143 MB, before 114 and 142.
+
+## 107. A playing film: what a frame costs, and films nobody watches
+
+Measured with our driver on the shared computer (load 8 to 20), profile `pomiar`, processor time of all processes in percent of one core, films without sound. "Dailymotion" is the page of one film after refusing its trackers; its content differs from visit to visit, so take those figures as rough.
+
+| | before | after |
+|---|---|---|
+| Full Dailymotion page, frames/s | 6-8 | 44-55 |
+| Dailymotion, browser's processor time per frame | ~136 ms | ~32 ms |
+| Own page with the same pulsing glow (blur 48 px) next to a 720p film | 166-186%, 21-27 frames/s | 91%, 60 frames/s |
+| 600 boxes of text and a small film, browser's processor time in 8 s | 1.30 s | 0.66 s |
+| Silent film 20000 px below the window, on top of the page's own 4% | 13% (decoder) | nothing measurable |
+| Silent film in a hidden tab | decoded on | 0.0% |
+| Silent film in a covered window | 41% | 0.6% |
+
+**The film was not the problem.** On Dailymotion the decoder takes 10% of a core. The rest went into decorations around the film, and each needed its own profile:
+
+- *A glow that pulses.* A gradient of 660 by 460 pixels under `blur(48px)` changes its size in every frame, and each time it was blurred anew. Now a group under a wide blur is made on a coarse grid of its own, so that the blur is 6 to 12 pixels there, and is then only read at the right place and size. Against the exact picture the difference is at most 3 levels of 255.
+- *The first version of this used the coarse grid only for groups that had just moved.* On our own page it worked. On Dailymotion the pulse is slow and scripts change the list, so the group kept falling back to the full blur. The condition was worth nothing: the grid is good enough for still pictures too, and the code got shorter.
+- *Without a faster way to read it, the grid gained almost nothing* (61 to 55 ms per frame): 88% of the time went into sampling pixel by pixel. Reading in whole rows brought it to 20 ms, and a loop without checks to 13 ms. Pictures of any other size than their own use the same loop now.
+- *`filter: opacity(1)`.* The player writes it on its film. It changes nothing, but every frame went through a layer of its own. Filters that leave the picture as it is are dropped, and the group still counts as a backdrop root.
+- *Rounded corners* sent the whole film through the slow way, pixel by pixel. Only the edge goes that way now, and rows between the corners are copied.
+
+**One film no longer prepares the whole page.** A list with a film, a canvas or an embedded page was turned into commands from its start in every frame. Now only the parts with them are. On the saved GitHub page, with 24 commands in the window, this saved nothing measurable (16.8 G instructions either way); on a page dense with text it halved the processor time of the browser.
+
+**Films nobody watches.** A silent film that is not painted for a second gets no pictures, and after another second its decoder ends. Only the clock goes on; with Media Source it stops where the data ends, and the decoder comes back to deal with that. When somebody looks, turns the sound on, or a script asks for `requestVideoFrameCallback`, the decoder starts at the current time. What went wrong on the way:
+
+- Messages for a decoder that had just been dismissed stayed in the queue, and two threads spun on them at 134% of a core. A test in a process of its own now counts the processor time of resting films.
+- Short clips that play in a loop never rested, because every new start began the countdown again. That is the most common kind of silent film.
+- A covered window still painted every film frame, because each new picture marked the window as changed. Nothing is painted there now, and uncovering always paints once: otherwise a resting film would have waited for a frame that nobody asked for.
+
+Still open: a page in a hidden tab doesn't know that it is hidden (`document.hidden` is always false), so a script that asks for every picture of a film keeps the decoder busy there. After uncovering, the old picture stays for about 0.4 s until the decoder has started.
 
 ## Do zbadania
 

@@ -169,7 +169,7 @@ impl Browser {
     /// still until then, so the question gets a refusal, and so does everything that the reader leaves without an answer.
     fn ask(&mut self, text: &str, q: &Question) -> Option<String> {
         let front = self.meanwhile.running.as_ref().is_some_and(|r| r.0 == self.tab().id);
-        if !front || self.covered {
+        if !front || self.is_covered() {
             return None;
         }
         self.with_page(|b, desk| {

@@ -5,7 +5,7 @@ use crate::{
     Agent, Runtime, call_export, chunks,
     events::{self, Failure},
     frames,
-    host::{Change, Fetch, Fit, Host, Metrics, Note, Reply, Shared, Travel},
+    host::{Change, Fetch, Fit, Host, Metrics, Note, Reply, Shared, Socket, Travel},
     iface::{Attr, Method},
     messages::{self, End, Hub, Inbox, Mail, Parcel, SharedBlob, lock},
     net, window,
@@ -14,7 +14,7 @@ use crate::{
 };
 use rf_dom::{Document, NodeId};
 use rf_js::{Args, Value, Vm};
-use rf_net::{Response, Url};
+use rf_net::{Credentials, Redirects, Response, Url};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -31,6 +31,7 @@ pub trait Net: Send + Sync {
     /// The answer comes from another thread.
     fn fetch(&self, f: Fetch, done: Box<dyn FnOnce(Reply) + Send>);
     fn abort(&self, id: u64);
+    fn socket(&self, s: Socket);
     /// The network for a worker started by this one at the address `worker`.
     fn fork(&self, worker: &Url) -> Arc<dyn Net>;
 }
@@ -127,6 +128,8 @@ struct Start {
     /// Where the site keeps its data, and the shelves with it.
     site: Option<String>,
     shelves: Arc<Shelves>,
+    /// Whether the page that starts it is a secure context: a worker is one exactly then.
+    secure: bool,
     net: Arc<dyn Net>,
     hub: Arc<Hub>,
     end: End,
@@ -160,7 +163,8 @@ pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
         // A worker from `data:` belongs to no server.
         let origin = if url.scheme == "data" { url.origin() } else { mine.to_string() };
         let site = w.host.borrow().place().filter(|_| url.scheme != "data");
-        let s = Start { url, source, name, module, origin, site, shelves: shelf::mine(), net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
+        let secure = w.host.borrow().secure();
+        let s = Start { url, source, name, module, origin, secure, site, shelves: shelf::mine(), net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
         let Some(seat) = Seat::take(&agent.hub) else { return false };
         let made = std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
             // Until the last word is said, the worker counts as running.
@@ -213,7 +217,7 @@ fn run(s: Start) -> usize {
     if s.control.stopped() {
         return 0;
     }
-    let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), site: s.site, net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
+    let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), secure: s.secure, site: s.site, net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
     let host: Shared = Rc::new(RefCell::new(place));
     let (end, control, module, name) = (s.end, s.control.clone(), s.module, s.name);
     let w = agent.vm.borrow_mut().scope(|vm| {
@@ -316,7 +320,7 @@ fn block(w: &World, id: u64) -> Reply {
 /// Asks for a script and waits. With `stay` only the server asked may answer.
 fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
-    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, stay, urgent: true, flow: None });
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, credentials: Credentials::Include, asks: false, redirects: if stay { Redirects::Near } else { Redirects::Follow }, urgent: false, flow: None });
     block(w, id).ok()
 }
 
@@ -439,7 +443,7 @@ EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent Prog
 DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \
 ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest \
 WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy \
-TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto CryptoKey MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
+TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto CryptoKey MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch WebSocket EventSource XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
 TextEncoder TextDecoder ImageData Worker Lock LockManager \
 indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory IDBVersionChangeEvent";
 
@@ -459,6 +463,7 @@ struct Place {
     url: Url,
     origin: Rc<str>,
     site: Option<String>,
+    secure: bool,
     net: Arc<dyn Net>,
     inbox: Arc<Inbox>,
     /// Requests on their way, so that one given up doesn't come back.
@@ -471,6 +476,9 @@ impl Host for Place {
     }
     fn place(&self) -> Option<String> {
         self.site.clone()
+    }
+    fn secure(&self) -> bool {
+        self.secure
     }
     /// The address of the server, which `blob:` hides.
     fn site(&self) -> Url {
@@ -488,6 +496,10 @@ impl Host for Place {
         if self.sent.remove(&id) {
             self.net.abort(id);
         }
+    }
+    fn socket(&mut self, s: Socket) {
+        self.sent.insert(s.id);
+        self.net.socket(s);
     }
     fn doc(&self) -> &Document {
         &self.doc

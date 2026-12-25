@@ -217,7 +217,8 @@ fn the_picture_on_the_screen_moves() {
         let mut looks = std::collections::HashSet::new();
         for _ in 0..8 {
             run(d, "watch 0.1");
-            looks.insert(d.px.clone());
+            // Without the browser's bar, which has a life of its own.
+            looks.insert(d.px[100 * 800..].to_vec());
         }
         looks.len()
     };
@@ -365,4 +366,43 @@ fn a_written_frame_loads() {
     until(&mut d, "log.includes('frame')");
     run(&mut d, "watch 0.3");
     assert_eq!(run(&mut d, "js log.join() + times + g.contentDocument.readyState"), "body,window,frame1loading");
+}
+
+/// A covered window draws nothing, and its silent film goes on without pictures. Later both come back.
+#[test]
+fn nobody_looks_at_a_covered_window() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v src=a.mp4 muted loop autoplay width=160></video><div id=box>text</div>"));
+    until(&mut d, "v.currentTime > 0.2");
+    run(&mut d, "cover on");
+    assert!(run(&mut d, "watch 2.6").starts_with("0 frames/s"));
+    let count = "js frames = v.getVideoPlaybackQuality().totalVideoFrames, time = v.currentTime, frames";
+    let before = run(&mut d, count);
+    run(&mut d, "js box.textContent = 'other', 0\nwatch 0.5");
+    assert_eq!(run(&mut d, "js [frames, v.currentTime != time, v.paused, v.readyState].join()"), format!("{before},true,false,4"));
+    assert_eq!(run(&mut d, count), before);
+    d.browser.cover(false);
+    assert!(d.browser.needs_draw());
+    until(&mut d, "v.getVideoPlaybackQuality().totalVideoFrames > frames + 3");
+}
+
+/// Next to a film only the parts with it are prepared again, and what a script changes elsewhere still shows.
+#[test]
+fn the_rest_of_the_page_changes_next_to_a_film() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<style>body { margin: 0 } div { height: 20px; background: blue }</style><video id=v src=a.mp4 muted loop autoplay width=160 height=120 style='display: block'></video><div id=box></div><div style='opacity: .5; background: black'></div>"));
+    until(&mut d, "v.currentTime > 0.2");
+    let place = |d: &mut Driver, x: f32, y: f32| {
+        let top = run(d, "js innerHeight").parse::<f32>().unwrap();
+        d.pixel((x, d.browser.pixels().1 as f32 - top + y))
+    };
+    assert_eq!(place(&mut d, 80.0, 130.0), 0x0000FF);
+    run(&mut d, "js box.style.background = 'lime', 0\nwatch 0.3");
+    assert_eq!((place(&mut d, 80.0, 130.0), place(&mut d, 300.0, 60.0)), (0x00FF00, 0xFFFFFF));
+    let grey = place(&mut d, 80.0, 150.0) & 255;
+    assert!((126..=129).contains(&grey), "{grey}");
 }

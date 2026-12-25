@@ -2,8 +2,8 @@
 
 use rf_css::State;
 use rf_dom::{Document, NodeId};
-use rf_net::{Response, Url};
-use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Net, Note, Reply, Runtime, Shared, Travel};
+use rf_net::{News, Response, Url};
+use rf_script::{Agent, Change, Fetch, Frame, Host, Metrics, Net, Note, Reply, Runtime, Shared, Socket, Travel};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -48,6 +48,7 @@ impl Net for Files {
         std::thread::spawn(move || done(me.answer(f)));
     }
     fn abort(&self, _: u64) {}
+    fn socket(&self, _: Socket) {}
     fn fork(&self, _: &Url) -> Arc<dyn Net> {
         Arc::new(self.clone())
     }
@@ -240,6 +241,10 @@ impl Host for Page {
     }
     fn abort(&mut self, id: u64) {
         self.fetches.retain(|f| f.id != id);
+    }
+    fn socket(&mut self, s: Socket) {
+        // There is no network here.
+        s.wire.hear(News::Closed { code: 1006, reason: String::new(), clean: false }, || true);
     }
     fn travel(&mut self, t: Travel) {
         if let Travel::State { url, .. } = &t {

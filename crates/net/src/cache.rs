@@ -8,6 +8,7 @@ use std::{collections::HashMap, sync::Arc};
 
 /// Limit całości. Pojedyncza odpowiedź może zająć najwyżej ćwierć.
 const MAX_BYTES: usize = 16 << 20;
+pub(crate) const MAX_ENTRY: usize = MAX_BYTES / 4;
 /// How many seconds a response fetched ahead of need waits for the page, whatever the server says.
 const AHEAD: u64 = 30;
 const YEAR: u64 = 365 * 86_400;
@@ -50,6 +51,11 @@ fn directive<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str>
         let (k, v) = d.split_once('=').unwrap_or((d, ""));
         k.trim().eq_ignore_ascii_case(name).then(|| v.trim().trim_matches('"'))
     })
+}
+
+/// Whether the server asked not to keep the answer.
+pub(crate) fn forbidden(headers: &[(String, String)]) -> bool {
+    directive(headers, "no-store").is_some()
 }
 
 /// Przez ile sekund od teraz odpowiedź pozostaje świeża.
@@ -128,7 +134,7 @@ impl Cache {
         let (fresh, once) = keep(lifetime(raw.status, &raw.headers, now), now, ahead);
         let useful = fresh > now || find(&raw.headers, "etag").is_some() || find(&raw.headers, "last-modified").is_some();
         let size = size(raw);
-        if !matches!(raw.status, 200 | 301 | 308) || !once && directive(&raw.headers, "no-store").is_some() || vary.iter().any(|v| v == "*") || !useful || size > MAX_BYTES / 4 {
+        if !matches!(raw.status, 200 | 301 | 308) || !once && forbidden(&raw.headers) || vary.iter().any(|v| v == "*") || !useful || size > MAX_ENTRY {
             return;
         }
         self.clock += 1;

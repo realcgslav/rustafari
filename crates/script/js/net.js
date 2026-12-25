@@ -387,6 +387,7 @@
     if (['CONNECT', 'TRACE', 'TRACK'].includes(up)) throw new TypeError(`'${m}' HTTP method is unsupported.`);
     return methods.includes(up) ? up : m;
   };
+  const choices = { mode: 'cors no-cors same-origin navigate', credentials: 'omit same-origin include', cache: 'default no-store reload no-cache force-cache only-if-cached', redirect: 'follow error manual' };
   class Request extends Body {
     #o;
     constructor(input, init = {}) {
@@ -400,7 +401,12 @@
         if (p[3] || p[4]) throw new TypeError(`Failed to construct 'Request': Request cannot be constructed from a URL that includes credentials: ${input}`);
         url = p[0];
       }
-      const pick = (k, d) => init[k] !== undefined ? `${init[k]}` : from?.[k] ?? d;
+      const pick = (k, d) => {
+        if (init[k] === undefined) return from?.[k] ?? d;
+        const v = `${init[k]}`;
+        if (choices[k] && !choices[k].split(' ').includes(v)) throw new TypeError(`Failed to construct 'Request': Failed to read the '${k}' property from 'RequestInit': The provided value '${v}' is not a valid enum value.`);
+        return v;
+      };
       if (init.window !== undefined && init.window !== null) throw new TypeError("Failed to construct 'Request': 'window' member must be null");
       this.#o = {
         url, method: init.method === undefined ? from?.method ?? 'GET' : method(init.method), headers: new Headers(init.headers ?? from?.headers), mode: pick('mode', 'cors'), credentials: pick('credentials', 'same-origin'),
@@ -513,11 +519,10 @@
     if (blob) return resolve(build({ status: 200, url, type: 'basic', statusText: 'OK', headers: pairs(['content-type', blob.type, 'content-length', `${blob.size}`]) }, blobBytes(blob)));
     const id = $.fetch((e, status, to, headers, buffer, type, rest) => {
       if (e !== null) return reject(new TypeError('Failed to fetch'));
-      if (r.redirect === 'error' && to && to !== url.split('#')[0]) return reject(new TypeError('Failed to fetch'));
       const empty = type === 'opaque' || [204, 205, 304].includes(status);
       if (rest !== undefined) source = new Source(rest);
       resolve(tie(build({ status, url: to, type, statusText: reasons[status] ?? '', headers: freeze(pairs(headers)), redirected: !!to && to !== url.split('#')[0] }, empty ? null : source ?? new Uint8Array(buffer)), signal));
-    }, url, r.method, [...r.headers].flat(), body, r.mode, true);
+    }, url, r.method, [...r.headers].flat(), body, r.mode, true, r.credentials, r.redirect);
     $.onAbort(signal, () => { if (source) source.fail(signal.reason); else { $.abort(id); reject(signal.reason); } });
   });
 
@@ -536,7 +541,10 @@
     get timeout() { return this.#timeout; }
     set timeout(v) { this.#timeout = +v || 0; }
     get withCredentials() { return this.#credentials; }
-    set withCredentials(v) { this.#credentials = !!v; }
+    set withCredentials(v) {
+      if (this.#state > 1 || this.#sent) throw err("Failed to set the 'withCredentials' property on 'XMLHttpRequest': The value may only be set if the object's state is UNSENT or OPENED.", 'InvalidStateError');
+      this.#credentials = !!v;
+    }
     get responseType() { return this.#type; }
     set responseType(v) {
       if (this.#state > 2) throw err("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.", 'InvalidStateError');
@@ -590,7 +598,7 @@
       };
       const blob = local(this.#url);
       if (blob) { (this.#sync ? (f, ...a) => f(...a) : $.task)(done, null, 200, this.#url, ['content-type', blob.type], blobBytes(blob).slice().buffer); return; }
-      this.#id = $.fetch(done, this.#url, this.#method, [...this.#headers].flat(), data, 'cors');
+      this.#id = $.fetch(done, this.#url, this.#method, [...this.#headers].flat(), data, 'cors', false, this.#credentials ? 'include' : 'same-origin');
       if (this.#sync) {
         $.wait(this.#id);
         if (!this.#reply) throw err(`Failed to execute 'send' on 'XMLHttpRequest': Failed to load '${this.#url}'.`, 'NetworkError');
