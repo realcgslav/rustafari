@@ -397,12 +397,30 @@ impl Page {
         self.held_rect(n).map(|(r, clip, _)| (r, clip))
     }
 
+    /// The boxes whose lines may hold a piece of the inline box `id` or text of those `inside` it. Its lines belong to the
+    /// nearest box around it that isn't inline itself, or to one that the layout put in between, so nobody has to look
+    /// through the whole page.
+    pub(crate) fn homes(&self, tree: &Tree, id: Id, inside: &[Id]) -> Vec<Id> {
+        let up = tree.boxes[id].node.and_then(|n| self.doc.flat_ancestors(n).filter_map(|p| self.known_box(p)).find(|&p| tree.boxes[p].kind != Kind::Inline));
+        let Some(up) = up else { return (0..tree.boxes.len()).collect() };
+        let mut out = vec![up];
+        let mut i = 0;
+        while i < out.len() {
+            out.extend(tree.boxes[out[i]].children.iter().filter(|&&c| tree.boxes[c].node.is_none()));
+            i += 1;
+        }
+        out.extend(inside);
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The same with the box that holds the rectangle: the element's own, or that of the lines it is in.
     fn held_rect(&self, n: NodeId) -> Option<(Rect, u32, Id)> {
         let (tree, list) = self.view.as_ref()?;
         let nodes = [n].into_iter().chain(self.doc.descendants(n));
         // Pusty element, np. kotwica, nie ma pudełka: bierzemy pierwsze, które je ma, albo rodzica.
-        let id = nodes.chain(self.doc.flat_ancestors(n)).find_map(|n| tree.box_of(n))?;
+        let id = nodes.chain(self.doc.flat_ancestors(n)).find_map(|n| self.known_box(n))?;
         let b = &tree.boxes[id];
         if !matches!(b.kind, Kind::Inline | Kind::Break) {
             return Some((Rect::new(b.x, b.y, b.w, b.h), list.clip_of(tree, id), id));
@@ -413,7 +431,8 @@ impl Page {
             inside.extend(&tree.boxes[inside[i]].children);
             i += 1;
         }
-        let parts = tree.boxes.iter().enumerate().flat_map(|(c, b)| b.lines.iter().map(move |l| (c, l))).flat_map(|(c, l)| l.frags.iter().map(move |f| (c, l, f)));
+        let homes = self.homes(tree, id, &inside).into_iter();
+        let parts = homes.flat_map(|c| tree.boxes[c].lines.iter().map(move |l| (c, l))).flat_map(|(c, l)| l.frags.iter().map(move |f| (c, l, f)));
         let found = parts.filter_map(|(c, l, f)| match f {
             Frag::Text { owner, x, w, .. } if inside.contains(owner) => Some((Rect::from(tree.turn(c).rect((*x, l.y, *w, l.h))), c)),
             Frag::Box { owner, x, y, w, h, .. } if *owner == id => Some((tree.turn(c).rect((*x, *y, *w, *h)).into(), c)),
