@@ -789,6 +789,14 @@ fn a_least_width_of_fit_content_does_not_push_a_flexible_column() {
     check(&grid("fit-content"), &[("a", [0., 0., 100., 50.]), ("b", [100., 0., 100., 50.])]);
     check(&grid("max-content"), &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])]);
 }
+
+#[test]
+fn a_tall_button_centres_blocks_too() {
+    let of = |css: &str| format!("<div style='display:flex;height:60px'><button id=b style='border:0;padding:0;width:32px;{css}'><i id=i style='display:block;height:20px'></i></button></div>");
+    check(&of("display:block"), &[("b", [0., 0., 32., 60.]), ("i", [0., 20., 32., 20.])]);
+    check(&of("display:flex;flex-direction:column"), &[("i", [0., 0., 32., 20.])]);
+}
+
 #[test]
 fn pretty_leaves_a_longer_last_line_alone() {
     // The first line is shorter than the second, which fits as it is.

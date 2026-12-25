@@ -790,8 +790,19 @@ impl Layout<'_> {
         let b = &self.tree.boxes[id];
         let centered = matches!(b.widget, Widget::Field { .. } | Widget::File | Widget::Button | Widget::Select);
         let free = b.h - b.border.v() - b.padding.v() - content;
-        if centered && free > 0.0 && b.kind == Kind::Lines {
-            self.shift_lines(id, 0.0, free / 2.0);
+        if !centered || free <= 0.0 {
+            return;
+        }
+        match b.kind {
+            Kind::Lines => self.shift_lines(id, 0.0, free / 2.0),
+            Kind::Block => {
+                if self.flows.inside {
+                    self.flows.aligned.insert(id, free / 2.0);
+                }
+                let inside: Vec<Id> = b.children.iter().copied().filter(|&c| !self.tree.is_out_of_flow(c)).collect();
+                inside.into_iter().for_each(|c| self.tree.boxes[c].y += free / 2.0);
+            }
+            _ => {}
         }
     }
 
