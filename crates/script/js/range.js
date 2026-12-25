@@ -303,8 +303,10 @@
     });
   };
   class Highlight {
-    #set = new Set(); #priority = 0; type = 'highlight';
+    #set = new Set(); #priority = 0; #type = 'highlight';
     constructor(...ranges) { ranges.forEach((r) => this.add(r)); }
+    get type() { return this.#type; }
+    set type(v) { if (['highlight', 'spelling-error', 'grammar-error'].includes(`${v}`)) this.#type = `${v}`; }
     get priority() { return this.#priority; }
     set priority(v) { this.#priority = v | 0; renew(); }
     get size() { return this.#set.size; }

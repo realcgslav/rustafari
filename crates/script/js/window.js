@@ -66,12 +66,20 @@
     get pixelDepth() { return 24; }
     get orientation() { return orientation; }
   }
-  const orientation = Object.assign(new EventTarget(), { angle: 0, type: 'landscape-primary', onchange: null });
+  class ScreenOrientation extends EventTarget {
+    constructor(key) { only(key); super(); }
+    get angle() { return 0; }
+    get type() { return 'landscape-primary'; }
+  }
+  $.handlers(ScreenOrientation.prototype, 'change');
+  const orientation = new ScreenOrientation($);
 
   // --- performance ---
+  /** The attributes of an object as an ordinary one. */
+  const plain = (from) => { const o = {}; for (const k in from) if (typeof from[k] !== 'function') o[k] = from[k]; return o; };
   class PerformanceEntry {
     constructor(key, name, type, start, duration = 0) { only(key); keepEntry(this, name, type, start, duration); }
-    toJSON() { const o = {}; for (const k in this) if (typeof this[k] !== 'function') o[k] = this[k]; return o; }
+    toJSON() { return plain(this); }
   }
   const keepEntry = $.attributes(PerformanceEntry, 'name entryType startTime duration');
   class PerformanceMark extends PerformanceEntry {
@@ -111,7 +119,7 @@
   };
   paintTick();
   // The old interface: the same moments in milliseconds since 1970.
-  class PerformanceTiming { constructor(key) { only(key); } toJSON() { return { ...this }; } }
+  class PerformanceTiming { constructor(key) { only(key); } toJSON() { return plain(this); } }
   class PerformanceNavigation {
     constructor(key) { only(key); }
     get type() { return 0; }
@@ -120,8 +128,9 @@
   }
   ['TYPE_NAVIGATE', 'TYPE_RELOAD', 'TYPE_BACK_FORWARD', 'TYPE_RESERVED'].forEach((k, i) => { for (const o of [PerformanceNavigation, PerformanceNavigation.prototype]) Object.defineProperty(o, k, { value: i < 3 ? i : 255, enumerable: true }); });
   const navigation = new PerformanceNavigation($);
-  const timing = Object.assign(new PerformanceTiming($), Object.fromEntries(['navigationStart', 'domLoading', ...BEFORE].map((k) => [k, Math.round(origin)])));
-  STAGES.forEach((k, i) => Object.defineProperty(timing, k, { get: () => { const t = $.stages()[i]; return t && Math.round(origin + t); }, enumerable: true }));
+  const timing = new PerformanceTiming($);
+  $.attributes(PerformanceTiming, `navigationStart domLoading ${BEFORE.join(' ')}`)(timing, ...Array(BEFORE.length + 2).fill(Math.round(origin)));
+  STAGES.forEach((k, i) => Object.defineProperty(PerformanceTiming.prototype, k, { get: () => { const t = $.stages()[i]; return t && Math.round(origin + t); }, enumerable: true, configurable: true }));
   class Performance extends EventTarget {
     constructor(key) { only(key); super(); }
     get timeOrigin() { return origin; }
@@ -306,10 +315,10 @@
   const bar = { visible: true };
 
   if (!window.document) { delete Performance.prototype.timing; delete Performance.prototype.navigation; }
-  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
+  $.brand(Navigator, PluginArray, Screen, ScreenOrientation, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
   const navigator = new Navigator($);
   return {
-    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming,
+    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, ScreenOrientation, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming,
     matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
     reportError: (e) => $.report(e), external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar, Notification, Image, Audio, Option,
     newPort, mediaTick, paintTick, lastModified

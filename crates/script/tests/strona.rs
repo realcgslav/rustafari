@@ -649,9 +649,10 @@ fn attributes_are_on_the_prototype() {
             screen, navigator, history, crypto, orientation: screen.orientation, viewport: visualViewport, query: matchMedia('print'), blob: new Blob(), file: new File([], 'a'), url: new URL('a:b'), params: new URLSearchParams(),
             headers: new Headers(), request: new Request('/'), response: new Response(), data: new FormData(form), xhr: new XMLHttpRequest(), abort: new AbortController(), signal: new AbortController().signal, error: new DOMException('a'),
             channel: new MessageChannel(), port: new MessageChannel().port1, clipboard: navigator.clipboard, transfer: new DataTransfer(), canvas: document.createElement('canvas').getContext('2d'), validity: form[0].validity,
-            image: new ImageData(1, 1), style: getComputedStyle(p), animation: p.animate([], 1), effect: new KeyframeEffect(p, [], 1), timeline: document.timeline, reader: new FileReader(), encoder: new TextEncoder(), decoder: new TextDecoder(),
+            image: new ImageData(1, 1), animation: p.animate([], 1), effect: new KeyframeEffect(p, [], 1), timeline: document.timeline, reader: new FileReader(), encoder: new TextEncoder(), decoder: new TextDecoder(),
             stream: new ReadableStream(), writable: new WritableStream(), filled: new Response('a').body.getReader(), registry: customElements, inside: null, parser: new DOMParser(), xpath: new XPathEvaluator(), highlight: new Highlight(),
         };
+        // `style` is not here: its names are its own in Chromium too.
         const own = (o) => Reflect.ownKeys(o).filter((k) => typeof k === 'string' && !/^[0-9]+$/.test(k) && Object.getOwnPropertyDescriptor(o, k).enumerable);
         const check = (name, o) => { if (o && own(o).length) seen.push(`${name}: ${own(o)}`); };
         for (const [name, o] of Object.entries(all)) check(name, o);
@@ -662,7 +663,7 @@ fn attributes_are_on_the_prototype() {
         }).observe(p, { attributes: true, attributeOldValue: true });
         p.title = 'a';";
     t.run.eval(make).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(t.run.eval("seen.join('\n')").as_deref(), Ok("true,attributes,true,title,,,0,"), "{:?}", t.run.take_log());
+    assert_eq!(t.run.eval("seen.join('\\n')").as_deref(), Ok("true,attributes,true,title,,,0,"), "{:?}", t.run.take_log());
     let has = "const want = {
             MutationRecord: 'type target addedNodes oldValue', PerformanceEntry: 'name startTime toJSON', PerformanceMark: 'detail', PerformanceResourceTiming: 'initiatorType responseEnd', PerformanceNavigationTiming: 'type domComplete',
             DOMPointReadOnly: 'x w', DOMMatrixReadOnly: 'a f m11 m44 is2D flipX skewY', DOMMatrix: 'invertSelf rotateAxisAngleSelf', NodeIterator: 'root filter', TreeWalker: 'whatToShow', Notification: 'body onclick',
@@ -677,6 +678,6 @@ fn attributes_are_on_the_prototype() {
          bad(() => new DOMMatrix('translate(1em)')), bad(() => DOMPoint.prototype.x), bad(() => PerformanceEntry.prototype.name), DOMMatrix.fromMatrix({ a: 2 }).m11, all.point.x, Object.keys(m.toJSON()).length, JSON.stringify(all.measure),
          all.track.mode, all.face.weight, all.step.type, all.step.angle, all.steps.length, out.htmlFor.length, all.pointer.altitudeAngle.toFixed(2), all.notice.title, SVGPoint === DOMPoint].join('|')";
     let want = "matrix(0, 1, -1, 0, 10, 5)|6|true|matrix(1, 2, 3, 4, 7, 6)|7|matrix(-2, 1, 1.5, -0.5, 5, -4)|false|3|-3|1.000|3|-1|SyntaxError|TypeError|TypeError|2|4|24|\
-                {\"detail\":null,\"name\":\"b\",\"entryType\":\"measure\",\"startTime\":1,\"duration\":2}|hidden|700|4|30|2|2|1.57|a|true";
+                {\"detail\":null,\"name\":\"b\",\"entryType\":\"measure\",\"startTime\":1,\"duration\":2}|disabled|700|4|30|2|2|1.57|a|true";
     assert_eq!(t.run.eval(used).as_deref(), Ok(want));
 }
