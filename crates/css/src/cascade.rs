@@ -59,7 +59,7 @@ impl Index {
     }
 
     /// Listy reguł, które mogą dotyczyć elementu.
-    fn candidates<'a>(&'a self, doc: &'a Document, n: NodeId) -> impl Iterator<Item = &'a Entry> {
+    fn candidates<'a>(&'a self, doc: &'a Document, n: NodeId) -> impl Iterator<Item = &'a Vec<Entry>> {
         let tag = doc.tag(n).unwrap_or_default();
         let id = doc.attr_named(n, Name::ID).and_then(|v| self.id.get(v));
         let classes = doc.attr_named(n, Name::CLASS).unwrap_or_default().split_ascii_whitespace();
@@ -68,7 +68,6 @@ impl Index {
             .chain(doc.attrs(n).filter_map(|a| self.attr.get(doc.names.str(a.0))))
             .chain(self.tag.get(tag).or_else(|| self.tag.get(&*tag.to_ascii_lowercase())))
             .chain([&self.any])
-            .flatten()
     }
 }
 
@@ -243,8 +242,16 @@ pub struct Cascade {
 struct Path {
     /// What every filter starts with.
     below: Ancestors,
-    /// An element and the filter for its children.
-    list: Vec<(NodeId, Ancestors)>,
+    list: Vec<Rung>,
+}
+
+/// What the children of an element have in common.
+struct Rung {
+    node: NodeId,
+    filter: Ancestors,
+    /// Long lists of rules, by their address, without those that need other ancestors. Wikipedia has a hundred rules with no name
+    /// of an element, like `.wikiflex > *`, and thousands of siblings that would all turn them down.
+    fitting: Vec<(*const Entry, Rc<[Entry]>)>,
 }
 
 impl Path {
@@ -253,13 +260,24 @@ impl Path {
             self.list.clear();
             return self.below;
         };
-        if let Some(i) = self.list.iter().rposition(|p| p.0 == parent) {
+        if let Some(i) = self.list.iter().rposition(|p| p.node == parent) {
             self.list.truncate(i + 1);
-            return self.list[i].1;
+            return self.list[i].filter;
         }
         let filter = self.of(doc, parent).with(doc, parent);
-        self.list.push((parent, filter));
+        self.list.push(Rung { node: parent, filter, fitting: Vec::new() });
         filter
+    }
+
+    /// The rules of a list that may fit the children of the last step.
+    fn fitting(&mut self, list: &[Entry], may: impl Fn(&Ancestors, &Entry) -> bool) -> Option<Rc<[Entry]>> {
+        let step = self.list.last_mut().filter(|_| list.len() > 8)?;
+        if let Some(f) = step.fitting.iter().find(|f| f.0 == list.as_ptr()) {
+            return Some(f.1.clone());
+        }
+        let rules: Rc<[Entry]> = list.iter().filter(|e| may(&step.filter, e)).copied().collect();
+        step.fitting.push((list.as_ptr(), rules.clone()));
+        Some(rules)
     }
 }
 
@@ -510,7 +528,7 @@ impl Cascade {
         for n in top.into_iter().chain(doc.all_descendants(top.unwrap_or(NodeId::ROOT))).filter(|&n| doc.element_name(n).is_some()) {
             let above = path.of(doc, n);
             let fits = |(&via, index): (&Via, &Index)| {
-                tree_of(doc, n, via) == Some(root) && index.candidates(doc, n).any(|e| {
+                tree_of(doc, n, via) == Some(root) && index.candidates(doc, n).flatten().any(|e| {
                     let s = &rules[e.rule as usize].selectors[e.selector as usize];
                     (via != Via::Own || above.may_match(s)) && s.matches(doc, n, state)
                 })
@@ -569,7 +587,7 @@ impl Cascade {
             // Where each selector has been looked for with everything inside. Ancestors come one after another, so their insides repeat.
             let mut searched: Vec<(Entry, NodeId)> = Vec::new();
             let index = &scope.dynamic[on.trailing_zeros() as usize];
-            for (&n, e) in touched.iter().flat_map(|n| index.candidates(doc, *n).map(move |e| (n, e))) {
+            for (&n, e) in touched.iter().flat_map(|n| index.candidates(doc, *n).flatten().map(move |e| (n, e))) {
                 let sel = &self.sheets[scope.sheets[e.sheet as usize] as usize].rules[e.rule as usize].selectors[e.selector as usize];
                 let Some(reach) = sel.reach(on, doc, n, state) else { continue };
                 let root = match reach {
@@ -676,7 +694,7 @@ impl Cascade {
             let mut fits = |n: &NodeId| {
                 doc.element_name(*n).is_some() && {
                     let above = path.of(doc, *n);
-                    index.candidates(doc, *n).any(|e| (sel(e).via() != Via::Own || above.may_match(sel(e))) && doubt.may_match(sel(e), doc, *n))
+                    index.candidates(doc, *n).flatten().any(|e| (sel(e).via() != Via::Own || above.may_match(sel(e))) && doubt.may_match(sel(e), doc, *n))
                 }
             };
             if only_children {
@@ -825,18 +843,26 @@ impl Cascade {
     /// Trafione reguły w kolejności rosnącego pierwszeństwa zwykłych deklaracji.
     fn matching(&mut self, doc: &Document, n: NodeId, pseudo: Option<Pseudo>, parent: &Style, state: &State) -> Vec<Hit> {
         let filter = self.path.of(doc, n);
+        let mut path = std::mem::take(&mut self.path);
         let mut out = Vec::new();
         let mut collect = |scope: usize, via: Via, origin: Origin| {
             let scope = &self.scopes[scope];
             let Some(index) = scope.index.get(&(via, pseudo)) else { return };
-            for e in index.candidates(doc, n) {
+            let selector = |e: &Entry| &self.sheets[scope.sheets[e.sheet as usize] as usize].rules[e.rule as usize].selectors[e.selector as usize];
+            let mut test = |e: &Entry, sifted: bool| {
                 let sheet = scope.sheets[e.sheet as usize];
                 let source = &self.sheets[sheet as usize];
                 let rule = &source.rules[e.rule as usize];
                 let sel = &rule.selectors[e.selector as usize];
-                if (via != Via::Own || filter.may_match(sel)) && sel.matches(doc, n, state) && source.tests(rule.condition).all(|t| self.test(source, t, doc, n, pseudo, parent, state)) {
+                if (via != Via::Own || sifted || filter.may_match(sel)) && sel.matches(doc, n, state) && source.tests(rule.condition).all(|t| self.test(source, t, doc, n, pseudo, parent, state)) {
                     let layer = rule.layer.map_or(u32::MAX, |l| scope.layer_rank[e.sheet as usize][l as usize]);
                     out.push(Hit { origin, layer, specificity: sel.specificity, place: e.sheet, rule: e.rule, sheet });
+                }
+            };
+            for list in index.candidates(doc, n) {
+                match Some(&mut path).filter(|_| via == Via::Own).and_then(|p| p.fitting(list, |f, e| f.may_match(selector(e)))) {
+                    Some(sifted) => sifted.iter().for_each(|e| test(e, true)),
+                    None => list.iter().for_each(|e| test(e, false)),
                 }
             }
         };
@@ -846,6 +872,7 @@ impl Cascade {
                 collect(scope, via, origin);
             }
         }
+        self.path = path;
         out.sort_unstable();
         // Jedna reguła może trafić kilkoma selektorami. Liczy się najsilniejszy, czyli ostatni.
         let mut unique: Vec<Hit> = Vec::with_capacity(out.len());

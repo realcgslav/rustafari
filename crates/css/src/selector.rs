@@ -166,6 +166,8 @@ pub struct Selector {
     pub pseudo: Option<Pseudo>,
     /// Bity filtra, które musi mieć ustawione zbiór przodków. `u16::MAX` to puste miejsce.
     ancestors: [u16; 4],
+    /// Whether some part asks for the host of a shadow tree.
+    hosts: bool,
 }
 
 /// Filtr Blooma z nazwami, klasami i identyfikatorami przodków elementu.
@@ -230,7 +232,8 @@ impl Selector {
             }
         }
         let ancestors = [0, 1, 2, 3].map(|i| bits.get(i).copied().unwrap_or(u16::MAX));
-        Selector { parts, specificity, pseudo, ancestors }
+        let hosts = parts.iter().flat_map(|p| &p.simples).any(|s| s.is_host(true) || s.is_host(false));
+        Selector { parts, specificity, pseudo, ancestors, hosts }
     }
 
     pub fn via(&self) -> Via {
@@ -867,7 +870,7 @@ impl Selector {
     fn matches_from(&self, i: usize, doc: &Document, n: NodeId, state: &State, anchor: Option<(Comb, NodeId)>) -> bool {
         let part = &self.parts[i];
         // `:host:has()` zagląda do cienia, a nie do dzieci gospodarza.
-        let inside = if part.simples.iter().any(|s| s.is_host(true)) { doc.shadow(n) } else { None };
+        let inside = if self.hosts && part.simples.iter().any(|s| s.is_host(true)) { doc.shadow(n) } else { None };
         let seen_from = |s: &Simple| inside.filter(|_| matches!(s, Simple::Has(_))).unwrap_or(n);
         if !part.simples.iter().all(|s| s.matches(doc, seen_from(s), state)) {
             return false;
@@ -883,13 +886,13 @@ impl Selector {
         let rest = |m| self.matches_from(i + 1, doc, m, state, anchor);
         // Gospodarz leży poza drzewem arkusza, więc zobaczy go tylko człon, który o niego pyta.
         let next = &self.parts[i + 1].simples;
-        if matches!(part.comb, Comb::Child | Comb::Descendant) && next.iter().any(|s| s.is_host(false)) {
+        if self.hosts && matches!(part.comb, Comb::Child | Comb::Descendant) && next.iter().any(|s| s.is_host(false)) {
             let top = if part.comb == Comb::Child { doc.parent(n) } else { Some(doc.scope(n)) };
             if top.and_then(|t| doc.host(t)).is_some_and(rest) {
                 return true;
             }
         }
-        if next.iter().any(|s| s.is_host(true)) {
+        if self.hosts && next.iter().any(|s| s.is_host(true)) {
             return false;
         }
         match part.comb {
