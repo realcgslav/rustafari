@@ -154,8 +154,8 @@ pub struct Box {
     pub natural: Option<Natural>,
     /// Najmniejsza i największa sensowna szerokość, liczone raz.
     pub(crate) intrinsic: Option<(f32, f32)>,
-    /// Whether they were counted inside a box that hugs its content.
-    pub(crate) packed: bool,
+    /// Whether they were counted inside a box that hugs its content, and inside columns.
+    pub(crate) packed: (bool, bool),
     /// Element flex albo grid: jego marginesy i elementy pływające nie wychodzą na zewnątrz.
     pub(crate) item: bool,
     /// An inline element with a block inside. It is no containing block for its content, and its style is that of an
@@ -214,7 +214,7 @@ impl Box {
             widget: Widget::None,
             natural: None,
             intrinsic: None,
-            packed: false,
+            packed: (false, false),
             item: false,
             opened: false,
             merged: false,
