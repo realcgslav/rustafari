@@ -17,7 +17,6 @@ use std::{
     rc::Rc,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     time::Duration,
@@ -380,17 +379,13 @@ impl Loader {
     }
 
     /// Fetches a film piece by piece. Whoever reads slowly also receives slowly, because writing to the sink waits.
-    /// `foreign` is set when another server has answered that hasn't let scripts read it.
-    pub(crate) fn stream(&self, request: Request, foreign: Arc<AtomicBool>) -> stream::Fetch {
+    pub(crate) fn stream(&self, request: Request) -> stream::Fetch {
         let shared = Arc::downgrade(&self.shared);
-        let (cors, from) = (request.cors, request.from.as_ref().map(Url::origin));
-        let note = move |url: &Url| _ = foreign.fetch_or(!cors && from.as_ref().is_some_and(|f| *f != url.origin()), Ordering::Relaxed);
         Arc::new(move |from, cancel, sink| {
             let gone = || std::io::Error::other("the browser is closing");
             let shared = shared.upgrade().ok_or_else(gone)?;
             let client = &shared.client;
             if request.url.scheme == "file" {
-                note(&request.url);
                 let file = std::fs::File::open(String::from_utf8_lossy(&rf_net::percent_decode(&request.url.path)).as_ref())?;
                 return pour(file, from, cancel, sink);
             }
@@ -402,8 +397,7 @@ impl Loader {
             std::thread::scope(|scope| {
                 let answer = std::thread::Builder::new().stack_size(512 << 10).spawn_scoped(scope, || {
                     let tx = tx;
-                    let r = client.save(request, cancel, &mut |url, status, headers| {
-                        note(url);
+                    let r = client.save(request, cancel, &mut |_, status, headers| {
                         if status >= 400 {
                             return None;
                         }
@@ -694,8 +688,10 @@ impl Shared {
             }
             Job::Font(url, key) => Done::Font { data: send(Request { cors: true, credentials: Credentials::Same, ..part(url) }).and_then(|r| safely(|| rf_text::decode_font(&r.body))), url: key },
             Job::Image(url, (cors, credentials)) => {
-                let r = send(Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) });
-                let foreign = foreign(cors, r.as_ref());
+                let request = Request { rank: Rank::Late, cors, credentials, ..part(url.clone()) };
+                let strayed = request.foreign.clone();
+                let r = send(request);
+                let foreign = foreign(cors, r.as_ref()) || !cors && strayed.is_on();
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Ahead(ahead) => {

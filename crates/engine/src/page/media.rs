@@ -16,7 +16,7 @@ use rf_media::{
     player::{Failure, Player, Ready, Screen, Status},
     stream::Fetch,
 };
-use rf_net::Request;
+use rf_net::{Mark, Request};
 use rf_render::{Film, Picture, Pixels, Rect};
 use rf_script::{Note, Play};
 use std::{
@@ -82,7 +82,7 @@ struct Reel {
     /// The address of the file and the `<source>` it came from.
     url: String,
     /// Another server sent it and hasn't let scripts read it.
-    foreign: Arc<AtomicBool>,
+    foreign: Mark,
     source: Option<NodeId>,
     /// Sources that have been tried already.
     tried: HashSet<NodeId>,
@@ -136,7 +136,7 @@ impl Reel {
             player: None,
             feed: None,
             url: String::new(),
-            foreign: Arc::default(),
+            foreign: Mark::default(),
             source: None,
             tried: HashSet::new(),
             choosing: false,
@@ -422,8 +422,7 @@ impl Page {
         let Some(url) = url else { return self.film_refused(n, Failure::Unsupported("the address is wrong".into())) };
         let lazy = self.doc.attr(n, "preload").is_some_and(|p| p.trim().eq_ignore_ascii_case("none")) && self.doc.attr(n, "autoplay").is_none();
         let r = self.reel(n);
-        (r.url, r.foreign) = (url.to_string(), Arc::default());
-        let foreign = r.foreign.clone();
+        (r.url, r.foreign) = (url.to_string(), Mark::default());
         if lazy && r.paused && !blob {
             (r.held, r.network) = (true, IDLE);
             return self.tell(n, "suspend");
@@ -435,7 +434,10 @@ impl Page {
         let Some(loader) = self.nest().map(|n| n.loader.clone()) else { return };
         let (cors, credentials) = rf_net::Credentials::of(self.doc.attr(n, "crossorigin"));
         let request = Request { rank: rf_net::Rank::Late, cors, credentials, within: self.within(), ..Request::part(url, &self.sender()) };
-        self.film_fetch(n, loader.stream(request, foreign));
+        if !cors {
+            self.reel(n).foreign = request.foreign.clone();
+        }
+        self.film_fetch(n, loader.stream(request));
     }
 
     /// The content behind a `blob:` address, from the script that made it.
@@ -870,7 +872,7 @@ impl Page {
             return None;
         }
         let still = r.show.film.still()?;
-        Some((still.smaller(still.level(want.0, want.1)), (size.0 as f32, size.1 as f32), !r.foreign.load(Ordering::Relaxed)))
+        Some((still.smaller(still.level(want.0, want.1)), (size.0 as f32, size.1 as f32), !r.foreign.is_on()))
     }
 
     pub(super) fn film_state(&self, n: NodeId) -> rf_script::Film {

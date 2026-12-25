@@ -117,7 +117,8 @@ fn rested(d: &mut Driver, at: usize) -> u64 {
         run(d, "watch 0.1");
     }
     let shown = look(d).1;
-    run(d, "watch 1.5");
+    // Longer than the film, so that it also starts over meanwhile.
+    run(d, "watch 2.5");
     assert_eq!(look(d), (true, shown));
     shown
 }
@@ -597,9 +598,18 @@ fn a_script_draws_a_film() {
     until(&mut d, "seen.size > 8");
     // What another server sent stays secret, whichever way it came, unless that server agrees.
     let other = server("");
-    run(&mut d, &format!("js window.far = [film('{other}/a.mp4'), film('/away?{other}/a.mp4'), film('{other}/free/a.mp4', ''), film('/away?/a.mp4')], 0"));
+    run(&mut d, &format!("js window.far = [film('{other}/a.mp4'), film('/away?{other}/a.mp4'), film('{other}/away?' + location.origin + '/a.mp4'), film('{other}/free/a.mp4', ''), film('/away?/a.mp4')], 0"));
     until(&mut d, "far.every((f) => f.readyState == 4)");
-    assert_eq!(run(&mut d, "js far.map(safe).join()"), "SecurityError,SecurityError,read,read");
+    // A film that hasn't been drawn in time has given nothing away yet.
+    let drawn = "js far.every((f) => { try { return read(f, 0, 0)[3] == 255; } catch { return true; } finally { c.width = 160; } })";
+    while run(&mut d, drawn) != "true" {
+        run(&mut d, "watch 0.05");
+    }
+    assert_eq!(run(&mut d, "js far.map(safe).join()"), "SecurityError,SecurityError,SecurityError,read,read");
+    // It is the same with pictures.
+    run(&mut d, &format!("js window.photos = ['{other}/red.png', '{other}/away?' + location.origin + '/red.png', '/away?/red.png'].map((src) => Object.assign(new Image(), {{ src }})), 0"));
+    until(&mut d, "photos.every((p) => p.complete && p.naturalWidth)");
+    assert_eq!(run(&mut d, "js photos.map(safe).join()"), "SecurityError,SecurityError,read");
 }
 
 #[test]

@@ -19,7 +19,10 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -72,6 +75,8 @@ pub struct Request {
     pub strayed: bool,
     /// And that such a server sent it on to yet another one, so nobody can say any more who really asks.
     pub lost: bool,
+    /// Raised when another server than the page's takes part, before anything it sends is given to anybody.
+    pub foreign: Mark,
     /// Pyta serwer także wtedy, gdy zapisana odpowiedź jest świeża.
     pub reload: bool,
     pub rank: Rank,
@@ -79,6 +84,22 @@ pub struct Request {
     pub ahead: bool,
     /// Strony, w których ramkach leży ta, która zamawia, od najwyższej. Z obcych witryn odbierają jej ciasteczka.
     pub within: Arc<[Url]>,
+}
+
+/// A note that all copies of a request share. It says what has happened, so requests don't differ by it.
+#[derive(Clone, Debug, Default)]
+pub struct Mark(Arc<AtomicBool>);
+
+impl Mark {
+    pub fn is_on(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl PartialEq for Mark {
+    fn eq(&self, _: &Mark) -> bool {
+        true
+    }
 }
 
 /// The order in which a server should send the parts of a page.
@@ -95,7 +116,7 @@ pub enum Rank {
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, awaited: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, lost: false, reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, awaited: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, lost: false, foreign: Mark::default(), reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
     }
 }
 
@@ -432,6 +453,9 @@ impl Client {
         }
         for _ in 0..=MAX_REDIRECTS {
             let by = req.reader();
+            if req.url.is_http() && req.crosses() {
+                req.foreign.0.store(true, Ordering::Relaxed);
+            }
             if let Some(by) = by.as_ref().filter(|_| req.asks) {
                 self.permit(&req, by, cancel)?;
             }
