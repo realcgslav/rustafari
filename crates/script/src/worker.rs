@@ -274,7 +274,7 @@ fn run(s: Start) -> usize {
             Some(true) => {}
             Some(false) => {
                 agent.vm.borrow_mut().tell_pool();
-                let time = w.timers.borrow().wait(w.now());
+                let time = w.timers.borrow().wait(&w);
                 inside.control.inbox.wait(time, || inside.control.stopped());
             }
         }

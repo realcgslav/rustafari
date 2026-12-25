@@ -211,7 +211,7 @@ enum Past {
 /// Drzewo ramek karty.
 pub(super) struct Nest {
     pub loader: Loader,
-    agent: OnceCell<Rc<Agent>>,
+    pub(super) agent: OnceCell<Rc<Agent>>,
     /// Ramki od najstarszej, więc strona nadrzędna jest zawsze przed swoimi ramkami.
     nooks: RefCell<Vec<Weak<Nook>>>,
     acts: RefCell<Vec<Act>>,

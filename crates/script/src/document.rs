@@ -165,8 +165,15 @@ fn current_script(vm: &mut Vm, _: Args) -> R {
     let n = world(vm).scripts.borrow().current;
     Ok(wrap_opt(vm, n))
 }
-fn hidden(_: &mut Vm, _: Args) -> R {
+fn no(_: &mut Vm, _: Args) -> R {
     Ok(false.into())
+}
+/// Whether nobody can see the page: its tab is in the background, or its window is covered.
+fn is_hidden(vm: &Vm) -> bool {
+    world(vm).agent.upgrade().is_some_and(|a| a.hidden.get())
+}
+fn hidden(vm: &mut Vm, _: Args) -> R {
+    Ok(is_hidden(vm).into())
 }
 fn exec_command(vm: &mut Vm, a: Args) -> R {
     let f = chunks::export(vm, "execCommand")?;
@@ -182,7 +189,7 @@ fn caret_range(vm: &mut Vm, a: Args) -> R {
     chunks::forward(vm, a, "caretRange")
 }
 fn visibility(vm: &mut Vm, _: Args) -> R {
-    Ok(vm.string("visible"))
+    Ok(vm.string(if is_hidden(vm) { "hidden" } else { "visible" }))
 }
 fn scrolling_element(vm: &mut Vm, a: Args) -> R {
     let n = this_node(vm, &a)?;
@@ -460,8 +467,8 @@ fn by_name(vm: &mut Vm, a: Args) -> R {
     let name = arg_text(vm, &a, 0, "getElementsByName")?;
     Ok(lists::live(vm, n, "NodeList", Query::Name(name)))
 }
-fn has_focus(_: &mut Vm, _: Args) -> R {
-    Ok(true.into())
+fn has_focus(vm: &mut Vm, _: Args) -> R {
+    Ok((!is_hidden(vm)).into())
 }
 
 fn write(vm: &mut Vm, a: Args) -> R {
@@ -506,7 +513,7 @@ pub(crate) const METHODS: &[Method] = &[
     ("createRange", 0, create_range), ("createTreeWalker", 1, create_walker), ("createNodeIterator", 1, create_iterator), ("importNode", 1, import_node), ("adoptNode", 1, adopt_node),
     ("getElementsByTagName", 1, element::by_tag), ("getElementsByTagNameNS", 2, element::by_tag_ns), ("getElementsByClassName", 1, element::by_class), ("getElementsByName", 1, by_name), ("hasFocus", 0, has_focus),
     ("write", 0, write), ("writeln", 0, writeln), ("open", 0, open), ("close", 0, close), ("execCommand", 1, exec_command), ("queryCommandSupported", 1, command_supported), ("queryCommandEnabled", 1, command_supported), ("caretPositionFromPoint", 2, caret_position), ("caretRangeFromPoint", 2, caret_range),
-    ("queryCommandState", 1, hidden), ("exitFullscreen", 0, media::exit_full), ("webkitExitFullscreen", 0, media::exit_full), ("exitPointerLock", 0, skip), ("getSelection", 0, get_selection),
+    ("queryCommandState", 1, no), ("exitFullscreen", 0, media::exit_full), ("webkitExitFullscreen", 0, media::exit_full), ("exitPointerLock", 0, skip), ("getSelection", 0, get_selection),
 ];
 
 // --- DocumentOrShadowRoot ---

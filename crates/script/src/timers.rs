@@ -3,13 +3,15 @@
 use crate::{
     host::Reply,
     messages::{self, Letter, Load},
-    world::{R, world},
+    events,
+    world::{R, World, world, wrap},
 };
+use rf_dom::NodeId;
 use rf_js::{Args, Value, Vm};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
 };
 
 struct Timer {
@@ -48,6 +50,24 @@ enum Task {
     Reply(u64, Reply),
     /// More of an answer came.
     Flow(u64),
+    /// The page went out of sight, or came back.
+    Shown,
+}
+
+/// The first beat not before `at`. The timers of all hidden pages run at these moments, one second apart, so that they wake the
+/// processor together.
+pub fn beat(at: Instant) -> Instant {
+    static FIRST: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let past = at.saturating_duration_since(*FIRST);
+    *FIRST + Duration::from_secs(past.as_secs() + (past.subsec_nanos() > 0) as u64)
+}
+
+/// How long until the timer set for `due`.
+fn left(w: &World, due: Due) -> Duration {
+    if w.agent.upgrade().is_some_and(|a| a.slow.get()) {
+        return beat(w.start + Duration::from_micros(due.0)).saturating_duration_since(Instant::now());
+    }
+    Duration::from_micros(due.0.saturating_sub((w.now() * 1000.0) as u64))
 }
 
 /// Więcej zegarów naraz nie potrzebuje żadna strona.
@@ -87,18 +107,21 @@ impl Timers {
     pub fn reply(&mut self, id: u64, r: Reply) {
         self.tasks.push_back(Task::Reply(id, r));
     }
+    pub fn shown(&mut self) {
+        self.tasks.push_back(Task::Shown);
+    }
     pub fn flow(&mut self, id: u64) {
         self.tasks.push_back(Task::Flow(id));
     }
     pub fn cast(&mut self, channel: u32, load: Load, origin: Arc<str>) {
         self.tasks.push_back(Task::Cast(channel, load, origin));
     }
-    /// Za ile trzeba tu wrócić.
-    pub fn wait(&self, now: f64) -> Option<Duration> {
+    /// After how long something will have to be done here.
+    pub fn wait(&self, w: &World) -> Option<Duration> {
         if !self.tasks.is_empty() {
             return Some(Duration::ZERO);
         }
-        self.list.keys().next().map(|d| Duration::from_micros(d.0.saturating_sub((now * 1000.0) as u64)))
+        self.list.keys().next().map(|d| left(w, *d))
     }
 }
 
@@ -177,12 +200,16 @@ pub(crate) fn run_one(vm: &mut Vm) -> R<bool> {
         Some(Task::Cast(channel, load, origin)) => return messages::heard(vm, channel, load, &origin).map(|_| true),
         Some(Task::Reply(id, r)) => return crate::net::deliver(vm, id, r).map(|_| true),
         Some(Task::Flow(id)) => return crate::net::flowed(vm, id).map(|_| true),
+        Some(Task::Shown) => {
+            let doc = wrap(vm, NodeId::ROOT);
+            return events::fire_simple(vm, doc, "visibilitychange", true).map(|_| true);
+        }
         None => {}
     }
     let now = w.now();
     let (f, args) = {
         let mut t = w.timers.borrow_mut();
-        let Some((&due, _)) = t.list.first_key_value().filter(|e| e.0.0 <= (now * 1000.0) as u64) else { return Ok(false) };
+        let Some((&due, _)) = t.list.first_key_value().filter(|e| left(&w, *e.0).is_zero()) else { return Ok(false) };
         let timer = t.list.remove(&due).unwrap();
         t.due.remove(&due.1);
         let out = (timer.f, timer.args.clone());
