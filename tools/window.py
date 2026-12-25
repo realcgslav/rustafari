@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Browsers in a real window: what they use at rest, and how they follow two fingers on a touchpad.
 
-Usage: window.py [-n ROUNDS] [--settle S] [--rest S] [--times K] [--ride S] [--speed PX] [--profile DIR] URL PROGRAM...
+Usage: window.py [-n ROUNDS] [--settle S] [--rest S] [--times K] [--ride S] [--speed PX] [--profile DIR] [--log DIR] URL PROGRAM...
 The windows open on a hidden screen (`mutter --headless`), never on the reader's. A PROGRAM with "chrom" in its name gets
-Chromium's options. Each start gets an empty profile, or a copy of --profile. Programs take turns, in another order each round.
+Chromium's options. Each start gets an empty profile, or a copy of --profile.
+--log keeps what each program wrote: its Wayland messages and, with RUSTAFARI_TRACE=1, our own trace among them. Programs take turns, in another order each round.
   rest   processor use of the program with all its children, the busiest threads, and pictures sent to the screen per second.
          A page may go on loading for a minute, so --times K gives K such stretches in a row
   ride   fingers that move PX pixels 60 times a second, down and then up. "gap" is the time between two pictures, and "wait"
@@ -14,7 +15,7 @@ import argparse, collections, os, re, shutil, subprocess, sys, tempfile, time
 
 NAME = "org.gnome.Mutter.RemoteDesktop"
 HZ = os.sysconf("SC_CLK_TCK")
-SCREEN = "rustafari-window"
+SCREEN = f"rustafari-window-{os.getpid()}"
 LIFTED, FINGER = 1, 4
 # Without the services of the desktop, which would start here a second time.
 BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
@@ -119,8 +120,9 @@ def told(v):
 
 
 def visit(program, a, fingers, room):
+    # Chromium's children go on writing for a while after it ends, so nobody gets a folder that was used before.
+    room = tempfile.mkdtemp(dir=room)
     data, log = room + "/data", room + "/log"
-    shutil.rmtree(data, ignore_errors=True)
     shutil.copytree(a.profile, data) if a.profile and "chrom" not in program else os.mkdir(data)
     env = dict(os.environ, WAYLAND_DISPLAY=SCREEN, WAYLAND_DEBUG="1", RUSTAFARI_DATA=data, RUSTAFARI_DOWNLOADS=data)
     env.pop("DISPLAY", None)
@@ -167,6 +169,9 @@ def visit(program, a, fingers, room):
         except subprocess.TimeoutExpired:
             p.kill()
             p.wait()
+        if a.log:
+            os.makedirs(a.log, exist_ok=True)
+            shutil.copy(log, os.path.join(a.log, os.path.basename(program)))
     return out
 
 
@@ -176,6 +181,7 @@ def main():
     for name, start in [("settle", 10), ("rest", 20), ("times", 1), ("ride", 0), ("speed", 15)]:
         p.add_argument("--" + name, type=float, default=start)
     p.add_argument("--profile")
+    p.add_argument("--log")
     p.add_argument("url")
     p.add_argument("programs", nargs="+")
     a = p.parse_args()
@@ -194,7 +200,7 @@ def main():
     try:
         time.sleep(3)
         fingers.start()
-        with tempfile.TemporaryDirectory() as room:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as room:
             for r in range(a.n):
                 k = r % len(a.programs)
                 for program in a.programs[k:] + a.programs[:k]:
