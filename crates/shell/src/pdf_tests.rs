@@ -76,6 +76,12 @@ fn until(d: &mut Driver, wanted: &str) {
     }
 }
 
+/// How far the page is scrolled, in whole pixels.
+fn place(d: &mut Driver) -> u32 {
+    let state = run(d, "state");
+    state.split("scroll ").nth(1).and_then(|s| s.split([' ', '.']).next()).and_then(|s| s.parse().ok()).unwrap_or_else(|| panic!("{state}"))
+}
+
 #[test]
 fn a_file_in_a_tab() {
     rf_pdf::PROGRAM.get_or_init(|| {
@@ -101,6 +107,16 @@ fn a_file_in_a_tab() {
     }
     until(&mut d, "found (1, 40)");
     run(&mut d, "key Escape");
+    // Whoever comes back or reloads is where they were.
+    run(&mut d, "key End");
+    let end = place(&mut d);
+    assert!(end > 40000, "{end}");
+    run(&mut d, "visit about:blank");
+    run(&mut d, "key Alt+Left");
+    until(&mut d, &format!("scroll {end}"));
+    run(&mut d, "key F5");
+    run(&mut d, "watch 1");
+    assert_eq!(place(&mut d), end);
     // Everything selected is everything copied, also from pages that nobody has seen.
     let start = Instant::now();
     loop {

@@ -207,9 +207,9 @@ impl Page {
 
     /// Gives the sheets their sizes: whole pixels of the screen, so that the pictures lie on them without any scaling. Zoom makes
     /// them larger than the window, and only another width of the window fits them again.
-    pub(super) fn lay_paper(&mut self) {
+    pub(super) fn lay_paper(&mut self, width: f32) {
         let Some(p) = &mut self.paper else { return };
-        let (made, first) = ((self.size.0, self.ratio), *p.first.get_or_insert(self.ratio));
+        let (made, first) = ((width, self.ratio), *p.first.get_or_insert(self.ratio));
         if p.made == made {
             return;
         }
@@ -220,10 +220,10 @@ impl Page {
                 l.shown[1] = None;
             }
         }
-        let wide = ((p.width() * p.scale * self.ratio).round() / self.ratio + 2.0 * GAP).max(self.size.0);
+        let wide = ((p.width() * p.scale * self.ratio).round() / self.ratio + 2.0 * GAP).max(width);
         // What was in the middle stays there.
         if p.wide > 0.0 {
-            self.scroll.0 = ((self.scroll.0 + p.made.0 / 2.0) / p.wide * wide - self.size.0 / 2.0).max(0.0);
+            self.scroll.0 = ((self.scroll.0 + p.made.0 / 2.0) / p.wide * wide - width / 2.0).max(0.0);
         }
         (p.made, p.wide) = (made, wide);
         let mut top = GAP;

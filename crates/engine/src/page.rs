@@ -883,7 +883,7 @@ impl Page {
     /// Przelicza stronę i ramki, które widać.
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         self.resize(viewport);
-        self.lay_paper();
+        self.lay_paper(viewport.0);
         if self.is_long(loader) {
             // The reader sees the start of the page at once, and all of it a moment later.
             self.early = Early::Making;
