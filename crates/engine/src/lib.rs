@@ -17,7 +17,7 @@ pub use download::{Download, State};
 pub use form::{accepts, urlencode};
 pub use input::{Act, Ask, FLING, Item, Key, Mods};
 pub use loader::{Done, Event, Loader};
-pub use page::{Lent, Page, escape};
+pub use page::{ALL_MAY_START, Lent, Page, escape};
 pub use rf_css::style::Cursor;
 pub use rf_dom::NodeId;
 pub use rf_net::Request;

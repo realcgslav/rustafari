@@ -161,6 +161,10 @@ pub enum Play {
     Speed(f64),
     /// The content of the `blob:` address asked for with the note `+blob`.
     Data(Option<Vec<u8>>),
+    /// A `MediaSource` is behind that address.
+    Source(Arc<rf_media::mse::Feed>),
+    /// The next picture should be told with the note `+frame`.
+    Watch,
 }
 
 /// The state of a film or a sound, as `HTMLMediaElement` shows it.
@@ -185,11 +189,13 @@ pub struct Film {
     pub error: Option<(u8, String)>,
     /// All pictures so far, and those that came too late.
     pub frames: (u64, u64),
+    /// The time of the picture shown last.
+    pub shown: f64,
 }
 
 impl Default for Film {
     fn default() -> Film {
-        Film { paused: true, ended: false, seeking: false, ready: 0, network: 0, duration: f64::NAN, now: 0.0, volume: 1.0, muted: false, speed: 1.0, size: (0, 0), src: String::new(), buffered: vec![], seekable: vec![], played: vec![], error: None, frames: (0, 0) }
+        Film { paused: true, ended: false, seeking: false, ready: 0, network: 0, duration: f64::NAN, now: 0.0, volume: 1.0, muted: false, speed: 1.0, size: (0, 0), src: String::new(), buffered: vec![], seekable: vec![], played: vec![], error: None, frames: (0, 0), shown: 0.0 }
     }
 }
 
@@ -314,6 +320,14 @@ pub trait Host {
         Film::default()
     }
     fn film_ask(&mut self, _: NodeId, _: Play) {}
+    /// The source a script has put behind the film.
+    fn film_source(&self, _: NodeId) -> Option<Arc<rf_media::mse::Feed>> {
+        None
+    }
+    /// Whether a film has been given this address and hasn't asked yet what is behind it.
+    fn film_awaits(&self, _url: &str) -> bool {
+        false
+    }
     /// The answer of `canPlayType`.
     fn can_play(&self, _kind: &str) -> &'static str {
         ""

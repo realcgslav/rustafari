@@ -298,3 +298,71 @@ fn a_film_fills_the_screen() {
     assert!(run(&mut d, "js log.join() + v.offsetWidth + document.fullscreenElement").starts_with("vfalse"));
     assert_eq!(run(&mut d, "js v.offsetWidth"), "320");
 }
+
+#[test]
+fn a_script_feeds_a_film() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v muted width=320></video><script>
+        hear(v);
+        const source = new MediaSource(), type = 'video/webm; codecs=\"vp9,opus\"';
+        v.src = URL.createObjectURL(source);
+        URL.revokeObjectURL(v.src);
+        window.frames_ = 0;
+        const count = (now, about) => { frames_++; window.about = about; v.requestVideoFrameCallback(count); };
+        v.requestVideoFrameCallback(count);
+        source.onsourceopen = async () => {
+            say(source.readyState);
+            window.buffer = source.addSourceBuffer(type);
+            const data = new Uint8Array(await (await fetch('vp9.webm')).arrayBuffer());
+            for (let i = 0; i < data.length; i += 5000) {
+                const done = new Promise((ok) => buffer.addEventListener('updateend', ok, { once: true }));
+                buffer.appendBuffer(data.subarray(i, i + 5000));
+                await done;
+            }
+            source.endOfStream();
+            say(source.readyState);
+        };
+    </script>"));
+    until(&mut d, "log.includes('ended') && v.readyState == 4");
+    assert_eq!(run(&mut d, "js [MediaSource.isTypeSupported(type), MediaSource.isTypeSupported('video/mp4; codecs=\"ac-3\"'), v.videoWidth, v.buffered.length, v.duration === source.duration].join()"), "true,false,160,1,true");
+    run(&mut d, "js log.length = 0, tell(v.play()), 0");
+    until(&mut d, "v.ended");
+    assert_eq!(run(&mut d, "js [frames_ > 10, about.width, about.mediaTime > 0.5, v.error].join()"), "true,160,true,");
+    // The source goes away with its film.
+    run(&mut d, "js v.src = 'a.mp4', 0");
+    until(&mut d, "source.readyState == 'closed'");
+    assert_eq!(run(&mut d, "js try { buffer.appendBuffer(new Uint8Array(9)) } catch (e) { e.name }"), "InvalidStateError");
+    // Nothing here opens a lock, and the page is told so.
+    run(&mut d, "js log.length = 0, tell(navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{}])), 0");
+    until(&mut d, "log.includes('NotSupportedError')");
+    run(&mut d, "js navigator.mediaCapabilities.decodingInfo({ type: 'media-source', video: { contentType: 'video/webm; codecs=vp9', width: 640, height: 360, bitrate: 1, framerate: 30 } }).then((i) => say([i.supported, i.smooth, i.powerEfficient].join('+'))), 0");
+    until(&mut d, "log.includes('true+true+true')");
+}
+
+/// Players of adverts build their frames like this and wait for the end of loading.
+#[test]
+fn a_written_frame_loads() {
+    let mut d = open(page!("<iframe id=f></iframe><iframe id=g></iframe><script>
+        onload = () => {
+            f.contentWindow.done = () => say('body');
+            f.onload = () => say('frame');
+            const d = f.contentDocument;
+            d.open();
+            d.write('<body onload=\"done()\">x');
+            f.contentWindow.addEventListener('load', () => say('window'));
+            d.close();
+            // Writing in one's own `load` happens once, and a frame that is never closed keeps nobody waiting.
+            const w = g.contentWindow;
+            window.times = 0;
+            w.addEventListener('load', () => { times++; w.document.write('y'); w.document.close(); });
+            w.document.open();
+            w.addEventListener('load', () => { times++; w.document.open(); w.document.write('y'); });
+            w.document.close();
+        };
+    </script>"));
+    until(&mut d, "log.includes('frame')");
+    run(&mut d, "watch 0.3");
+    assert_eq!(run(&mut d, "js log.join() + times + g.contentDocument.readyState"), "body,window,frame1loading");
+}

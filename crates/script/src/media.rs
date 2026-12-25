@@ -4,6 +4,7 @@ use crate::{
     chunks, events,
     host::{Film, Play},
     iface::{Attr, Method},
+    mse,
     world::{R, World, as_node, dom_err, this_element, world, wrap, wrap_opt},
 };
 use rf_dom::{Document, NodeId};
@@ -43,11 +44,20 @@ pub(crate) fn happened(vm: &mut Vm, n: NodeId, event: &'static str) -> R<()> {
     if event == "+blob" {
         let url = w.host.borrow().film(n).src;
         let url = vm.string(url);
+        if w.exports.borrow().contains_key("mediaSource") {
+            let target = wrap(vm, n);
+            let source = crate::call_export(vm, "mediaSource", &[url, target])?;
+            if !source.is_undefined() {
+                ask(&w, n, mse::feed_of(vm, source).map_or(Play::Data(None), Play::Source));
+                return Ok(());
+            }
+        }
         let data = crate::call_export(vm, "blobData", &[url])?;
         let data = data.as_obj().and_then(|b| vm.bytes(b)).map(<[u8]>::to_vec);
         ask(&w, n, Play::Data(data));
         return Ok(());
     }
+    w.pictures.set(w.pictures.get() || event == "+frame");
     let target = wrap(vm, n);
     if !event.starts_with('+') {
         events::fire_simple(vm, target, event, event == "fullscreenchange")?;
@@ -143,7 +153,7 @@ fn nothing(_: &mut Vm, _: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 
-fn pairs(vm: &mut Vm, list: &[(f64, f64)]) -> Value {
+pub(crate) fn pairs(vm: &mut Vm, list: &[(f64, f64)]) -> Value {
     let list = list.iter().flat_map(|r| [Value::num(r.0), Value::num(r.1)]).collect();
     vm.array(list).into()
 }
@@ -188,6 +198,15 @@ fn quality(vm: &mut Vm, a: Args) -> R {
     crate::call_export(vm, "mediaQuality", &args)
 }
 
+fn watch(vm: &mut Vm, a: Args) -> R {
+    this_element(vm, &a)?;
+    chunks::forward(vm, a, "mediaWatch")
+}
+fn unwatch(vm: &mut Vm, a: Args) -> R {
+    this_element(vm, &a)?;
+    chunks::forward(vm, a, "mediaUnwatch")
+}
+
 pub(crate) const MEDIA: &[Attr] = &[
     ("paused", paused, None), ("ended", ended, None), ("seeking", seeking, None), ("readyState", ready, None), ("networkState", network, None), ("duration", duration, None), ("currentTime", now, Some(set_now)),
     ("volume", volume, Some(set_volume)), ("muted", muted, Some(set_muted)), ("playbackRate", speed, Some(set_speed)), ("defaultPlaybackRate", one, Some(nothing)), ("preservesPitch", yes, Some(nothing)), ("error", error, None),
@@ -197,7 +216,7 @@ pub(crate) const MEDIA_METHODS: &[Method] = &[("play", 0, play), ("pause", 0, pa
 /// Subtitles aren't fetched yet, which is what 0 says.
 pub(crate) const TRACK: &[Attr] = &[("track", track_of, None), ("readyState", zero, None)];
 pub(crate) const VIDEO: &[Attr] = &[("videoWidth", width, None), ("videoHeight", height, None)];
-pub(crate) const VIDEO_METHODS: &[Method] = &[("getVideoPlaybackQuality", 0, quality)];
+pub(crate) const VIDEO_METHODS: &[Method] = &[("getVideoPlaybackQuality", 0, quality), ("requestVideoFrameCallback", 1, watch), ("cancelVideoFrameCallback", 1, unwatch)];
 
 fn one(_: &mut Vm, _: Args) -> R {
     Ok(Value::int(1))
@@ -235,6 +254,28 @@ fn film_play(vm: &mut Vm, a: Args) -> R {
     }
     Ok(Value::UNDEFINED)
 }
+fn film_watch(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    if let Some(n) = as_node(vm, v) {
+        ask(&world(vm), n, Play::Watch);
+    }
+    Ok(Value::UNDEFINED)
+}
+fn film_has(vm: &mut Vm, a: Args) -> R {
+    let (film, source) = (a.at(vm, 0), a.at(vm, 1));
+    let has = as_node(vm, film).and_then(|n| world(vm).host.borrow().film_source(n));
+    Ok((has.is_some() && has == mse::feed_of(vm, source)).into())
+}
+fn film_shown(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let time = as_node(vm, v).map_or(0.0, |n| world(vm).host.borrow().film(n).shown);
+    Ok(Value::num(time))
+}
+fn film_awaits(vm: &mut Vm, a: Args) -> R {
+    let v = a.at(vm, 0);
+    let url = vm.to_text(v)?;
+    Ok(world(vm).host.borrow().film_awaits(&url).into())
+}
 fn fill(vm: &mut Vm, a: Args) -> R {
     let v = a.at(vm, 0);
     let n = as_node(vm, v);
@@ -247,4 +288,4 @@ fn is_full(vm: &mut Vm, _: Args) -> R {
     let full = world(vm).host.borrow().state().full;
     Ok(full.is_some().into())
 }
-pub(crate) const PRIMITIVES: &[Method] = &[("filmPlay", 0, film_play), ("fill", 0, fill), ("isFull", 0, is_full)];
+pub(crate) const PRIMITIVES: &[Method] = &[("filmPlay", 0, film_play), ("filmWatch", 0, film_watch), ("filmShown", 0, film_shown), ("filmHas", 0, film_has), ("filmAwaits", 0, film_awaits), ("fill", 0, fill), ("isFull", 0, is_full)];

@@ -1231,6 +1231,12 @@ impl Host for Stage {
     fn film_ask(&mut self, n: NodeId, ask: rf_script::Play) {
         self.0.film_ask(n, ask);
     }
+    fn film_source(&self, n: NodeId) -> Option<Arc<rf_media::mse::Feed>> {
+        self.0.film_source(n)
+    }
+    fn film_awaits(&self, url: &str) -> bool {
+        self.0.film_awaits(url)
+    }
     fn can_play(&self, kind: &str) -> &'static str {
         super::media::can_play(kind)
     }

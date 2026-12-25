@@ -20,7 +20,7 @@ use std::{
 };
 
 /// Tyle na jeden plik. WPT daje 10 s, a długim testom 60 s.
-const LIMIT: Duration = Duration::from_secs(12);
+const LIMIT: u64 = 12;
 
 /// Zapisuje wyniki podtestów: znak stanu, nazwa i komunikat, po jednym w wierszu.
 const REPORT: &str = "
@@ -42,6 +42,8 @@ struct Outcome {
 
 fn main() {
     rf_media::decoder::serve_if_asked();
+    // Other browsers run these tests like that too. There is no sound here anyway.
+    rf_engine::ALL_MAY_START.store(true, Ordering::Relaxed);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [root, report, dirs @ ..] = &args[..] else { panic!("użycie: testharness KATALOG_WPT PLIK_Z_BŁĘDAMI KATALOGI...") };
     let root = PathBuf::from(root).canonicalize().expect("katalog WPT");
@@ -137,11 +139,12 @@ fn check(port: u16, path: &str, (fonts, loader): &(Fonts, Loader), turn: u64) ->
     let mut page = Page::load(turn, &url, size, fonts, loader).expect("serwer odpowiada");
     // Strona, która ucichła, już nic nie dopowie.
     let mut quiet = false;
+    let limit = Duration::from_secs(std::env::var("LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(LIMIT));
     let result = loop {
         match page.eval("window.__wynik ?? ''") {
             Ok(s) if !s.is_empty() => break Some(s),
             Err(_) => break None,
-            _ if quiet || start.elapsed() > LIMIT => break None,
+            _ if quiet || start.elapsed() > limit => break None,
             _ => {}
         }
         std::thread::sleep(Duration::from_millis(3));
