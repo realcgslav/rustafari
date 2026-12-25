@@ -657,3 +657,40 @@ fn shortcuts_notice_changed_prototypes() {
         ("var top1 = 1; for (var i = 0; i < 10; i++) top1 += i; const c = 1; let e = ''; try { c = 2 } catch (x) { e = x.name } top1 + e + globalThis.top1", "46TypeError46"),
     ]);
 }
+
+/// Functions that only read `arguments.length` and `arguments[i]` get no object, which nobody may notice.
+#[test]
+fn arguments_without_an_object() {
+    check(&[
+        ("function f(a, b) { const o = []; for (let i = 0; i < arguments.length; i++) o.push(arguments[i]); return o.join('+'); } [f(), f(1), f(1, 2, 3, 4)].join()", ",1,1+2+3+4"),
+        // In a sloppy function an element is the parameter, also one that a closure has taken.
+        ("function f(a, b) { a = 5; b = 6; return [arguments[0], arguments[1], arguments.length].join('/'); } [f(1), f(1, 2)].join()", "5//1,5/6/2"),
+        ("function f(a) { const set = v => { a = v; }; { let x = 1; const g = () => x; set(7); return arguments[0] + g(); } } f(1)", "8"),
+        ("function f(a, a) { return [arguments[0], a].join(); } f(1, 2)", "1,2"),
+        ("function f(a) { 'use strict'; a = 5; return arguments[0]; } f(1)", "1"),
+        // Keys that are not the number of an argument.
+        ("function f(a) { return [arguments['0'], arguments[1.5], arguments[-1], arguments[3], arguments['length'], typeof arguments[Symbol.iterator], typeof arguments['toString']].join(); } f(4)", "4,,,,1,function,function"),
+        ("Object.prototype[2] = 'p'; function f() { return arguments[2]; } const r = f(1); delete Object.prototype[2]; r", "p"),
+        ("let n = 0; function f(a) { return arguments[{ toString() { n++; return '0'; } }] + n; } f(4)", "5"),
+        // What needs the object itself.
+        ("function f(a) { arguments[0] = 9; return a; } f(1)", "9"),
+        ("function f(a) { return arguments[0](); } f(function () { return this.length + ':' + this[1]; }, 3)", "2:3"),
+        ("function f(a) { return (arguments[0])(); } f(function () { return this.length; }, 3)", "2"),
+        ("function f() { return arguments[0]`x`; } f(function () { return this.length; }, 3)", "2"),
+        ("function f() { return arguments?.[0]?.(); } f(function () { return this.length; }, 3)", "2"),
+        ("function f(a) { [arguments[0]] = [8]; return a; } f(1)", "8"),
+        ("function f(a) { for (arguments[0] of [1, 2]); for (arguments[0] in { q: 1 }); return a; } f(0)", "q"),
+        ("function f(a) { delete arguments[0]; return typeof arguments[0]; } f(1)", "undefined"),
+        ("function f(a) { arguments[0]++; arguments.length = 7; return a + arguments.length; } f(1)", "9"),
+        ("function f() { return (() => arguments[0] + arguments.length)(); } f(1)", "2"),
+        ("function f() { return eval('arguments[0]'); } f(3)", "3"),
+        ("function f(arguments) { return arguments[0]; } f('xy')", "x"),
+        ("function* f() { yield arguments[0]; yield arguments.length; } [...f(5, 6)].join()", "5,2"),
+        // As a constructor, a callback, through `call` and `apply`, deep and with an exception out of it.
+        ("function F(a) { this.v = arguments[0] + arguments.length; } new F(4).v + [7, 8].map(function () { return arguments.length + arguments[0]; }).join()", "510,11"),
+        ("function f(a) { return this.k + arguments[1] + arguments.length; } f.call({ k: 1 }, 2, 3) + f.apply({ k: 1 }, [2, 3])", "12"),
+        ("function f(n) { return n ? arguments[1] + f(n - 1, 1, 2) : 0; } f(3000, 1)", "3000"),
+        ("function f(a) { try { if (arguments[0]) throw arguments[1]; } catch (e) { return e + arguments.length; } } f(1, 'e', 0)", "e3"),
+        ("function f() { return f(arguments[0], 1, 2, 3); } try { f(1) } catch (e) { e.name }", "RangeError"),
+    ]);
+}
