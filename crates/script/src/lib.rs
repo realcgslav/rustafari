@@ -43,7 +43,7 @@ pub use flow::{Flow, Wire};
 pub use frames::{is_host, own_source};
 pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Order, Play, Reply, Shared, Socket, Travel, find_frame, trustworthy};
 pub use rf_dom::NodeId;
-pub use rf_js::hurry;
+pub use rf_js::{hurry, leaving};
 pub use scripts::preload;
 pub use timers::beat;
 pub use shelf::{forget_sites, forget_tab, keep_sites, place_of, site_changes, site_clearer, sites_changed, write_site};
@@ -60,8 +60,9 @@ use std::{
 };
 use world::{R, World, world, wrap};
 
-/// The longest a single job of a script may take. Then it is stopped, so that the tab responds. Firefox asks after the same time.
-const LIMIT: Duration = Duration::from_secs(10);
+/// The longest a single job of a script may work. Then it is stopped. It can be this long because the window scrolls meanwhile and
+/// the tab can be left (see `leaving`). With 10 s some pages, such as Cloudflare's check, never came to their end.
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// How long this thread has worked. Where the system isn't asked, the time that passes counts.
 fn worked() -> Option<Duration> {
