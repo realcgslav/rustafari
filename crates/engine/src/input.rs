@@ -1197,6 +1197,22 @@ impl Page {
         self.glide.take().is_some_and(|g| self.scroll_target(g.target, g.to))
     }
 
+    /// Goes on with a gesture that scrolls the page itself, whatever comes under the mouse meanwhile. The page hears about it
+    /// and can't stop it any more, as in Chrome.
+    pub fn scroll_on(&mut self, dx: f32, dy: f32, smooth: bool) -> bool {
+        let (dx, dy) = if !wide(self.reader_room()[1]) { self.along(dx, dy) } else { (dx, dy) };
+        if smooth {
+            self.glide = None;
+        }
+        self.glide_by(None, dx, dy);
+        if smooth { self.glide.take().is_some_and(|g| self.scroll_to(g.to)) } else { self.glide.is_some() }
+    }
+
+    /// Where the page itself is, or where it is going.
+    pub fn heading(&self) -> (f32, f32) {
+        self.goal(None).unwrap_or(self.scroll)
+    }
+
     pub fn gliding(&self) -> bool {
         self.glide.is_some() || self.any_kid(|p| p.glide.is_some())
     }

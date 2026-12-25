@@ -29,6 +29,8 @@ const REST: Duration = Duration::from_secs(1);
 const SLICE: Duration = Duration::from_millis(12);
 /// How long after the last movement of the page the mouse counts as resting on it.
 const STILL: Duration = Duration::from_millis(80);
+/// A point with nothing under it.
+const NOWHERE: (f32, f32) = (-1.0, -1.0);
 /// How long the fingers may rest before a zoomed page is laid out.
 const PAUSE: Duration = Duration::from_millis(250);
 /// How long the mouse rests on a button before its name appears.
@@ -275,6 +277,8 @@ pub struct Browser {
     touchpad: Touchpad,
     /// Whether the last touchpad movement moved the page, so that it may roll on.
     slid: bool,
+    /// The wheel scrolls the page itself, since when, and goes on doing so although a frame or an area comes under the mouse.
+    latched: Option<Instant>,
     /// The page was scrolled and no frame has shown it yet.
     scrolled: bool,
     /// The page's part of the last frame waits until that frame is on the screen.
@@ -445,6 +449,7 @@ impl Browser {
             carried: None,
             touchpad: Touchpad::default(),
             slid: false,
+            latched: None,
             scrolled: false,
             owed: false,
             rest: None,
@@ -1780,6 +1785,9 @@ impl Browser {
             self.wants.push(Want::MoveWindow);
             return self.moved((-1.0, -1.0));
         }
+        if self.mouse != to {
+            self.latched = None;
+        }
         self.mouse = to;
         self.drag_tab();
         if self.full && self.popup.is_none() {
@@ -2092,7 +2100,24 @@ impl Browser {
         let (dx, dy) = if self.mods.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
         let idle = !self.gliding();
         // The page may listen for the wheel and take its time, and the next movements don't wait for that.
-        let Some(moved) = self.reach(l, |p, at| if smooth { p.scroll_now(at, dx, dy) } else { p.wheel(at, dx, dy) }) else { return };
+        let latched = l == Layer::Page && self.is_latched();
+        let held = self.held(self.at);
+        let Some((moved, own)) = self.reach(l, |p, at| {
+            let was = p.heading();
+            let moved = match () {
+                _ if latched => p.scroll_on(dx, dy, smooth),
+                _ if smooth => p.scroll_now(at, dx, dy),
+                _ => p.wheel(at, dx, dy),
+            };
+            let own = p.heading() != was;
+            if latched && !held {
+                p.hear_wheel(at, dx, dy);
+            }
+            (moved, own)
+        }) else { return };
+        if latched || l == Layer::Page && own {
+            self.latched = Some(Instant::now());
+        }
         if l == Layer::Page && self.held(self.at) {
             let old = self.meanwhile.wheeled.replace((dx, dy));
             if let Some(d) = old {
@@ -2114,6 +2139,11 @@ impl Browser {
         self.scrolled |= l == Layer::Page;
         self.mark(l);
         self.refresh_status();
+    }
+
+    /// Whether the wheel belongs to the page itself. Chrome, too, forgets it after half a second without a movement.
+    pub fn is_latched(&self) -> bool {
+        self.latched.is_some_and(|t| t.elapsed() < Duration::from_millis(500))
     }
 
     /// Fingers moved on the touchpad.
@@ -2170,9 +2200,11 @@ impl Browser {
         }
         let roll = self.touchpad.lift(now);
         let (l, shift) = (self.layer(), self.mods.shift);
+        let latched = l == Layer::Page && self.is_latched();
+        self.latched = None;
         if let Some(v) = roll.filter(|_| std::mem::take(&mut self.slid) && !self.mods.ctrl)
             && let Some((p, at)) = self.target(l)
-            && p.fling(at, if v.0 == 0.0 && shift { (v.1, 0.0) } else { v })
+            && p.fling(if latched { NOWHERE } else { at }, if v.0 == 0.0 && shift { (v.1, 0.0) } else { v })
         {
             self.frame = now;
         }

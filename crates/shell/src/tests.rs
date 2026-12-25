@@ -727,7 +727,7 @@ fn the_reader_scrolls_while_a_script_runs() {
     }));
     d.browser.wheel(0.0, 100.0, true);
     d.browser.meanwhile.desk = None;
-    assert_eq!(shown.get(), 570.0, "the second movement is on the screen while the page thinks about the first");
+    assert_eq!(shown.get(), 670.0, "both movements are on the screen while the page thinks about the first");
     assert_eq!(js(&mut d, "[scrollY, wheels].join()"), "670,2", "and it hears about the second one too");
 }
 
@@ -919,6 +919,61 @@ fn the_reader_scrolls_during_a_layout() {
     }
 }
 
+/// The reader doesn't wait for the second of two layouts either, nor for a chain of short ones.
+#[test]
+fn layouts_in_a_row_let_the_reader_in() {
+    let (mut d, ..) = open("/busy");
+    js(&mut d, "b.insertAdjacentHTML('afterend', '<p>word <b>bold</b>'.repeat(3000)); let n = 0; const small = () => { b.style.height = 100 + ++n % 7 + 'px'; return b.offsetHeight }; 1");
+    run(&mut d, "wait");
+    // How many times somebody asked during a layout and between two layouts.
+    let count = |d: &mut Driver, code: &str| {
+        let seen = Rc::new(Cell::new((0, 0)));
+        let (out, waiting) = (seen.clone(), d.browser.meanwhile.waiting.clone());
+        waiting.store(true, Ordering::Relaxed);
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
+            let (within, between) = out.get();
+            out.set(if b.glancing() { (within + 1, between) } else { (within, between + 1) });
+        }));
+        js(d, code);
+        d.browser.meanwhile.desk = None;
+        seen.get()
+    };
+    // The first layout makes no commands, because nobody paints it, and the second one computes all styles.
+    let (within, _) = count(&mut d, "small(); document.head.insertAdjacentHTML('beforeend', '<style>p { color: red }</style>'); b.offsetHeight");
+    assert!(within > 50, "{within}");
+    let (_, between) = count(&mut d, "for (let i = 0; i < 30; i++) small(); 1");
+    assert!(between >= 25, "{between}");
+}
+
+/// A frame or an area that comes under the mouse doesn't take the wheel away from a page that is already scrolling.
+#[test]
+fn the_wheel_stays_with_the_page() {
+    for smooth in [true, false] {
+        let (mut d, base, _) = open("/busy");
+        let area = "<div id=box style='position:absolute;left:600px;top:200px;width:200px;height:400px;overflow:auto'><p style='height:3000px'>in</div>";
+        js(&mut d, &format!("b.insertAdjacentHTML('afterend', `{area}<iframe id=f src={base}/dluga style='position:absolute;left:300px;top:200px;width:200px;height:400px;border:0'></iframe>`); 1"));
+        run(&mut d, "wait");
+        for (x, inside) in [(400.0, "f.contentWindow.scrollY"), (700.0, "box.scrollTop")] {
+            js(&mut d, "scrollTo(0, 0)");
+            let wheel = |d: &mut Driver, dy: f32| {
+                d.browser.wheel(0.0, dy, smooth);
+                run(d, "watch 0.02");
+            };
+            run(&mut d, &format!("move {x} 100"));
+            for _ in 0..5 {
+                wheel(&mut d, 60.0);
+            }
+            run(&mut d, "watch 0.3");
+            assert_eq!((js(&mut d, "scrollY"), js(&mut d, inside)), ("300".into(), "0".into()), "{smooth} {inside}");
+            // The mouse has moved, so what is under it now gets the next one.
+            run(&mut d, &format!("move {x} 101"));
+            wheel(&mut d, 60.0);
+            run(&mut d, "watch 0.3");
+            assert_eq!((js(&mut d, "scrollY"), js(&mut d, inside)), ("300".into(), "60".into()), "{smooth} {inside}");
+        }
+    }
+}
+
 /// Whoever draws holds the window, so a script that runs then must not lead back to it.
 #[test]
 fn drawing_never_serves_the_window() {
@@ -1096,6 +1151,9 @@ fn the_page_hears_about_the_wheel_afterwards() {
     };
     assert_eq!(turn(&mut d), "150,150");
     js(&mut d, "keep = true");
+    d.browser.wheel(0.0, 10.0, true);
+    assert_eq!(js(&mut d, "scrollY"), "160", "as in Chrome, a page can't stop a movement that it let begin");
+    run(&mut d, "move 401 400");
     d.browser.wheel(0.0, 10.0, true);
     assert_eq!(turn(&mut d), "0,150");
 }
