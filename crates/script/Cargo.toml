@@ -10,6 +10,7 @@ rf-dom.workspace = true
 rf-html.workspace = true
 rf-js.workspace = true
 rf-layout.workspace = true
+rf-media.workspace = true
 rf-net.workspace = true
 rf-render.workspace = true
 rf-text.workspace = true

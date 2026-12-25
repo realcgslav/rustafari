@@ -9,6 +9,7 @@ mod motion;
 
 pub(crate) use frames::number;
 pub use lent::Lent;
+pub use media::ALL_MAY_START;
 
 use crate::{
     edit::Edit,

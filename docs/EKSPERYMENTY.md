@@ -2095,6 +2095,40 @@ Small chunks are slower than in Chromium: each needs many promises, and promises
 
 **What got worse:** a small page takes 45.0 million instructions instead of 44.6 and 28.8 MB instead of 28.1. This build also has the video and sound of section 101, and the two were not measured apart.
 
+## 105. Media Source Extensions: films that scripts bring in pieces
+
+**The question.** YouTube and the players of television stations don't give a `<video>` an address. A script fetches pieces of a film and puts them into a `SourceBuffer`. Without it all of them show an empty rectangle.
+
+**What was done.**
+
+- *Frames lie by time, not files by place.* A buffer takes the pieces apart as they come and keeps compressed frames in order of decoding. The player reads from it through the same interface as from a file, so jumps, stalls and sound work the same way.
+- *Replacing what is just being played* keeps the old frames up to the next key frame. A change of quality in the middle of a film shows no hole.
+- *Limits:* 64 MB of pictures and 8 MB of sound for a buffer. Then frames already played go, and when that is not enough, `appendBuffer` throws `QuotaExceededError`.
+- *`isTypeSupported` and `navigator.mediaCapabilities` tell the truth.* AC-3, MPEG audio without a container and high dynamic range are refused. More than 720p at 30 frames is "not power efficient", because the processor decodes.
+- *`requestVideoFrameCallback`* is called with the frame of the page that shows the picture.
+- *No DRM:* `requestMediaKeySystemAccess` always rejects.
+
+**Measured.** WPT, passed subtests: `media-source` without workers and `ManagedMediaSource` 348 of 377, `video-rvfc` 12 of 13, and `decodingInfo` in a page 37 of 37. Tests of long films need up to 60 s each here, so the harness takes the limit from `LIMIT`. Live pages, in a throwaway profile. Consent was refused on YouTube and Dailymotion, and the question of arte.tv was left without an answer:
+
+| | what played | frames shown / dropped | processor | memory of all processes |
+|---|---|---|---|---|
+| YouTube | 854×480 AV1 and Opus, 17 s | 524 / 0 | 41% of a core | 326 MB |
+| arte.tv | 1920×1080, 14 s | 343 / 0 | 115% | 179 MB |
+| Dailymotion, its player alone | 1280×720, 8 s | 184 / 0 | 65% | 137 MB |
+| the demo of hls.js | 1920×1080, 12 s | 720 / 12 | 55% | not measured |
+
+Measured once each, with a load of about 11 from other work. Not compared with other browsers yet. Pages without films pay nothing that can be seen: the saved GitHub page takes 3463 million instructions before and after, and 0.5 MB more memory. The program is 0.2 MB larger.
+
+**YouTube stops after a minute.** The server sends 60 seconds of a film and then answers without media, with the status "attestation required" (3, after "pending", 2). This is its check for bots. A jump past the first minute waits for ever, and after about half a minute more the player gives up. We haven't looked for a way around it, and we don't know whether the check fails because something ordinary is missing in our engine.
+
+**Found on the way.**
+
+- *A frame written with `document.write` never fired `load`.* The player of Dailymotion, like many advertisements, builds a frame with `<body onload>` and waits for it. Now `document.open()` forgets the old listeners, `close()` brings the usual events, and an opened document is not ended before `close()`. Before, a second `write` in a later task wiped the first. `dynamic-markup-insertion` went from 151 to 157 of 360 passed.
+- The first version of that broke `write` straight after `close()`. Only a comparison with the build of `main` showed it.
+- arte.tv started to work only with the streams of section 104.
+
+**What doesn't work.** `MediaSource` in workers, `ManagedMediaSource`, `audioTracks` and `videoTracks`, MP3 and AAC without a container, `drawImage` of a film. The full page of Dailymotion plays too, but it takes 170 to 207% of a core at 14 to 36 frames a second, against 65% for the player alone. The cause has not been looked for. The player of wideo.wp.pl doesn't start without consent, and that was not given.
+
 ## 106. Connections that stay silent, and who gets cookies
 
 **The problem.** An answer with no new bytes for 20 seconds was broken off. Chats, notifications and `EventSource` are silent for minutes. `EventSource` and `WebSocket` were missing. And the `credentials` of a request never reached the network: a request to another server of the same site went without cookies, even when both sides wanted them.
@@ -2135,3 +2169,11 @@ In `cors` most of the rest needs synchronous `XMLHttpRequest`, in `eventsource` 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
 
 - Skok na drugi koniec strony z wielkimi zdjęciami trwa ok. 120 ms, bo dekodują się w tej samej klatce. JPEG da się od razu dekodować w mniejszym rozmiarze, ale używany dekoder tego nie umie.
+
+### Damaged pieces
+
+The bytes given to a `SourceBuffer` are taken apart in the browser's own process, so before the merge they were damaged on purpose: 170,000 random cases (`crates/media/src/damaged.rs`), 20,000 of them with overflow checks. Three faults were found and fixed:
+
+- A frame of length zero where playing should start panicked (`clamp` with its limits reversed).
+- Frames without data didn't count towards the limit of memory, so a table of a few bytes could describe half a million of them for free. Each now costs 160 bytes, and there is a limit inside one `appendBuffer` too.
+- Every new frame looked through all those of the last ten seconds. Six million short frames took over a minute. Now it looks only as far as frames have really been reordered: 0.36 s until the limit stops them.

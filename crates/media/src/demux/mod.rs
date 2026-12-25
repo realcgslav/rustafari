@@ -7,6 +7,7 @@ mod bytes;
 mod frames;
 mod mp4;
 mod ogg;
+pub mod pieces;
 mod wav;
 mod webm;
 
@@ -153,6 +154,12 @@ pub trait Demux: Send {
     fn next(&mut self, s: &mut dyn Source) -> io::Result<Option<Packet>>;
     /// Goes to the last place at or before `to` where all the selected tracks can start.
     fn seek(&mut self, s: &mut dyn Source, to: Micros) -> io::Result<()>;
+    /// The film is at `now`, and nothing after `until` is wanted yet.
+    fn until(&mut self, _now: Micros, _until: Micros) {}
+    /// Whether one of the tracks has ended before the other.
+    fn over(&self, _sound: bool) -> bool {
+        false
+    }
     /// Which times lie in these parts of the file.
     fn times(&self, parts: &[Range<u64>], size: Option<u64>) -> Vec<Range<Micros>> {
         let (Some(all), Some(size)) = (self.duration(), size.filter(|s| *s > 0)) else { return vec![] };

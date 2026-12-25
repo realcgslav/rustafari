@@ -86,6 +86,37 @@
     $.filmPlay(el);
   });
 
+  // --- requestVideoFrameCallback ---
+  const watchers = new Map(), called = new Map();
+  let last = 0;
+  const mediaWatch = (el, f) => {
+    if (typeof f !== 'function') throw new TypeError("Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': parameter 1 is not of type 'Function'.");
+    if (!watchers.has(el)) watchers.set(el, new Map());
+    watchers.get(el).set(++last, f);
+    $.filmWatch(el);
+    return last;
+  };
+  const mediaUnwatch = (el, ...id) => {
+    if (!id.length) throw new TypeError("Failed to execute 'cancelVideoFrameCallback' on 'HTMLVideoElement': 1 argument required, but only 0 present.");
+    for (const m of [watchers, called]) m.get(el)?.delete(id[0] | 0);
+  };
+  const fresh = new Set();
+  /** Before the callbacks of `requestAnimationFrame`, so what they paint goes with the picture. */
+  const mediaFrames = (now) => {
+    for (const el of [...fresh]) {
+      const list = watchers.get(el);
+      fresh.delete(el);
+      watchers.delete(el);
+      if (!list) continue;
+      called.set(el, list);
+      const at = performance.now(), about = { presentationTime: at, expectedDisplayTime: now, width: el.videoWidth, height: el.videoHeight, mediaTime: $.filmShown(el), presentedFrames: el.getVideoPlaybackQuality().totalVideoFrames, processingDuration: 0 };
+      for (const f of list.values()) {
+        try { f(now, about); } catch (e) { $.report(e); }
+      }
+      called.delete(el);
+    }
+  };
+
   // --- The whole screen ---
   let entering = [], leaving = [];
   const requestFullscreen = (el) => new Promise((ok, no) => {
@@ -105,7 +136,9 @@
       list.splice(0).forEach((ok) => ok());
       return;
     }
+    if (event === '+frame') { fresh.add(el); return; }
     if (event === 'play') playing.add(el);
+    if (event === 'emptied' || event === '+left') $.filmLeft?.(el);
     if (event === 'pause' || event === 'ended' || event === 'error' || event === 'emptied') playing.delete(el);
     const list = event[0] === '+' && waiting.get(el);
     if (!list) return;
@@ -114,7 +147,7 @@
   };
 
   return {
-    TimeRanges, MediaError, TextTrack, TextTrackList, mediaRanges: (list) => new TimeRanges($, list), mediaError, mediaTracks, mediaTrackOf, mediaAddTrack, mediaPlay, mediaEvent, requestFullscreen, exitFullscreen,
+    TimeRanges, MediaError, TextTrack, TextTrackList, mediaRanges: (list) => new TimeRanges($, list), mediaError, mediaTracks, mediaTrackOf, mediaAddTrack, mediaPlay, mediaEvent, mediaWatch, mediaUnwatch, mediaFrames, requestFullscreen, exitFullscreen,
     mediaQuality: (all, late) => ({ creationTime: performance.now(), totalVideoFrames: all, droppedVideoFrames: late, corruptedVideoFrames: 0 })
   };
 })

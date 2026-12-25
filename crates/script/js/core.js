@@ -24,6 +24,13 @@
     for (const o of [DOMException, DOMException.prototype]) Object.defineProperty(o, key, { value: code, enumerable: true });
   }
 
+  class QuotaExceededError extends DOMException {
+    #quota; #requested;
+    constructor(message = '', { quota = null, requested = null } = {}) { super(message, 'QuotaExceededError'); this.#quota = quota; this.#requested = requested; }
+    get quota() { return this.#quota; }
+    get requested() { return this.#requested; }
+  }
+
   // --- AbortController ---
   const own = {};
   class AbortSignal extends EventTarget {
@@ -190,6 +197,6 @@
     return new ElementInternals(own, el);
   };
 
-  $.brand(DOMException, AbortSignal, AbortController, MutationRecord, MutationObserver, CustomElementRegistry, ElementInternals);
-  return { DOMException, AbortController, AbortSignal, MutationRecord, MutationObserver, customElements: new CustomElementRegistry(), CustomElementRegistry, ElementInternals, attachInternals, parseJSON: JSON.parse };
+  $.brand(DOMException, QuotaExceededError, AbortSignal, AbortController, MutationRecord, MutationObserver, CustomElementRegistry, ElementInternals);
+  return { DOMException, QuotaExceededError, AbortController, AbortSignal, MutationRecord, MutationObserver, customElements: new CustomElementRegistry(), CustomElementRegistry, ElementInternals, attachInternals, parseJSON: JSON.parse };
 })
