@@ -2,15 +2,13 @@
 //! niego stan z bieżącej chwili. Między klatkami wystarczą zapamiętane style, więc reguł nie trzeba dopasowywać od nowa.
 
 use crate::{
-    color::{self, Paint},
-    computed::{len, number},
     lexer::{Lexer, Token},
+    registered::Syntax,
     selector::Pseudo,
     sheet::{self, UNITS},
-    space,
-    style::{self, Direction, Display, FillMode, Stacking, Style, Transform},
+    style::{self, Direction, Display, FillMode, Stacking, Style},
     timing::{Easing, Moment, Phase, Timing, nth},
-    values::{Cur, Len, Units},
+    values::Cur,
 };
 use rf_dom::{Document, FastMap, NodeId};
 use std::{cell::RefCell, rc::Rc};
@@ -271,8 +269,8 @@ pub(crate) trait Source {
     fn keyframes(&mut self, name: &str) -> Option<Rc<str>>;
     /// Czy właściwość ma deklarację `!important`.
     fn important(&mut self, name: &str) -> bool;
-    /// Składnia z `@property`.
-    fn syntax(&self, name: &str) -> Option<Rc<str>>;
+    /// What `@property` says that the variable accepts.
+    fn syntax(&self, name: &str) -> Option<Rc<Syntax>>;
     fn registered(&self) -> Vec<Rc<str>>;
 }
 
@@ -1152,7 +1150,7 @@ fn blends(name: &str, a: &Style, b: &Style, src: &dyn Source) -> bool {
         return Style::default().between(name, a, b, 0.5).is_some();
     }
     let (Some(s), Some(a), Some(b)) = (src.syntax(name), a.var(name), b.var(name)) else { return false };
-    mix_text(&s, a, b, 0.5, UNITS).is_some()
+    s.mix(a, b, 0.5).is_some()
 }
 
 /// Deklaracje właściwości, które idą przez kaskadę: zmiennych i rozmiaru pisma.
@@ -1161,7 +1159,7 @@ fn texts(effects: &[Effect], base: &Style, now: f64, src: &dyn Source) -> String
     let mut put = |name: &Rc<str>, a: &Style, b: &Style, p: f64| {
         let late = if p >= 0.5 { b } else { a };
         let value = if name.starts_with("--") {
-            let mixed = src.syntax(name).and_then(|s| mix_text(&s, a.var(name)?, b.var(name)?, p as f32, UNITS));
+            let mixed = src.syntax(name).and_then(|s| s.mix(a.var(name)?, b.var(name)?, p as f32));
             mixed.or_else(|| late.var(name).map(|v| v.to_string())).unwrap_or_else(|| "initial".into())
         } else {
             format!("{}px", (a.font_size as f64 + (b.font_size as f64 - a.font_size as f64) * p).max(0.0))
@@ -1184,98 +1182,4 @@ fn texts(effects: &[Effect], base: &Style, now: f64, src: &dyn Source) -> String
         }
     }
     out.iter().map(|(n, v)| format!("{n}:{v};")).collect()
-}
-
-/// Wartość zmiennej o typie z `@property`.
-enum Typed {
-    Number(f32),
-    Integer(f32),
-    Len(Len),
-    Percent(f32),
-    Angle(f32),
-    Time(f32),
-    Color(Paint),
-    Steps(Vec<Transform>),
-}
-
-fn typed(kind: &str, c: &mut Cur) -> Option<Typed> {
-    Some(match kind {
-        "<number>" => Typed::Number(c.number()?),
-        "<integer>" => Typed::Integer(c.integer()? as f32),
-        "<length>" => Typed::Len(Len::px(c.px()?)),
-        "<length-percentage>" => Typed::Len(c.len()?),
-        "<percentage>" => Typed::Percent(c.percent()?),
-        "<angle>" => Typed::Angle(c.angle()?),
-        "<time>" => Typed::Time(c.seconds()?),
-        "<color>" => Typed::Color(color::parse(c)?),
-        "<transform-function>" | "<transform-list>" => Typed::Steps(style::transforms(c)??.to_vec()),
-        _ => return None,
-    })
-}
-
-/// Czy wartość pasuje do składni `syntax`.
-pub(crate) fn suits(syntax: &str, value: &str) -> bool {
-    syntax.split('|').any(|kind| {
-        let kind = kind.trim();
-        let (kind, sep) = match kind.strip_suffix('#') {
-            Some(k) => (k, true),
-            None => (kind.strip_suffix('+').unwrap_or(kind), false),
-        };
-        let mut c = Cur::new(value, Units { ..UNITS });
-        let one = |c: &mut Cur| match kind {
-            "<custom-ident>" => c.ident().is_some(),
-            k if k.starts_with('<') => typed(k, c).is_some(),
-            k => c.keyword(k),
-        };
-        kind == "*" || !c.done() && one(&mut c) && std::iter::from_fn(|| (!c.done()).then(|| (!sep || c.comma()) && one(&mut c))).all(|ok| ok)
-    })
-}
-
-/// The computed value of a registered variable with lengths that depend on the element, in pixels. `None` when it has none.
-pub(crate) fn absolute(syntax: &str, value: &str, units: Units) -> Option<String> {
-    let relative = |t: Token| matches!(t, Token::Dim(_, unit) if !unit.eq_ignore_ascii_case("px"));
-    let mut l = Lexer::new(value);
-    let found = syntax.contains("<length") && std::iter::from_fn(|| l.next()).any(relative);
-    found.then(|| mix_text(syntax, value, value, 0.0, units)).flatten()
-}
-
-/// Stan pośredni dwóch wartości zmiennej zgodnych ze składnią `syntax`.
-fn mix_text(syntax: &str, a: &str, b: &str, t: f32, units: Units) -> Option<String> {
-    syntax.split('|').find_map(|kind| {
-        let kind = kind.trim().trim_matches(['"', '\'']);
-        let (kind, sep) = match kind.strip_suffix('#') {
-            Some(k) => (k, ", "),
-            None => (kind.strip_suffix('+').unwrap_or(kind), " "),
-        };
-        let read = |s: &str| {
-            let mut c = Cur::new(s, units);
-            let mut out = Vec::new();
-            while !c.done() {
-                out.push(typed(kind, &mut c)?);
-                if sep == ", " && !c.done() {
-                    c.comma().then_some(())?;
-                }
-            }
-            Some(out)
-        };
-        let (a, b) = (read(a)?, read(b)?);
-        let f = |a: f32, b: f32| a + (b - a) * t;
-        let one = |(a, b): (&Typed, &Typed)| {
-            Some(match (a, b) {
-                (Typed::Number(a), Typed::Number(b)) => number(f(*a, *b)),
-                (Typed::Integer(a), Typed::Integer(b)) => number((f(*a, *b) + 0.5).floor()),
-                (Typed::Len(a), Typed::Len(b)) => len(&a.toward(b, t)),
-                (Typed::Percent(a), Typed::Percent(b)) => number(f(*a, *b) * 100.0) + "%",
-                (Typed::Angle(a), Typed::Angle(b)) => number(f(*a, *b)) + "deg",
-                (Typed::Time(a), Typed::Time(b)) => number(f(*a, *b)) + "s",
-                (Typed::Color(Paint::Color(a)), Typed::Color(Paint::Color(b))) => {
-                    let k = crate::mix::Mixer { from: *a, to: *b, name: "", gather: false };
-                    crate::mix::Mix::mix(a, b, t, &k)?.css()
-                }
-                (Typed::Steps(a), Typed::Steps(b)) => crate::computed::matrix(&space::lists(a, b, t)),
-                _ => return None,
-            })
-        };
-        (a.len() == b.len() && !a.is_empty()).then(|| a.iter().zip(&b).map(one).collect::<Option<Vec<_>>>()).flatten().map(|v| v.join(sep))
-    })
 }

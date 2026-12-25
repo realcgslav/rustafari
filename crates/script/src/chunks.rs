@@ -72,7 +72,7 @@ Lock LockManager Scheduler scheduler",
     chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer", "moved createRange selection highlights createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",
-        "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
+        "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSPropertyRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
 FontFace FontFaceSet",
         "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts fontsTick saveSheets"
     ),

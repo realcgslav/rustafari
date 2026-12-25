@@ -140,10 +140,21 @@
     deleteRule(k) { const l = inner(this), i = l.findIndex((r) => r.keyText === k); if (i >= 0) l.splice(i, 1); touch(this); }
   }
   class CSSImportRule extends CSSRule { get type() { return 3; } get href() { return /url\(\s*["']?([^"')]*)|["']([^"']*)/.exec(head(this))?.slice(1).find(Boolean) ?? ''; } get styleSheet() { return null; } }
+  const quoted = (s) => `"${s.replace(/["\\]/g, '\\$&')}"`;
+  class CSSPropertyRule extends CSSRule {
+    get name() { return $.word(head(this).replace(/^@property\s*/i, '')); }
+    get syntax() { return $.registered(body(this))[0]; }
+    get inherits() { return $.registered(body(this))[1]; }
+    get initialValue() { return $.registered(body(this))[2]; }
+    get cssText() {
+      const [syntax, inherits, v] = $.registered(body(this));
+      return `${head(this).replace(/\s+/, ' ')} { syntax: ${quoted(syntax)}; inherits: ${inherits};${v === null ? '' : ` initial-value: ${v};`} }`;
+    }
+  }
   const make = (parent, h, b) => {
     const at = /^@(?:-\w+-)?([\w-]+)/.exec(h)?.[1].toLowerCase();
     const C = !at ? parent instanceof CSSKeyframesRule ? CSSKeyframeRule : CSSStyleRule
-      : { media: CSSMediaRule, supports: CSSSupportsRule, 'font-face': CSSFontFaceRule, keyframes: CSSKeyframesRule, import: CSSImportRule, layer: b === null ? CSSRule : CSSLayerBlockRule, container: CSSGroupingRule, scope: CSSGroupingRule }[at] ?? CSSRule;
+      : { media: CSSMediaRule, supports: CSSSupportsRule, 'font-face': CSSFontFaceRule, keyframes: CSSKeyframesRule, import: CSSImportRule, property: CSSPropertyRule, layer: b === null ? CSSRule : CSSLayerBlockRule, container: CSSGroupingRule, scope: CSSGroupingRule }[at] ?? CSSRule;
     return new C($, parent, h, b);
   };
   const insert = (list, parent, text, i) => {
@@ -292,9 +303,9 @@
       const name = `${o.name}`, syntax = o.syntax === undefined ? '*' : `${o.syntax}`.trim(), value = o.initialValue === undefined ? undefined : `${o.initialValue}`;
       if (!/^--[^{};]/.test(name)) bad('The name provided is not a valid custom property name.');
       if (registered.has(name)) bad('The name provided has already been registered.', 'InvalidModificationError');
-      if (!syntax) bad('The syntax provided is not a valid custom property syntax.');
-      if (value !== undefined && /[{};!]/.test(value)) bad('The initial value provided does not parse for the given syntax.');
-      registered.set(name, `@property ${name}{syntax:${JSON.stringify(syntax)};inherits:${o.inherits === undefined || !!o.inherits}${value === undefined ? '' : `;initial-value:${value}`}}`);
+      const wrong = $.registrable(syntax, value);
+      if (wrong) bad(wrong === 1 ? 'The syntax provided is not a valid custom property syntax.' : 'The initial value provided does not parse for the given syntax.');
+      registered.set(name, `@property ${name}{syntax:${quoted(syntax)};inherits:${o.inherits === undefined || !!o.inherits}${value === undefined ? '' : `;initial-value:${value}`}}`);
       adopt(document);
     }
   };
@@ -368,9 +379,9 @@
   $.handlers(FontFaceSet.prototype, 'loading loadingdone loadingerror');
   const fontSet = new FontFaceSet($);
 
-  $.brand(MediaList, CSSRuleList, CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSGroupingRule, CSSMediaRule, CSSSupportsRule, CSSLayerBlockRule, CSSKeyframesRule, CSSImportRule, StyleSheet, CSSStyleSheet, StyleSheetList, FontFace, FontFaceSet);
+  $.brand(MediaList, CSSRuleList, CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSGroupingRule, CSSMediaRule, CSSSupportsRule, CSSLayerBlockRule, CSSKeyframesRule, CSSImportRule, CSSPropertyRule, StyleSheet, CSSStyleSheet, StyleSheetList, FontFace, FontFaceSet);
   return {
-    CSS, StyleSheet, CSSStyleSheet, StyleSheetList, CSSRule, CSSRuleList, CSSStyleRule, CSSMediaRule, CSSSupportsRule, CSSImportRule, CSSFontFaceRule, CSSKeyframesRule, CSSKeyframeRule, CSSGroupingRule, CSSLayerBlockRule, MediaList, FontFace,
+    CSS, StyleSheet, CSSStyleSheet, StyleSheetList, CSSRule, CSSRuleList, CSSStyleRule, CSSMediaRule, CSSSupportsRule, CSSImportRule, CSSPropertyRule, CSSFontFaceRule, CSSKeyframesRule, CSSKeyframeRule, CSSGroupingRule, CSSLayerBlockRule, MediaList, FontFace,
     FontFaceSet, styleSheets, sheetOf, adoptedSheets, setAdoptedSheets, sheetModule: (css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s; }, saveSheets, fonts: fontSet, fontsTick
   };
 })

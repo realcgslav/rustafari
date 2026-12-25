@@ -367,8 +367,8 @@ impl<'a> Cur<'a> {
             "cqb" => if u.vertical { cw } else { ch },
             "cqmin" => cw.min(ch),
             "cqmax" => cw.max(ch),
-            "vmin" => vw.min(vh),
-            "vmax" => vw.max(vh),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => vw.min(vh),
+            "vmax" | "svmax" | "lvmax" | "dvmax" => vw.max(vh),
             "pt" => 96.0 / 72.0 * u.zoom,
             "pc" => 16.0 * u.zoom,
             "in" => 96.0 * u.zoom,
@@ -397,7 +397,12 @@ impl<'a> Cur<'a> {
 
     /// Procent jako ułamek.
     pub fn percent(&mut self) -> Option<f32> {
-        self.accept(|t| if let Token::Percent(n) = t { Some(n / 100.0) } else { None })
+        self.accept(|t| if let Token::Percent(n) = t { Some(n / 100.0) } else { None }).or_else(|| {
+            self.attempt(|c| match c.math()? {
+                Math::Len(Len::Linear { px: 0.0, pct }) if pct != 0.0 || pct.is_sign_negative() => Some(pct),
+                _ => None,
+            })
+        })
     }
 
     /// Składowa koloru: liczba lub procent podanej skali. `none` to zero.

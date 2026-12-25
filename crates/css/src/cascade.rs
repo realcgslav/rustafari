@@ -9,6 +9,7 @@ use crate::{
     has::Anchors,
     lexer::{Lexer, Token},
     motion, picture,
+    registered::{self, Fit, Syntax},
     selector::{self, Ancestors, Key, Mention, Pseudo, Reach, Selector, State, Via, stir},
     sheet::{self, Kind, Rule, Sheet, Test},
     style::{self, BorderStyle, Clear, Contain, ContainerType, Content, Context, Continue, Display, FlexDirection, FlexWrap, Float, Layer, LineHeight, Overflow, Position, Step, Style, Vars},
@@ -208,7 +209,7 @@ pub struct Cascade {
     /// Zmienne z `@property`, których wartość się nie dziedziczy.
     unshared: FastMap<Box<str>, ()>,
     /// Składnie zmiennych z `@property`.
-    syntax: FastMap<Rc<str>, Rc<str>>,
+    syntax: FastMap<Rc<str>, Rc<Syntax>>,
     /// Trwający ruch strony. Bez niego każda właściwość ma od razu wartość końcową.
     pub motion: Option<motion::Handle>,
     /// Czy liczy się właśnie styl początkowy z `@starting-style`.
@@ -222,7 +223,7 @@ pub struct Cascade {
     shared: FastMap<ShareKey, Shared>,
     /// Variables set by the same declarations of sheets under the same variables of the parent. Pages like to set
     /// dozens of them on every element. The addresses of the names stand for the declarations.
-    layers: RefCell<FastMap<(Same<Layer>, Vec<usize>), (Vars, Option<Vars>)>>,
+    layers: RefCell<FastMap<(Same<Layer>, Vec<usize>), Variables>>,
     /// Whether the last search for rules asked about the style of the parent.
     asked_parent: Cell<bool>,
     /// What the style being computed has asked for so far.
@@ -373,7 +374,7 @@ impl motion::Source for One<'_> {
         self.matched.iter().any(rule) || self.inline.contains('!') && hits(self.inline, &sheet::declarations(self.inline, 0))
     }
 
-    fn syntax(&self, name: &str) -> Option<Rc<str>> {
+    fn syntax(&self, name: &str) -> Option<Rc<Syntax>> {
         self.cascade.syntax.get(name).cloned()
     }
 
@@ -394,12 +395,13 @@ impl Cascade {
         }
         // Rejestracja zmiennych działa w całym dokumencie, a w cieniu specyfikacja ją pomija.
         let (mut unshared, mut initial, mut syntax) = (FastMap::default(), FastMap::default(), FastMap::default());
-        for p in author.iter().flat_map(|s| &s.properties) {
-            if p.inherits { unshared.remove(&p.name) } else { unshared.insert(p.name.clone(), ()) };
-            syntax.insert(p.name.as_ref().into(), p.syntax.clone());
-            match &p.initial {
-                Some(v) => initial.insert(p.name.clone(), v.clone()),
-                None => initial.remove(&p.name),
+        for (name, p) in registered::all(&author, viewport) {
+            let name = &*unescape(name);
+            if p.inherits { unshared.remove(name) } else { unshared.insert(name.into(), ()) };
+            syntax.insert(name.into(), p.syntax);
+            match p.initial {
+                Some(v) => initial.insert(name.into(), v),
+                None => initial.remove(name),
             };
         }
         let mut c = Cascade {
@@ -454,11 +456,8 @@ impl Cascade {
             // Only the last copy of a sheet has any rules.
             all.iter().enumerate().filter(|(i, n)| !all[i + 1..].contains(n)).map(|(_, n)| c.sheets[*n as usize].clone()).collect()
         };
-        let (was, now) = (of(&old, NodeId::ROOT), of(self, NodeId::ROOT));
-        let special = |l: &[Rc<Sheet>]| l.iter().flat_map(|s| s.marks()).filter(|m| !matches!(m.0, Kind::Keyframes | Kind::FontFace)).map(|m| m.1).collect::<Vec<u64>>();
-        if !was.iter().flat_map(|s| &s.properties).eq(now.iter().flat_map(|s| &s.properties)) {
-            return None;
-        }
+        // `@property` in a shadow has no meaning.
+        let special = |l: &[Rc<Sheet>], root| l.iter().flat_map(|s| s.marks()).filter(move |m| !matches!(m.0, Kind::Keyframes | Kind::FontFace) && (root == NodeId::ROOT || m.0 != Kind::Property)).map(|m| m.1).collect::<Vec<u64>>();
         let mut out = Vec::new();
         let roots: HashSet<NodeId> = [NodeId::ROOT].into_iter().chain(old.shadows.keys().copied()).chain(self.shadows.keys().copied()).collect();
         for root in roots.into_iter().filter(|&r| r == NodeId::ROOT || doc.host(r).is_some_and(|h| doc.is_connected(h))) {
@@ -468,7 +467,7 @@ impl Cascade {
                 continue;
             }
             // `@layer` can be ordered anew by a sheet that has no rules at all.
-            if special(&was) != special(&now) || !same_order(&layer_names(&was), &layer_names(&now)) {
+            if special(&was, root) != special(&now, root) || !same_order(&layer_names(&was), &layer_names(&now)) {
                 return None;
             }
             let (gone, new) = difference(&was, &now);
@@ -1110,15 +1109,17 @@ impl Cascade {
         s.rare.try_fallbacks.iter().flat_map(|l| l.iter()).filter_map(one).collect()
     }
 
-    /// The variables of an element: those that its children inherit and those that they don't.
-    fn variables(&self, decls: &[Matched], own: usize, parent: &Style, here: Here) -> (Vars, Option<Vars>) {
-        let mut out = (parent.vars.clone(), None);
+    /// The variables of an element: those that its children inherit, those that they don't, and whether some registered
+    /// ones wait for `units`. Until then the element shares its set with others, whatever the size of their font or
+    /// container. Those measured in the font of the element have no value then, because the font mustn't depend on them.
+    fn variables(&self, decls: &[Matched], own: usize, parent: &Style, here: Here, units: Option<(Units, &Style)>) -> Variables {
+        let mut out = (parent.vars.clone(), None, false);
         let set: Vec<&Matched> = decls.iter().filter(|d| d.name.starts_with("--") && d.name.len() > 2).collect();
         if set.is_empty() {
             return out;
         }
         // What `revert` goes back to depends on the other declarations too.
-        let common = set.iter().all(|d| d.lasting && !d.value.get(..6).is_some_and(|v| v.eq_ignore_ascii_case("revert")));
+        let common = units.is_none() && set.iter().all(|d| d.lasting && !d.value.get(..6).is_some_and(|v| v.eq_ignore_ascii_case("revert")));
         let key = common.then(|| (Same(parent.vars.clone()), set.iter().map(|d| d.name.as_ptr() as usize).collect()));
         if let Some(known) = key.as_ref().and_then(|k| self.layers.borrow().get(k).cloned()) {
             return known;
@@ -1142,18 +1143,19 @@ impl Cascade {
         }
         if !custom.is_empty() {
             let (mut shared, mut own) = (Vec::new(), Vec::new());
-            let mut search = Search { here: Reader { cascade: self, here }, own: &custom, inherited: &parent.vars, path: Vec::new(), cyclic: Vec::new() };
+            let mut search = Search { here: Reader { cascade: self, here }, own: &custom, parent, units, late: false, path: Vec::new(), cyclic: Vec::new() };
             for name in custom.keys() {
                 let value = search.resolve(name);
                 let name = &**name;
-                if self.unshared.contains_key(name) {
+                let initial = self.root.vars.get(name);
+                if !self.unshared.contains_key(name) {
+                    shared.push((name.into(), value));
+                } else if value.as_ref() != initial {
                     own.push((name.into(), value));
-                } else {
-                    shared.push((name.into(), value.or_else(|| self.root.vars.get(name).cloned())));
                 }
             }
-            let unshared = own.iter().any(|v| v.1.is_some()).then(|| Layer::extend(&Vars::default(), own.into_iter()));
-            out = (Layer::extend(&parent.vars, shared.into_iter()), unshared);
+            let unshared = (!own.is_empty()).then(|| Layer::new(own.into_iter().collect(), None));
+            out = (Layer::extend(&parent.vars, shared.into_iter()), unshared, search.late);
         }
         if let Some(key) = key.filter(|_| !self.private.get()) {
             self.layers.borrow_mut().insert(key, out.clone());
@@ -1162,37 +1164,11 @@ impl Cascade {
         out
     }
 
-    /// Lengths in registered variables become pixels here, so that children inherit the length and not its text.
-    /// Until then the element shares its set with others, whatever the size of their font or container.
-    fn absolute(&self, s: &mut Style, decls: &[Matched], units: Units) {
-        let mut units = Units { zoom: 1.0, em: units.em / units.zoom, rem: units.rem / units.zoom, container: (units.container.0 / units.zoom, units.container.1 / units.zoom), ..units };
-        let (mut shared, mut own) = (Vec::new(), Vec::new());
-        for d in decls.iter().filter(|d| d.name.starts_with("--")) {
-            let name = unescape(d.name);
-            let (Some(syntax), Some(value)) = (self.syntax.get(&*name), s.var(&name)) else { continue };
-            if let (Some(measure), None) = (&self.measure, units.font)
-                && FontUnits::needed(value)
-            {
-                self.needs.set(Needs { font: true, ..self.needs.get() });
-                units.font = Some(measure(s).by(1.0 / s.rare.zoomed));
-                units.root_font = Some(measure(&self.top).by(1.0 / self.top.rare.zoomed));
-            }
-            if let Some(v) = motion::absolute(syntax, value, units) {
-                if self.unshared.contains_key(&*name) { &mut own } else { &mut shared }.push(((&*name).into(), Some(v.into())));
-            }
-        }
-        if !shared.is_empty() {
-            s.vars = Layer::extend(&s.vars, shared.into_iter());
-        }
-        if !own.is_empty() {
-            s.own_vars = Some(Layer::extend(s.own_vars.as_ref().unwrap_or(&Vars::default()), own.into_iter()));
-        }
-    }
-
     /// Pierwsze `own` deklaracji pochodzi z arkusza przeglądarki.
     fn apply_all(&self, decls: &[Matched], own: usize, parent: &Style, container: (f32, f32), here: Here) -> Style {
         let mut s = Style::inherit(parent);
-        (s.vars, s.own_vars) = self.variables(decls, own, parent, here);
+        let late;
+        (s.vars, s.own_vars, late) = self.variables(decls, own, parent, here, None);
         // `revert` cofa właściwość do arkusza przeglądarki, a `revert-layer` do słabszych warstw.
         // Taki stan liczymy tylko wtedy, gdy jest potrzebny.
         let mut bases: Vec<(usize, Style)> = Vec::new();
@@ -1243,7 +1219,7 @@ impl Cascade {
                 let substituted = sheet::has_var(d.value);
                 let value = if substituted {
                     vars = (s.vars.clone(), s.own_vars.clone());
-                    substitute(d.value, &Reader { cascade: self, here }, &mut |n| vars.1.as_ref().and_then(|v| v.get(n)).or_else(|| vars.0.get(n)).cloned(), 0).map(Cow::Owned)
+                    substitute(d.value, &Reader { cascade: self, here }, &mut |n| style::var(&vars.0, vars.1.as_ref(), n).cloned(), 0).map(Cow::Owned)
                 } else {
                     Some(Cow::Borrowed(d.value))
                 };
@@ -1301,9 +1277,11 @@ impl Cascade {
                 }
                 Step::Font => {
                     monospace_size(&mut s, parent);
-                    if !self.syntax.is_empty() {
-                        let units = Units { em: s.font_size, ..units };
-                        self.absolute(&mut s, decls, units);
+                    if late {
+                        // Scripts and children see lengths without `zoom`.
+                        let k = 1.0 / units.zoom;
+                        let units = Units { zoom: 1.0, em: s.font_size * k, rem: units.rem * k, container: (container.0 * k, container.1 * k), vertical: s.writing_mode.vertical(), dark: s.dark, ..units };
+                        (s.vars, s.own_vars, _) = self.variables(decls, own, origin, here, Some((units, &s)));
                     }
                 }
                 _ => {}
@@ -1507,7 +1485,7 @@ impl Style {
 
     /// Wartość zmiennej `--nazwa`.
     pub fn var(&self, name: &str) -> Option<&Rc<str>> {
-        self.own_vars.as_ref().and_then(|v| v.get(name)).or_else(|| self.vars.get(name))
+        style::var(&self.vars, self.own_vars.as_ref(), name)
     }
 
     /// Czy treść jest przycinana do pudełka.
@@ -1540,11 +1518,18 @@ fn unescape(name: &str) -> Cow<'_, str> {
     }
 }
 
-/// Obliczanie zmiennych elementu.
+/// What [`Cascade::variables`] gives.
+type Variables = (Vars, Option<Vars>, bool);
+
+/// Finds the variables of an element.
 struct Search<'a> {
     here: Reader<'a>,
     own: &'a FastMap<Cow<'a, str>, &'a str>,
-    inherited: &'a Vars,
+    parent: &'a Style,
+    /// What lengths are measured in, and the style for the measures of its font, once these are known.
+    units: Option<(Units, &'a Style)>,
+    /// Some value waits for the units.
+    late: bool,
     /// Zmienne, których wartości właśnie szukamy.
     path: Vec<String>,
     /// Zmienne odwołujące się do siebie nawzajem. Nie ratuje ich nawet wartość zapasowa.
@@ -1553,29 +1538,60 @@ struct Search<'a> {
 
 impl Search<'_> {
     fn resolve(&mut self, name: &str) -> Option<Rc<str>> {
-        let Some(raw) = self.own.get(name) else { return self.inherited.get(name).cloned() };
+        let Some(raw) = self.own.get(name) else { return self.parent.vars.get(name).cloned() };
         if let Some(i) = self.path.iter().position(|p| p == name) {
             self.cyclic.extend_from_slice(&self.path[i..]);
             return None;
         }
-        let value: Rc<str> = if !sheet::has_var(raw) {
-            (*raw).into()
+        let value: Option<Rc<str>> = if !sheet::has_var(raw) {
+            Some((*raw).into())
         } else if self.path.len() > 100 {
             return None;
         } else {
             self.path.push(name.to_owned());
             let value = { let here = self.here; substitute(raw, &here, &mut |n| self.resolve(n), 0) };
             self.path.pop();
-            if self.cyclic.iter().any(|c| c == name) {
-                return None;
-            }
-            value?.trim().into()
+            value.filter(|_| !self.cyclic.iter().any(|c| c == name)).map(|v| v.trim().into())
         };
+        let c = self.here.cascade;
+        let syntax = c.syntax.get(name).filter(|s| !s.any());
+        // Without a value of its own a registered property falls back like any other, and an ordinary one has none.
+        let Some(value) = value else { return syntax.and_then(|_| self.unset(name)) };
         match value.to_ascii_lowercase().as_str() {
-            "initial" => None,
-            "inherit" | "unset" | "revert" | "revert-layer" => self.inherited.get(name).cloned(),
-            _ => Some(value),
+            "initial" => return c.root.vars.get(name).cloned(),
+            "inherit" if c.unshared.contains_key(name) => {
+                c.needs.set(Needs { parent: true, ..c.needs.get() });
+                c.private.set(true);
+                return self.parent.var(name).cloned();
+            }
+            "inherit" | "unset" | "revert" | "revert-layer" => return self.unset(name),
+            _ => {}
         }
+        let Some(syntax) = syntax else { return Some(value) };
+        let computed = match (syntax.known(&value, c.viewport), &mut self.units) {
+            (Fit::Yes(v), _) => Some(v),
+            (Fit::No, _) => None,
+            (Fit::Later(font), None) => {
+                self.late = true;
+                return (!font).then_some(value);
+            }
+            (Fit::Later(_), Some((units, s))) => {
+                if let (Some(measure), None) = (&c.measure, units.font)
+                    && FontUnits::needed(&value)
+                {
+                    c.needs.set(Needs { font: true, ..c.needs.get() });
+                    units.font = Some(measure(s).by(1.0 / s.rare.zoomed));
+                    units.root_font = Some(measure(&c.top).by(1.0 / c.top.rare.zoomed));
+                }
+                syntax.compute(&value, *units)
+            }
+        };
+        computed.map_or_else(|| self.unset(name), |v| Some(v.into()))
+    }
+
+    fn unset(&self, name: &str) -> Option<Rc<str>> {
+        // The parent has the initial value too, when nobody has set another one.
+        self.parent.vars.get(name).cloned()
     }
 }
 
@@ -1613,7 +1629,7 @@ impl Reader<'_> {
         let value = doc.attr(n, &name);
         if let Some(syntax) = rest.strip_prefix("type(") {
             let value = value?.trim();
-            return motion::suits(syntax.strip_suffix(')')?, value).then(|| value.to_owned());
+            return registered::suits(syntax.strip_suffix(')')?, value).then(|| value.to_owned());
         }
         match rest.to_ascii_lowercase().as_str() {
             "" | "raw-string" | "string" => value.map(crate::canon::string),

@@ -818,3 +818,40 @@ fn the_root_element_is_never_inline() {
         assert_eq!(style("<html id=t>", &format!("html {{ display: {given} }}")).display, want, "{given}");
     }
 }
+
+/// What a registered variable can't hold counts as not written, and what it holds is computed once, where it was written.
+#[test]
+fn registered_variables_are_computed() {
+    let css = "@property --c { syntax: '<color>'; inherits: true; initial-value: red }
+        @property --n { syntax: '<number>#'; inherits: false; initial-value: 1 }
+        @property --l { syntax: '<length> | auto'; inherits: false; initial-value: calc(3px + 1px) }
+        @property --bad { syntax: '<length>'; inherits: false; initial-value: 2em }
+        @property --t { syntax: '<transform-function>+'; inherits: false }
+        @media (width < 1px) { @property --c { syntax: '*'; inherits: true } }
+        section { --c: blue; --l: 7px }";
+    let get = |own: &str, name: &str| {
+        let s = style(&format!("<section><p id=t style='font-size: 20px; {own}'>"), css);
+        s.var(name).map(|v| v.to_string())
+    };
+    let is = |own: &str, name: &str, want: &str| assert_eq!(get(own, name).as_deref(), Some(want), "{own}");
+    is("", "--c", "rgb(0, 0, 255)");
+    is("--c: 12px", "--c", "rgb(0, 0, 255)");
+    is("--c: var(--none)", "--c", "rgb(0, 0, 255)");
+    is("--c: initial", "--c", "rgb(255, 0, 0)");
+    is("--c: oklch(0.7 0.1 200)", "--c", "oklch(0.7 0.1 200)");
+    is("--c: currentcolor", "--c", "currentcolor");
+    is("", "--l", "4px");
+    is("--l: inherit", "--l", "7px");
+    is("--l: blue", "--l", "4px");
+    is("--l: auto", "--l", "auto");
+    is("--l: calc(1em + 1px)", "--l", "21px");
+    is("--a: var(--l); --l: 2em", "--a", "40px");
+    is("--n: calc(1 + 2), 5", "--n", "3, 5");
+    is("--n: 1 2", "--n", "1");
+    is("--t: translateX(calc(2em + 10%)) rotate(5deg)", "--t", "translateX(calc(40px + 10%)) rotate(5deg)");
+    is("--bad: any thing", "--bad", "any thing");
+    assert_eq!(get("--t: 5px", "--t"), None);
+    // The font can't be measured in itself, so the declaration doesn't count.
+    let s = style("<section style='font-size: 30px'><p id=t style='--l: 2em; font-size: var(--l); width: var(--l)'>", css);
+    assert_eq!((s.font_size, px(&s.width)), (30.0, 60.0));
+}
