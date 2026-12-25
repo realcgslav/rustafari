@@ -84,7 +84,7 @@ static CORE: &[Iface] = &[
     Iface { name: "ProcessingInstruction", parent: "CharacterData", attrs: &[node::PI_ATTRS], ..BASE },
     Iface { name: "DocumentType", parent: "Node", attrs: &[node::DOCTYPE_ATTRS], methods: &[node::CHILD], ..BASE },
     Iface { name: "DocumentFragment", parent: "Node", ctor: (0, node::new_fragment), attrs: &[node::PARENT_ATTRS], methods: &[node::PARENT, node::BY_ID], ..BASE },
-    Iface { name: "ShadowRoot", parent: "DocumentFragment", attrs: &[element::SHADOW_ATTRS, element::INNER, document::SCOPE_ATTRS], methods: &[document::SCOPE_METHODS], reflect: "", ..BASE },
+    Iface { name: "ShadowRoot", parent: "DocumentFragment", attrs: &[element::SHADOW_ATTRS, element::INNER, document::SCOPE_ATTRS], methods: &[document::SCOPE_METHODS, element::SHADOW_METHODS], reflect: "", ..BASE },
     Iface {
         name: "Document",
         parent: "Node",

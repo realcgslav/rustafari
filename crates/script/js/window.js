@@ -70,27 +70,32 @@
 
   // --- performance ---
   class PerformanceEntry {
-    constructor(key, o) { only(key); Object.assign(this, o); }
-    toJSON() { return { ...this }; }
+    constructor(key, name, type, start, duration = 0) { only(key); keepEntry(this, name, type, start, duration); }
+    toJSON() { const o = {}; for (const k in this) if (typeof this[k] !== 'function') o[k] = this[k]; return o; }
   }
+  const keepEntry = $.attributes(PerformanceEntry, 'name entryType startTime duration');
   class PerformanceMark extends PerformanceEntry {
-    constructor(name, o) { super($, { name: `${name}`, entryType: 'mark', startTime: o?.startTime ?? $.now(), duration: 0, detail: o?.detail ?? null }); }
+    constructor(name, o) { super($, `${name}`, 'mark', o?.startTime ?? $.now()); keepMark(this, o?.detail ?? null); }
   }
-  class PerformanceMeasure extends PerformanceEntry {}
+  class PerformanceMeasure extends PerformanceEntry {
+    constructor(key, name, start, duration, detail) { super(key, name, 'measure', start, duration); keepMeasure(this, detail); }
+  }
+  const keepMark = $.attributes(PerformanceMark, 'detail'), keepMeasure = $.attributes(PerformanceMeasure, 'detail');
   class PerformancePaintTiming extends PerformanceEntry {}
   const origin = $.start();
   // When the page reached each stage, 0 for those still ahead. Sites cut themselves down for browsers which don't tell.
   const STAGES = ['domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
   // The clock starts when the document arrives, so everything before it took no time.
   const BEFORE = ['fetchStart', 'domainLookupStart', 'domainLookupEnd', 'connectStart', 'secureConnectionStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd'];
-  const SIZES = ['transferSize', 'encodedBodySize', 'decodedBodySize', 'redirectCount', 'redirectStart', 'redirectEnd', 'unloadEventStart', 'unloadEventEnd', 'workerStart', 'activationStart'];
   class PerformanceResourceTiming extends PerformanceEntry {}
+  const keepResource = $.attributes(PerformanceResourceTiming, `initiatorType ${BEFORE.join(' ')} transferSize encodedBodySize decodedBodySize redirectStart redirectEnd workerStart`);
   class PerformanceNavigationTiming extends PerformanceResourceTiming {
+    constructor(key) { super(key, $.pageURL(), 'navigation', 0); keepResource(this, 'navigation', ...Array(BEFORE.length + 6).fill(0)); keepNavigation(this, 'navigate', 0, 0, 0, 0); }
     get duration() { return this.loadEventEnd; }
-    toJSON() { return Object.fromEntries([...Object.keys(this), 'duration', ...STAGES].map((k) => [k, this[k]])); }
   }
+  const keepNavigation = $.attributes(PerformanceNavigationTiming, 'type redirectCount unloadEventStart unloadEventEnd activationStart');
   STAGES.forEach((k, i) => Object.defineProperty(PerformanceNavigationTiming.prototype, k, { get: () => $.stages()[i], enumerable: true, configurable: true }));
-  let entries = !window.document ? [] : [new PerformanceNavigationTiming($, { name: $.pageURL(), entryType: 'navigation', initiatorType: 'navigation', type: 'navigate', startTime: 0, ...Object.fromEntries([...BEFORE, ...SIZES].map((k) => [k, 0])) })];
+  let entries = !window.document ? [] : [new PerformanceNavigationTiming($)];
   const chosen = (f) => entries.filter(f).sort((a, b) => a.startTime - b.startTime);
   const observers = new Set();
   const push = (e) => {
@@ -102,7 +107,7 @@
   /** The first picture of the page, when it is there. */
   const paintTick = () => {
     const startTime = $.stages()[STAGES.length];
-    if (startTime) for (const name of ['first-paint', 'first-contentful-paint']) push(new PerformancePaintTiming($, { name, entryType: 'paint', startTime, duration: 0 }));
+    if (startTime) for (const name of ['first-paint', 'first-contentful-paint']) push(new PerformancePaintTiming($, name, 'paint', startTime));
   };
   paintTick();
   // The old interface: the same moments in milliseconds since 1970.
@@ -136,7 +141,7 @@
       const o = typeof a === 'object' && a !== null ? a : { start: a, end: b };
       let start = time(o.start, 0), end = time(o.end, $.now());
       if (o.duration !== undefined) o.start === undefined ? start = end - o.duration : end = start + o.duration;
-      return push(new PerformanceMeasure($, { name: `${name}`, entryType: 'measure', startTime: start, duration: end - start, detail: o.detail ?? null }));
+      return push(new PerformanceMeasure($, `${name}`, start, end - start, o.detail ?? null));
     }
     clearMarks(name) { entries = entries.filter((e) => e.entryType !== 'mark' || name !== undefined && e.name !== `${name}`); }
     clearMeasures(name) { entries = entries.filter((e) => e.entryType !== 'measure' || name !== undefined && e.name !== `${name}`); }
@@ -266,10 +271,19 @@
   }
   $.handlers(VisualViewport.prototype, 'resize scroll scrollend');
   class Notification extends EventTarget {
+    constructor(title, o) {
+      if (!arguments.length) throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
+      super();
+      keepNotice(this, `${title}`, `${o?.dir ?? 'auto'}`, `${o?.lang ?? ''}`, `${o?.body ?? ''}`, `${o?.tag ?? ''}`, `${o?.icon ?? ''}`, o?.data ?? null);
+      // Nobody has given a permission, so none is ever shown.
+      $.task(() => $.fire(this, 'Event', 'error'));
+    }
     static get permission() { return 'denied'; }
     static requestPermission(f) { f?.('denied'); return Promise.resolve('denied'); }
     close() {}
   }
+  const keepNotice = $.attributes(Notification, 'title dir lang body tag icon data');
+  $.handlers(Notification.prototype, 'click show error close');
   // Constructors of elements with names other than their interfaces. A worker has none.
   const factory = (name, tag, init) => {
     if (!window.document) return;

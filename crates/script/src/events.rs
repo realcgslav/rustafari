@@ -595,6 +595,23 @@ fn wheel_delta(vm: &mut Vm, a: Args) -> R {
     let (x, y) = (wheel(vm, &a, "deltaX")?, wheel(vm, &a, "deltaY")?);
     Ok(Value::num(if y != 0.0 { y } else { x }))
 }
+/// How a pen leans, worked out from the two tilts: the angle above the screen and the direction on it.
+fn pen(vm: &mut Vm, a: &Args) -> R<(f64, f64)> {
+    let mut tilt = |name: &str| {
+        let k = vm.key(name);
+        let v = vm.get_v(a.this, k)?;
+        vm.to_number(v).map(|v| v.to_radians().tan())
+    };
+    let (x, y) = (tilt("tiltX")?, tilt("tiltY")?);
+    let round = if x == 0.0 && y == 0.0 { 0.0 } else { y.atan2(x).rem_euclid(std::f64::consts::TAU) };
+    Ok(((1.0 / x.hypot(y)).atan(), round))
+}
+fn altitude(vm: &mut Vm, a: Args) -> R {
+    pen(vm, &a).map(|p| Value::num(p.0))
+}
+fn azimuth(vm: &mut Vm, a: Args) -> R {
+    pen(vm, &a).map(|p| Value::num(p.1))
+}
 fn no_list(vm: &mut Vm, _: Args) -> R {
     Ok(vm.array(vec![]).into())
 }
@@ -615,6 +632,7 @@ pub(crate) const KINDS: &[Iface] = &[
         name: "PointerEvent",
         parent: "MouseEvent",
         fields: "pointerId=0 width=1 height=1 pressure=0 tangentialPressure=0 tiltX=0 tiltY=0 twist=0 pointerType='' isPrimary=false",
+        attrs: &[&[("altitudeAngle", altitude, None), ("azimuthAngle", azimuth, None)]],
         methods: &[&[("getCoalescedEvents", 0, no_list), ("getPredictedEvents", 0, no_list)]],
         ..EVENT
     },
@@ -652,7 +670,7 @@ pub(crate) const KINDS: &[Iface] = &[
     Iface { name: "MediaQueryListEvent", fields: "media='' matches=false", ..EVENT },
     Iface { name: "ClipboardEvent", fields: "clipboardData=null", ..EVENT },
     Iface { name: "TrackEvent", fields: "track=null", ..EVENT },
-    Iface { name: "SecurityPolicyViolationEvent", fields: "blockedURI='' violatedDirective=''", ..EVENT },
+    Iface { name: "SecurityPolicyViolationEvent", fields: "documentURI='' referrer='' blockedURI='' violatedDirective='' effectiveDirective='' originalPolicy='' sourceFile='' sample='' disposition='enforce' statusCode=0 lineNumber=0 columnNumber=0", ..EVENT },
 ];
 
 const EVENT: Iface = Iface { parent: "Event", ctor: (1, new_event), ..BASE };

@@ -106,28 +106,42 @@
   };
 
   class SVGTransform {
-    #m;
-    constructor(key, m = new DOMMatrix()) { only(key); this.#m = m; }
-    get type() { return 1; }
+    #m; #type; #angle;
+    constructor(key, text) { only(key); this.#set(text ?? 'matrix(1 0 0 1 0 0)'); }
+    #set(text) {
+      this.#m = matrixOf(text);
+      this.#type = TYPES.indexOf(text.split('(')[0].trim()) + 1;
+      this.#angle = this.#type > 3 ? numbers(text.split('(')[1])[0] ?? 0 : 0;
+    }
+    get type() { return this.#type; }
     get matrix() { return this.#m; }
-    get angle() { return 0; }
-    setMatrix(m) { this.#m = DOMMatrix.fromMatrix(m); }
-    setTranslate(x, y) { this.#m = new DOMMatrix([1, 0, 0, 1, x, y]); }
-    setScale(x, y) { this.#m = new DOMMatrix([x, 0, 0, y, 0, 0]); }
-    setRotate(a, x, y) { this.#m = matrixOf(`rotate(${a} ${x} ${y})`); }
+    get angle() { return this.#angle; }
+    setMatrix(m) { this.#set(written(DOMMatrix.fromMatrix(m))); }
+    setTranslate(x, y) { this.#set(`translate(${+x} ${+y})`); }
+    setScale(x, y) { this.#set(`scale(${+x} ${+y})`); }
+    setRotate(a, x, y) { this.#set(`rotate(${+a} ${+x} ${+y})`); }
+    setSkewX(a) { this.#set(`skewX(${+a})`); }
+    setSkewY(a) { this.#set(`skewY(${+a})`); }
   }
+  const TYPES = ['matrix', 'translate', 'scale', 'rotate', 'skewX', 'skewY'], written = (m) => `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`;
+  ['UNKNOWN', ...TYPES].forEach((k, value) => { for (const o of [SVGTransform, SVGTransform.prototype]) Object.defineProperty(o, `SVG_TRANSFORM_${k.toUpperCase()}`, { value, enumerable: true }); });
   class SVGTransformList {
     #el;
     constructor(key, el) { only(key); this.#el = el; }
     get numberOfItems() { return this.#all().length; }
     get length() { return this.#all().length; }
-    getItem(i) { const t = this.#all()[i]; if (!t) throw new ($.use('DOMException'))('The index provided is out of range.', 'IndexSizeError'); return t; }
+    getItem(i) { const all = this.#all(); this.#at(all, i); return all[i]; }
     clear() { this.#el.removeAttribute('transform'); }
     initialize(t) { this.#set([t]); return t; }
     appendItem(t) { this.#set([...this.#all(), t]); return t; }
-    consolidate() { if (!this.length) return null; const t = new SVGTransform(own, matrixOf(this.#el.getAttribute('transform'))); this.#set([t]); return t; }
-    #all() { return ((this.#el.getAttribute('transform') ?? '').match(/[a-z]+\s*\([^)]*\)/gi) ?? []).map((s) => new SVGTransform(own, matrixOf(s))); }
-    #set(list) { this.#el.setAttribute('transform', list.map(({ matrix: m }) => `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`).join(' ')); }
+    #at(all, i) { if (!(i >>> 0 < all.length)) throw new ($.use('DOMException'))('The index provided is out of range.', 'IndexSizeError'); }
+    insertItemBefore(t, i) { this.#set(this.#all().toSpliced(i >>> 0, 0, t)); return t; }
+    replaceItem(t, i) { const all = this.#all(); this.#at(all, i); this.#set(all.with(i, t)); return t; }
+    removeItem(i) { const all = this.#all(); this.#at(all, i); const [t] = all.splice(i, 1); this.#set(all); return t; }
+    createSVGTransformFromMatrix(m) { return new SVGTransform(own, written(DOMMatrix.fromMatrix(m))); }
+    consolidate() { if (!this.length) return null; const t = this.createSVGTransformFromMatrix(matrixOf(this.#el.getAttribute('transform'))); this.#set([t]); return t; }
+    #all() { return ((this.#el.getAttribute('transform') ?? '').match(/[a-z]+\s*\([^)]*\)/gi) ?? []).map((s) => new SVGTransform(own, s)); }
+    #set(list) { this.#el.setAttribute('transform', list.map((t) => written(t.matrix)).join(' ')); }
   }
   class SVGAnimatedTransformList {
     #base;
@@ -166,7 +180,7 @@
     getPointAtLength: (el, at) => { const [, x, y] = $.trace(outline(el), Math.max(0, +at || 0)); return new DOMPoint(x, y); },
     createSVGPoint: () => new DOMPoint(), createSVGMatrix: () => new DOMMatrix(), createSVGRect: () => new DOMRect(), createSVGNumber: () => ({ value: 0 }),
     createSVGLength: () => { let v = '0'; return new SVGLength(own, () => v, (s) => { v = s; }, () => ({ size: 0, font: 16 })); },
-    createSVGTransform: () => new SVGTransform(own), createSVGTransformFromMatrix: (el, m) => new SVGTransform(own, DOMMatrix.fromMatrix(m))
+    createSVGTransform: () => new SVGTransform(own), createSVGTransformFromMatrix: (el, m) => new SVGTransform(own, written(DOMMatrix.fromMatrix(m)))
   };
 
   $.brand(SVGAnimatedString, SVGLength, SVGAnimatedLength, SVGAnimatedRect, SVGTransform, SVGTransformList, SVGAnimatedTransformList);

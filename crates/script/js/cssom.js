@@ -224,7 +224,12 @@
     async replace(css) { this.replaceSync(css); return this; }
   }
   const { of, text, scopes, store, save } = CSSStyleSheet;
-  for (const k of ['of', 'text', 'scopes', 'store']) delete CSSStyleSheet[k];
+  for (const k of ['of', 'text', 'scopes', 'store', 'save']) delete CSSStyleSheet[k];
+  // These belong to every kind of sheet, though only ours has them.
+  for (const k of ['ownerNode', 'href', 'media', 'title', 'parentStyleSheet', 'disabled']) {
+    Object.defineProperty(StyleSheet.prototype, k, Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, k));
+    delete CSSStyleSheet.prototype[k];
+  }
 
   // --- Arkusze elementów ---
   const own = new WeakMap();
@@ -333,24 +338,34 @@
     document.head.append(s);
     return s;
   };
+  const FACE = { style: 'normal', weight: 'normal', stretch: 'normal', unicodeRange: 'U+0-10FFFF', display: 'auto' };
   class FontFace {
-    #loaded = Promise.withResolvers();
-    constructor(family, source, o = {}) {
+    #loaded = Promise.withResolvers(); #about; #status = 'unloaded';
+    constructor(family, source, o) {
       if (arguments.length < 2) throw new TypeError(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
-      Object.assign(this, { style: 'normal', weight: 'normal', stretch: 'normal', unicodeRange: 'U+0-10FFFF', display: 'auto', ...o, family: `${family}`, source: typeof source === 'object' ? `url(data:font/ttf;base64,${base64(source)})` : `${source}`, status: 'unloaded' });
+      this.#about = { family: `${family}`, source: typeof source === 'object' ? `url(data:font/ttf;base64,${base64(source)})` : `${source}` };
+      for (const [k, or] of Object.entries(FACE)) this.#about[k] = `${o?.[k] ?? or}`;
       if (typeof source === 'object') this.load();
     }
+    get status() { return this.#status; }
     get loaded() { return this.#loaded.promise; }
+    static about(f) { return f.#about; }
     load() {
-      if (this.status === 'unloaded') {
-        this.status = 'loading';
+      if (this.#status === 'unloaded') {
+        this.#status = 'loading';
         // Plik pobiera się pod nazwą, której strona nie użyje. Po `add()` jest już gotowy.
-        const name = `\u0001${++faceCount}`, s = attach(this, name);
-        settled(() => ready(`10px ${JSON.stringify(name)}`, 'A'), () => { s.remove(); this.status = 'loaded'; this.#loaded.resolve(this); });
+        const name = `\u0001${++faceCount}`, s = attach(this.#about, name);
+        settled(() => ready(`10px ${JSON.stringify(name)}`, 'A'), () => { s.remove(); this.#status = 'loaded'; this.#loaded.resolve(this); });
       }
       return this.loaded;
     }
   }
+  const { about } = FontFace;
+  delete FontFace.about;
+  for (const k of ['family', ...Object.keys(FACE)]) Object.defineProperty(FontFace.prototype, k, {
+    get() { return about(this)[k]; },
+    set(v) { about(this)[k] = `${v}`; if (fontSet.has(this)) { fontSet.delete(this); fontSet.add(this); } }, enumerable: true, configurable: true
+  });
   class FontFaceSet extends EventTarget {
     #set = new Map();
     #ready = null;
@@ -361,7 +376,7 @@
     }
     get size() { return this.#set.size; }
     add(f) {
-      if (!this.#set.has(f)) this.#set.set(f, attach(f, f.family));
+      if (!this.#set.has(f)) this.#set.set(f, attach(about(f), f.family));
       return this;
     }
     delete(f) {
@@ -374,6 +389,8 @@
     load(font, text = ' ') { return new Promise((ok) => settled(() => ready(`${font}`, `${text}`), () => ok([...this.#set.keys()]))); }
     forEach(f, that) { for (const x of this.#set.keys()) f.call(that, x, x, this); }
     values() { return this.#set.keys(); }
+    keys() { return this.#set.keys(); }
+    entries() { return new Set(this.#set.keys()).entries(); }
     [Symbol.iterator]() { return this.#set.keys(); }
   }
   $.handlers(FontFaceSet.prototype, 'loading loadingdone loadingerror');

@@ -65,6 +65,8 @@ pub(crate) struct Keys {
     pub length: PropKey,
     pub handle_event: PropKey,
     pub prototype: PropKey,
+    /// Fields of a `MutationRecord`, see [`crate::mutate::RECORD`].
+    pub record: [PropKey; 9],
 }
 
 /// Zachowania obiektów gospodarza. Wspólne dla wszystkich obiektów rodzaju.
@@ -228,6 +230,7 @@ impl World {
             length: vm.key("length"),
             handle_event: vm.key("handleEvent"),
             prototype: vm.key("prototype"),
+            record: crate::mutate::RECORD.map(|n| crate::window::attribute(vm, n)),
         };
         World {
             host,
