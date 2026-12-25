@@ -797,15 +797,15 @@ impl Cascade {
     pub fn forget(&mut self) {
         self.path.list.clear();
         if self.shared.len() > self.keep {
-            // A key holds the style of the parent, so a style that nobody uses lets go of its parent's only when it is gone.
-            // One pass would leave most of an old branch, and `keep` would grow with it every time.
-            loop {
-                let before = self.shared.len();
-                self.shared.retain(|_, s| Rc::strong_count(&s.0) > 1);
-                if self.shared.len() == before {
-                    break;
-                }
+            // The table itself holds styles, too: as results and, in the keys, as parents. An entry can only serve again when
+            // somebody else has both. Old results must not stay for the sake of one another, nor old parents for a result
+            // that came out the same as before.
+            let mut used: FastMap<*const Style, usize> = FastMap::default();
+            for s in self.shared.iter().flat_map(|(k, v)| [&k.0.0, &v.0]) {
+                *used.entry(Rc::as_ptr(s)).or_insert_with(|| Rc::strong_count(s)) -= 1;
             }
+            used.retain(|_, others| *others > 0);
+            self.shared.retain(|k, v| [&k.0.0, &v.0].iter().all(|s| used.contains_key(&Rc::as_ptr(s))));
             self.shared.shrink_to_fit();
             self.layers.take();
             self.keep = 2 * self.shared.len() + 64;
