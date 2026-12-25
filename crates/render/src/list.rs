@@ -174,8 +174,9 @@ pub struct List {
     pub(crate) fluid: bool,
     /// Czy kolor tła podała sama strona.
     pub(crate) backed: bool,
-    /// Whether something here refers to a clip, mask or filter from the document, which may change without a trace in any box.
-    linked: bool,
+    /// Whether something here refers to a clip, mask or filter from the document, which may change
+    /// without a trace in any box when styles are computed again. A movement of boxes alone never changes them.
+    pub linked: bool,
     /// The box that gives the page its background.
     canvas: Option<Id>,
     /// Inny dla każdej listy i po każdym przewinięciu.
@@ -513,7 +514,7 @@ impl List {
     /// Gives the finished list the new colours and lines of the boxes in `changes`, which come with their previous styles.
     /// `false` means that something else changed too, or a colour reaches further, and the list has to be built again.
     pub fn recolor(&mut self, tree: &Tree, fonts: &Fonts, changes: &[(Id, Rc<Style>)]) -> bool {
-        if self.linked || !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) || !self.reline(tree, fonts, changes) {
+        if !changes.iter().all(|(id, old)| self.only_ink(tree, *id, old)) || !self.reline(tree, fonts, changes) {
             return false;
         }
         self.stamp += 1;
@@ -651,11 +652,11 @@ impl List {
     fn only_ink(&self, tree: &Tree, id: Id, old: &Rc<Style>) -> bool {
         let b = &tree.boxes[id];
         let new = &b.style;
-        // Styles of a first line live outside the boxes, and a part with visible colour may have no item yet.
+        // Styles of a first line live outside the boxes, but they have only what concerns the text. A part with visible colour may have no item yet.
         let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
         let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
         let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.marker.is_none();
-        let ok = plain && tree.leads.is_empty() && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
+        let ok = plain && (tree.leads.is_empty() || old.same_but_ground(new)) && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
         // A background that was there before has left its item.
         let ground = || !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
         // The background can move when the old style gives exactly the place it has in the list, and the new one some place.

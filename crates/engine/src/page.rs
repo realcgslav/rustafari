@@ -1048,7 +1048,7 @@ impl Page {
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
             let light = painted.filter(|p| !self.repaint && p.iter().all(drawn));
-            if !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
+            if list.linked || !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
                 kept = None;
             }
         }

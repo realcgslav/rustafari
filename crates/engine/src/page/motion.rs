@@ -87,14 +87,11 @@ impl Page {
             return;
         }
         let light = |c: &rf_css::motion::Change| c.new.as_ref().is_some_and(|new| c.old.same_inside(new));
-        let (which, ids): (Vec<usize>, Vec<_>) = done.into_iter().unzip();
-        if !self.repaint && which.iter().all(|&i| light(&changes[i])) && list.retouch(tree, &ids) {
-            self.touched = true;
-            self.restyled();
-            return;
-        }
-        let colors: Vec<_> = which.iter().zip(&ids).map(|(&i, &id)| (id, changes[i].old.clone())).collect();
-        if !self.repaint && self.fonts.as_ref().is_some_and(|f| list.recolor(tree, f, &colors)) {
+        // A page can have both kinds at once, and one box that turns must not cost a new list for a hundred that shine.
+        let (groups, inks): (Vec<_>, Vec<_>) = done.into_iter().partition(|(i, _)| light(&changes[*i]));
+        let ids: Vec<_> = groups.into_iter().map(|g| g.1).collect();
+        let inks: Vec<_> = inks.into_iter().map(|(i, id)| (id, changes[i].old.clone())).collect();
+        if !self.repaint && (ids.is_empty() || list.retouch(tree, &ids)) && (inks.is_empty() || self.fonts.as_ref().is_some_and(|f| list.recolor(tree, f, &inks))) {
             self.touched = true;
             self.restyled();
         } else {
@@ -164,7 +161,7 @@ mod tests {
     /// Placeholders of content that isn't there yet are often a hundred, mostly far below the window.
     #[test]
     fn a_sliding_background_needs_no_new_list() {
-        let (mut p, fonts) = (page("<!doctype html><style>@keyframes s { to { background-position: -100% 0 } } p { background: linear-gradient(90deg, #eee 25%, #888 50%, #eee 75%) 100% 0 / 200% 100%; animation: s 1s infinite }</style><p>a<p>b<div style='height: 2000px'></div><p>c"), Fonts::system());
+        let (mut p, fonts) = (page("<!doctype html><style>@keyframes s { to { background-position: -100% 0 } } p { background: linear-gradient(90deg, #eee 25%, #888 50%, #eee 75%) 100% 0 / 200% 100%; animation: s 1s infinite } @keyframes t { to { transform: rotate(1turn) } } b { display: block; animation: t 1s infinite } p::first-line { color: red }</style><svg width=0 height=0><clipPath id=c><circle r=9 /></clipPath></svg><u style='clip-path: url(#c)'>u</u><b>t</b><p>a<p>b<div style='height: 2000px'></div><p>c"), Fonts::system());
         p.update(SIZE, &fonts, None);
         let mut moved = 0;
         for _ in 0..6 {
@@ -195,6 +192,8 @@ mod tests {
         assert!(few("<i style='animation-name: glow'>a</i>") > 10);
         assert!(few("<i style='animation-name: blur'>a</i><i style='animation-name: away'>b</i>") > 10);
         assert!(few("<i style='animation-name: grow'>a</i>") > 10);
+        // What moves inside a clip or a mask from the document isn't a box, and has to be seen all the same.
+        few("<style>@keyframes r { to { r: 5px } } circle { animation: r 1s infinite }</style><svg width=0 height=0><clipPath id=c><circle r=30 /></clipPath></svg><i style='clip-path: url(#c); animation-name: tint'>a</i>");
         for ground in ["", "background-size: 200% 100%", "border: 3px solid; background-origin: border-box", "background-repeat: no-repeat", "background-attachment: fixed", "background-clip: text", "background-image: linear-gradient(red, blue), linear-gradient(90deg, lime, #0000)"] {
             for name in ["slide", "swell", "slide, tint"] {
                 few(&format!("<i style='background: linear-gradient(90deg, #eee 25%, #888 50%, #eee 75%); {ground}; animation-name: {name}'>a</i>"));

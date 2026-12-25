@@ -1187,11 +1187,22 @@ impl Style {
         if s.rare.underline_offset != o.rare.underline_offset {
             Rc::make_mut(&mut s.rare).underline_offset = o.rare.underline_offset;
         }
-        if !s.same_ground(o) {
-            let r = Rc::make_mut(&mut s.rare);
+        s.lay_ground(o);
+        (s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color) = (o.border_top_color, o.border_right_color, o.border_bottom_color, o.border_left_color);
+        s == *o
+    }
+
+    fn lay_ground(&mut self, o: &Style) {
+        if !self.same_ground(o) {
+            let r = Rc::make_mut(&mut self.rare);
             (r.bg_position, r.bg_size) = (o.rare.bg_position.clone(), o.rare.bg_size.clone());
         }
-        (s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color) = (o.border_top_color, o.border_right_color, o.border_bottom_color, o.border_left_color);
+    }
+
+    /// Whether the styles differ only in the place of the background images.
+    pub fn same_but_ground(&self, o: &Style) -> bool {
+        let mut s = self.clone();
+        s.lay_ground(o);
         s == *o
     }
 
