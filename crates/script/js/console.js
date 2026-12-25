@@ -20,7 +20,7 @@
       const keys = Object.keys(v);
       return `${name === 'Object' ? '' : name + ' '}{${keys.slice(0, 30).map((k) => `${k}: ${show(v[k], depth + 1, seen)}`).join(', ')}${keys.length > 30 ? ', …' : ''}}`;
     } catch (e) {
-      return '[niedostępne]';
+      return '[unavailable]';
     }
   };
   const format = (args) => {

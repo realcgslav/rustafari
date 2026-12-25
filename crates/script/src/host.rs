@@ -152,6 +152,8 @@ pub enum Note {
     Scroll(Option<NodeId>),
     /// Zasób elementu (obraz, arkusz) przyszedł albo się nie udał.
     Resource { node: NodeId, ok: bool },
+    /// Asks what is behind a `blob:` address. The answer comes with [`Host::blob`].
+    Blob(String),
     /// Przyszedł font albo minął czas czekania na niego.
     Fonts,
     /// The page was drawn for the first time.
@@ -430,6 +432,12 @@ pub trait Host {
     /// What the user selected on the page since the last question, from the place where they began to the other end.
     /// `Some(None)` when nothing is selected any more.
     fn selected(&mut self) -> Option<Option<[(NodeId, usize); 2]>>;
+    /// The selected text with its lines as they are shown, or `None` when nothing is shown at all.
+    fn selected_text(&mut self) -> Option<String> {
+        None
+    }
+    /// What is behind an address asked for with [`Note::Blob`], or `None` when there is nothing any more.
+    fn blob(&mut self, _url: &str, _content: Option<rf_net::Response>) {}
     /// Selects a range of the document, given in its order, and tells whether it runs backwards.
     fn select(&mut self, range: Option<([(NodeId, usize); 2], bool)>);
     /// The ranges from `CSS.highlights` with their names, from the lowest one.

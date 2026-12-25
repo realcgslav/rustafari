@@ -493,7 +493,7 @@
     url = url.split('#')[0];
     const b = $.blobs?.get(url);
     if (b instanceof Blob) return b;
-    const far = $.shareBlobs && $.sharedBlob(url);
+    const far = ($.shareBlobs || !window.document) && $.sharedBlob(url);
     return far ? bytesBlob(...far) : null;
   };
 

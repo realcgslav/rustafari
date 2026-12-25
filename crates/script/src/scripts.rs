@@ -138,6 +138,9 @@ fn grown(vm: &mut Vm) -> R<()> {
     let to = w.doc(|d| d.slots_used());
     w.scripts.borrow_mut().fresh = to;
     let mut growth = parse(&w, |p| std::mem::take(&mut p.growth)).unwrap_or_default();
+    let new = || (from..to).filter_map(|i| NodeId::from_raw(i as u32 + 1));
+    // Sheets, the title and the base address are looked for in the whole document, so only when there may be another one.
+    let sheets = growth.disturbed || w.doc(|d| new().flat_map(|n| [Some(n), d.parent(n)]).flatten().chain(growth.places.iter().copied()).any(|n| mutate::told_by(d, n)));
     if growth.disturbed || growth.content {
         // What is new itself has no layout yet.
         growth.places.retain(|n| n.index() < from);
@@ -154,9 +157,10 @@ fn grown(vm: &mut Vm) -> R<()> {
     if from == to {
         return Ok(());
     }
-    w.changed(Change::Sheets);
-    let nodes = (from..to).filter_map(|i| NodeId::from_raw(i as u32 + 1));
-    mutate::parsed(vm, nodes.collect())
+    if sheets {
+        w.changed(Change::Sheets);
+    }
+    mutate::parsed(vm, new().collect())
 }
 
 /// Jeden krok strony: kolejny kawałek HTML albo skrypt, na który przyszła pora. `false`, gdy trzeba czekać.
@@ -507,7 +511,7 @@ pub(crate) fn arrived(vm: &mut Vm, id: u64, reply: Result<Response, String>) {
             Source::Text { src: net::decode(&r.body, charset.as_deref()), name: r.url.to_string() }
         }
         Ok(r) => {
-            w.print("error", &format!("{}: odpowiedź {}", r.url, r.status));
+            w.print("error", &format!("{}: answer {}", r.url, r.status));
             Source::Failed
         }
         Err(e) => {

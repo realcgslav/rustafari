@@ -146,6 +146,32 @@ impl Browser {
         self.meanwhile.later.push(Box::new(f));
     }
 
+    /// Asks before tab `i` is left when its page has something unsaved. Returns where the tab is, or `None` when the reader stays.
+    /// While a script runs nothing can be asked: then `again` is called after it.
+    pub fn let_go(&mut self, i: usize, again: impl FnOnce(&mut Browser, usize) + 'static) -> Option<usize> {
+        let t = &self.tabs[i];
+        let id = t.id;
+        if self.held(i) || self.in_script() && t.page.as_ref().is_some_and(Page::may_object) {
+            self.put_off(move |b| if let Some(i) = b.tabs.iter().position(|t| t.id == id) { again(b, i) });
+            return None;
+        }
+        // A window that can't be seen must not wait for an answer.
+        if t.pending.is_some() || !t.page.as_ref().is_some_and(|p| p.ready() && p.may_object()) || self.meanwhile.desk.is_none() || self.is_covered() {
+            return Some(i);
+        }
+        let place = |b: &Browser| b.tabs.iter().position(|t| t.id == id);
+        let objects = self.busy(i, |p, _| p.objects()) == Some(true);
+        let i = place(self)?;
+        if !objects {
+            return Some(i);
+        }
+        if i != self.at {
+            self.switch(i);
+        }
+        self.busy(i, |p, _| p.lend(|| ask("Changes you made may not be saved.", &Question::Leave))).flatten()?;
+        place(self)
+    }
+
     fn attend(&mut self) -> bool {
         self.meanwhile.waiting.load(Ordering::Relaxed) && self.with_page(|b, desk| desk(b, false)).is_some()
     }
@@ -168,11 +194,13 @@ impl Browser {
             if asked.0 != page {
                 *asked = (page, 0, false);
             }
-            asked.1 += 1;
-            if asked.2 {
+            // The browser's own question doesn't count.
+            let own = *q == Question::Leave;
+            asked.1 += u32::from(!own);
+            if asked.2 && !own {
                 return None;
             }
-            let again = asked.1 > 1;
+            let again = asked.1 > 1 && !own;
             b.show_question(text, q, again);
             while b.asks() && !b.quit {
                 desk(b, true);

@@ -282,6 +282,10 @@ impl Document {
         self.shadows.retain(|n, _| is_live(n));
         self.templates.retain(|n, _| is_live(n));
         self.extra.retain(|n, _| is_live(n));
+        for list in self.ids.iter_mut().flat_map(|i| i.values_mut()) {
+            list.retain(is_live);
+        }
+        self.ids.iter_mut().for_each(|i| i.retain(|_, list| !list.is_empty()));
         // Najniższe numery idą do użycia pierwsze, więc żywe węzły zbierają się na początku.
         self.free.extend(&dead);
         self.free.sort_unstable_by_key(|n| std::cmp::Reverse(n.index()));
@@ -396,6 +400,20 @@ mod tests {
         }
         assert_eq!((d.text(a), d.text(b), d.text(copy)), (Some("stały tekst"), Some("licznik 99999"), Some("stały tekst")));
         assert!(d.heap_bytes() < 400_000, "{}", d.heap_bytes());
+    }
+
+    /// The browser used to abort here: the freed element was the last in the document, and its place was gone.
+    #[test]
+    fn a_freed_element_is_not_looked_up() {
+        let mut d = Document::new();
+        assert_eq!(d.by_id("a"), None);
+        let gone = d.create_element("p");
+        d.set_attr(gone, "id", "a");
+        assert_eq!((d.sweep(std::iter::empty()), d.by_id("a")), (1, None));
+        let kept = d.create_element("p");
+        d.set_attr(kept, "id", "a");
+        d.append(NodeId::ROOT, kept);
+        assert_eq!((d.sweep(std::iter::empty()), d.by_id("a")), (0, Some(kept)));
     }
 
     #[test]

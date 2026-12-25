@@ -1,7 +1,8 @@
 //! `localStorage` and `sessionStorage`, and the records under `IndexedDB`.
 
 use crate::{
-    messages,
+    locks,
+    messages::{self, lock},
     iface::{self, Attr, Method},
     shelf::{self, Place},
     world::{R, arg_text, dom_err, world},
@@ -31,7 +32,7 @@ fn text(b: Option<&[u8]>) -> Option<String> {
 
 fn put(vm: &mut Vm, o: Value, k: String, v: String) -> R<()> {
     let m = map(vm, o)?;
-    let mut m = m.borrow_mut();
+    let mut m = lock(&m);
     let old = m.get(k.as_bytes()).map_or(0, |v| k.len() + v.len());
     if m.used() - old + k.len() + v.len() > QUOTA {
         drop(m);
@@ -53,7 +54,7 @@ impl HostClass for Storage {
             return Ok(None);
         }
         let k = vm.key_text(key);
-        let v = text(map(vm, this.into())?.borrow().get(k.as_bytes()));
+        let v = text(lock(&*map(vm, this.into())?).get(k.as_bytes()));
         Ok(v.map(|v| vm.string(v)))
     }
     fn set(&self, vm: &mut Vm, this: ObjId, key: PropKey, value: Value) -> R<bool> {
@@ -68,29 +69,29 @@ impl HostClass for Storage {
             return Ok(None);
         }
         let k = vm.key_text(key);
-        Ok(map(vm, this.into())?.borrow_mut().put(k.as_bytes(), None).map(|_| true))
+        Ok(lock(&*map(vm, this.into())?).put(k.as_bytes(), None).map(|_| true))
     }
     fn keys(&self, vm: &mut Vm, this: ObjId) -> R<Vec<PropKey>> {
-        let names: Vec<String> = map(vm, this.into())?.borrow().keys().filter_map(|k| text(Some(k))).collect();
+        let names: Vec<String> = lock(&*map(vm, this.into())?).keys().filter_map(|k| text(Some(k))).collect();
         Ok(names.iter().map(|k| vm.key(k)).collect())
     }
 }
 
 fn length(vm: &mut Vm, a: Args) -> R {
-    Ok(Value::int(map(vm, a.this)?.borrow().len() as i32))
+    Ok(Value::int(lock(&*map(vm, a.this)?).len() as i32))
 }
 fn key(vm: &mut Vm, a: Args) -> R {
     let m = map(vm, a.this)?;
     vm.need_args(&a, 1, "key' on 'Storage")?;
     let i = a.at(vm, 0);
     let i = vm.to_int32(i)? as u32 as usize;
-    let k = text(m.borrow().keys().nth(i).map(Vec::as_slice));
+    let k = text(lock(&m).keys().nth(i).map(Vec::as_slice));
     Ok(crate::world::opt_text(vm, k))
 }
 fn get_item(vm: &mut Vm, a: Args) -> R {
     let m = map(vm, a.this)?;
     let k = arg_text(vm, &a, 0, "getItem' on 'Storage")?;
-    let v = text(m.borrow().get(k.as_bytes()));
+    let v = text(lock(&m).get(k.as_bytes()));
     Ok(crate::world::opt_text(vm, v))
 }
 fn set_item(vm: &mut Vm, a: Args) -> R {
@@ -102,12 +103,12 @@ fn set_item(vm: &mut Vm, a: Args) -> R {
 fn remove_item(vm: &mut Vm, a: Args) -> R {
     let m = map(vm, a.this)?;
     let k = arg_text(vm, &a, 0, "removeItem' on 'Storage")?;
-    m.borrow_mut().put(k.as_bytes(), None);
+    lock(&m).put(k.as_bytes(), None);
     Ok(Value::UNDEFINED)
 }
 fn clear(vm: &mut Vm, a: Args) -> R {
     let m = map(vm, a.this)?;
-    let mut m = m.borrow_mut();
+    let mut m = lock(&m);
     let all: Vec<Vec<u8>> = m.keys().cloned().collect();
     all.iter().for_each(|k| _ = m.put(k, None));
     Ok(Value::UNDEFINED)
@@ -137,7 +138,7 @@ pub(crate) fn open(vm: &mut Vm, session: bool) -> R {
 /// The records of the page's databases, or an error when it may not keep any.
 fn records(vm: &mut Vm) -> R<Place> {
     let place = world(vm).host.borrow().place();
-    place.map(|p| shelf::open(p + " db", 0)).ok_or_else(|| dom_err(vm, "SecurityError", "Access is denied for this document."))
+    place.map(shelf::records).ok_or_else(|| dom_err(vm, "SecurityError", "Access is denied for this document."))
 }
 
 /// Keys are strings compared by their units, so on the shelf every unit takes two bytes.
@@ -155,35 +156,22 @@ fn key_string(vm: &mut Vm, b: &[u8]) -> Value {
 /// `$.dbGet(key)`: a new copy of the value, or `undefined`.
 fn db_get(vm: &mut Vm, a: Args) -> R {
     let k = key_bytes(vm, &a, 0)?;
-    let b = records(vm)?.borrow().get(&k).map(<[u8]>::to_vec);
+    let b = lock(&*records(vm)?).get(&k).map(<[u8]>::to_vec);
     b.map_or(Ok(Value::UNDEFINED), |b| messages::thaw(vm, &b))
 }
 
-/// `$.dbPut(key, value, undo)`: without a value it removes the key. The old state goes to the end of the list `undo`.
+/// `$.dbPut(key, value, lock)`: without a value it removes the key. The transaction under this lock can take it back.
 fn db_put(vm: &mut Vm, a: Args) -> R {
     let k = key_bytes(vm, &a, 0)?;
     let v = if a.len() > 1 && !a.at(vm, 1).is_undefined() { Some(messages::freeze(vm, a.at(vm, 1))?) } else { None };
     let place = records(vm)?;
-    if place.borrow().used() + v.as_ref().map_or(0, Vec::len) > DB_QUOTA {
+    if lock(&place).used() + v.as_ref().map_or(0, Vec::len) > DB_QUOTA {
         return Err(dom_err(vm, "QuotaExceededError", "The database takes too much space."));
     }
-    let old = place.borrow_mut().put(&k, v);
-    if let Some(undo) = a.at(vm, 2).as_obj() {
-        let old = old.map_or(Value::UNDEFINED, |b| vm.uint8_array(b).into());
-        let entry = vm.array(vec![a.at(vm, 0), old]);
-        let end = vm.key("length");
-        let end = vm.get(undo, end)?;
-        let end = vm.to_key(end)?;
-        vm.set(undo, end, entry.into())?;
-    }
-    Ok(Value::UNDEFINED)
-}
-
-/// `$.dbUndo(key, bytes)` puts back what [`db_put`] had found.
-fn db_undo(vm: &mut Vm, a: Args) -> R {
-    let k = key_bytes(vm, &a, 0)?;
-    let old = a.at(vm, 1).as_obj().and_then(|o| vm.bytes(o)).map(<[u8]>::to_vec);
-    records(vm)?.borrow_mut().put(&k, old);
+    let old = lock(&place).put(&k, v);
+    let id = a.at(vm, 2);
+    let id = vm.to_number(id)? as u32;
+    locks::note(vm, id, k, old);
     Ok(Value::UNDEFINED)
 }
 
@@ -194,7 +182,7 @@ fn db_keys(vm: &mut Vm, a: Args) -> R {
     let (limit, back) = (vm.to_number(limit)? as usize, vm.truthy(back));
     let place = records(vm)?;
     let keys: Vec<Vec<u8>> = {
-        let p = place.borrow();
+        let p = lock(&place);
         let all = p.range(&from, &to).map(|e| e.0.clone());
         if back { all.rev().take(limit).collect() } else { all.take(limit).collect() }
     };
@@ -205,17 +193,17 @@ fn db_keys(vm: &mut Vm, a: Args) -> R {
 /// `$.dbCount(from, to)`.
 fn db_count(vm: &mut Vm, a: Args) -> R {
     let (from, to) = (key_bytes(vm, &a, 0)?, key_bytes(vm, &a, 1)?);
-    let n = records(vm)?.borrow().range(&from, &to).count();
+    let n = lock(&*records(vm)?).range(&from, &to).count();
     Ok(Value::num(n as f64))
 }
 
 /// `$.dbSize()`: the answer of `navigator.storage.estimate()`.
 fn db_size(vm: &mut Vm, _: Args) -> R {
-    let used = records(vm)?.borrow().used();
+    let used = lock(&*records(vm)?).used();
     let o = vm.object();
     vm.define_value(o, "quota", Value::num(DB_QUOTA as f64), true);
     vm.define_value(o, "usage", Value::num(used as f64), true);
     Ok(o.into())
 }
 
-pub(crate) const PRIMITIVES: &[Method] = &[("dbSize", 0, db_size), ("dbGet", 0, db_get), ("dbPut", 0, db_put), ("dbUndo", 0, db_undo), ("dbKeys", 0, db_keys), ("dbCount", 0, db_count)];
+pub(crate) const PRIMITIVES: &[Method] = &[("dbSize", 0, db_size), ("dbGet", 0, db_get), ("dbPut", 0, db_put), ("dbKeys", 0, db_keys), ("dbCount", 0, db_count)];

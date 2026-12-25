@@ -720,9 +720,12 @@ impl Motion {
                     out.push(Change { place, old, new: None });
                 } else {
                     run.shown = sample(&mut run.effects, base, now);
-                    run.at = Some(now);
-                    // Ostatnia klatka przejścia zmiennej też musi przejść przez kaskadę: `base` jest tu już stanem końcowym.
-                    out.push(Change { place, old, new: Some(run.shown.clone()) });
+                    let first = run.at.replace(now).is_none();
+                    // Time passes also in an animation that changes nothing here, and that is no reason to draw anything.
+                    // The last frame of a transition of a variable has to go through the cascade too: `base` is the final state by now.
+                    if first || run.shown != old {
+                        out.push(Change { place, old, new: Some(run.shown.clone()) });
+                    }
                 }
             }
             e.run = Some(run).filter(|r| !r.effects.is_empty());

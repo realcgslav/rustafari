@@ -853,3 +853,9 @@ fn inner_margins_of_a_list() {
     assert_eq!(width("direction:rtl"), (20.0, [1., 4., 1., 16.]));
     assert_eq!(width("appearance:none"), (0.0, [0.; 4]));
 }
+
+/// Pages with `input { display: block }` don't mean the hidden ones. The specification has `!important` there.
+#[test]
+fn hidden_inputs_stay_hidden() {
+    check("<style>input,noscript{display:block;height:50px}</style><input type=hidden><input type=HIDDEN style='display:flex'><noscript>x</noscript><p id=a style='margin:0;height:10px'>", &[("a", [0., 0., 800., 10.])]);
+}

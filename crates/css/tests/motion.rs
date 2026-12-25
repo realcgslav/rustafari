@@ -52,6 +52,19 @@ fn left(s: &Style) -> f32 {
     if let Size::Len(Len::Linear { px, .. }) = s.left { px } else { f32::NAN }
 }
 
+/// Time passes in an animation that changes nothing, or changes in steps, but there is something to draw only when the look changes.
+#[test]
+fn an_animation_that_changes_nothing_draws_nothing() {
+    let mut s = Scene::new("@keyframes same { from, to { left: 5px } } @keyframes steps { from { left: 0px } to { left: 100px } } .x { left: 5px }");
+    s.set("left: 5px; animation: same 1s infinite");
+    s.tick(1000.0);
+    assert!((1..90).all(|i| s.tick(1000.0 + i as f64 * 16.0).is_none()));
+    s.set("animation: steps 1s steps(4, end) infinite");
+    s.tick(3000.0);
+    let seen: Vec<f32> = (1..=100).filter_map(|i| s.tick(3000.0 + i as f64 * 10.0)).map(|s| left(&s)).collect();
+    assert_eq!(seen, [25.0, 50.0, 75.0, 0.0]);
+}
+
 #[test]
 fn przejscie() {
     let mut s = Scene::new("#t { left: 0px; transition: left 1s linear, color 2s 1s step-end }");

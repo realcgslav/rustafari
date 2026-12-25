@@ -4,12 +4,13 @@ use crate::{
     canvas, chunks, document, element, events, frames, iface, net, nothing, storage, style, timers, url,
     host::Travel,
     iface::{Attr, Method},
-    messages, mutate, serialize, worker, zip,
-    world::{R, World, arg_text, as_node, dom_err, part, world, wrap, wrap_opt},
+    messages::{self, Mail}, mutate, serialize, worker, zip,
+    world::{Job, R, World, arg_text, as_node, dom_err, part, world, wrap, wrap_opt},
 };
 use rf_dom::{FastMap, NodeId};
 use rf_js::{Args, HostClass, ObjId, PropKey, Value, Vm};
-use std::rc::Rc;
+use rf_net::Url;
+use std::{rc::Rc, sync::Arc};
 
 /// Obiekt w łańcuchu prototypów okna (`WindowProperties`). Odpowiada za nazwy, których okno jeszcze nie ma.
 struct Names;
@@ -434,6 +435,15 @@ fn selected(vm: &mut Vm, _: Args) -> R {
     }
     Ok(vm.array(out).into())
 }
+/// `$.edits()`: a number that changes with every change of the document.
+fn edits(vm: &mut Vm, _: Args) -> R {
+    Ok(Value::num(world(vm).doc(|d| d.version) as f64))
+}
+/// `$.selectedText()`: with lines as they are shown. `undefined` when the page shows nothing.
+fn selected_text(vm: &mut Vm, _: Args) -> R {
+    let text = world(vm).host.borrow_mut().selected_text();
+    Ok(text.map_or(Value::UNDEFINED, |t| vm.string(t)))
+}
 /// `$.select(start, offset, end, offset, backwards)`, or nothing to clear the selection.
 fn select(vm: &mut Vm, a: Args) -> R {
     let v: [Value; 5] = std::array::from_fn(|i| a.at(vm, i));
@@ -583,6 +593,41 @@ fn crypt(vm: &mut Vm, a: Args) -> R {
         _ => None,
     };
     Ok(out.map_or(Value::NULL, |b| vm.uint8_array(b).into()))
+}
+/// `$.later(operation, name, key, data, rounds, length, done)`: `pbkdf2`, which can take seconds, and `rsaSign`, away from the thread of the page.
+/// All of them wait for one thread, so a page can't take the whole processor.
+fn later(vm: &mut Vm, a: Args) -> R {
+    let v: [Value; 7] = std::array::from_fn(|i| a.at(vm, i));
+    let (sign, name) = (vm.to_text(v[0])? == "rsaSign", vm.to_text(v[1])?);
+    let bytes = |vm: &Vm, v: Value| v.as_obj().and_then(|o| vm.bytes(o)).map(<[u8]>::to_vec).unwrap_or_default();
+    let (key, data) = (bytes(vm, v[2]), bytes(vm, v[3]));
+    // The script has checked the range.
+    let (rounds, length) = (vm.to_number(v[4])? as u32, (vm.to_number(v[5])? as usize).min(1 << 20));
+    let w = world(vm);
+    let id = w.new_id();
+    w.waiting.borrow_mut().insert(id, net::Waiting::Work(v[6]));
+    let inbox = Arc::downgrade(&w.inbox());
+    let bench = w.bench.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        // Without a thread the jobs are lost with the receiver, and are done right here.
+        _ = std::thread::Builder::new().name("bench".into()).spawn(move || rx.into_iter().for_each(|j| j()));
+        tx
+    });
+    let job: Job = Box::new(move || {
+        // The page may be gone by now.
+        if inbox.strong_count() == 0 {
+            return;
+        }
+        let out = if sign { rf_net::crypto::rsa_sign(&name, &key, &data) } else { rf_net::crypto::pbkdf2(&name, &key, &data, rounds, length) };
+        if let Some(inbox) = inbox.upgrade() {
+            let reply = out.map(|b| rf_net::Response { url: Url::parse("about:blank").unwrap(), status: 200, headers: vec![], body: b.into() });
+            inbox.put(Mail::Reply(id, reply.ok_or_else(String::new)));
+        }
+    });
+    if let Err(lost) = bench.send(job) {
+        lost.0();
+    }
+    Ok(Value::UNDEFINED)
 }
 /// `$.files(pole)`: numer, nazwa, typ, rozmiar i czas zmiany każdego wybranego pliku, jeden za drugim.
 fn files(vm: &mut Vm, a: Args) -> R {
@@ -829,9 +874,9 @@ fn live(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const PRIMITIVES: &[Method] = &[
-    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("selectedText", 0, selected_text), ("edits", 0, edits), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("socket", 0, net::socket), ("socketSend", 0, net::socket_send), ("socketClose", 0, net::socket_close), ("socketSize", 0, net::socket_size), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("socket", 0, net::socket), ("socketSend", 0, net::socket_send), ("socketClose", 0, net::socket_close), ("socketSize", 0, net::socket_size), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("later", 0, later), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),

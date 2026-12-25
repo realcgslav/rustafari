@@ -236,6 +236,21 @@ fn a_blurred_shadow_is_the_same_wherever_the_text_stands() {
     assert_eq!(cut, whole[25..55]);
 }
 
+/// The bar of a carousel lies over its positioned slides, and under a menu opened over the whole.
+#[test]
+fn a_bar_lies_over_the_slides_and_under_a_menu() {
+    let css = "div { height: 50px; overflow-x: scroll } p { position: relative; margin: 0; width: 200px; height: 50px; background: #00f }
+        i { position: absolute; top: 0; left: 0; width: 10px; height: 60px; background: #f00 }";
+    let bar = |css: &str| {
+        let column = |x| pixels("<div><p></p></div><i></i>", css, 0.0, &(35..50).map(|y| (x, y)).collect::<Vec<_>>());
+        let has = |x, own| column(x).iter().any(|&p| p != own);
+        [has(5, 0xFF0000), has(20, 0x0000FF)]
+    };
+    assert_eq!(bar(css), [false, true]);
+    // A slide with a level of its own has its bar above it as well, and the menu above both.
+    assert_eq!(bar(&format!("{css} p {{ z-index: 3 }} i {{ z-index: 5 }}")), [false, true]);
+}
+
 /// Commands are made only for a few windows around the visible one. What comes there from far away has to be among them.
 #[test]
 fn far_boxes_that_paint_in_the_window() {
