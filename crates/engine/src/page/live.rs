@@ -14,9 +14,9 @@ use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{R
 use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind};
-use rf_net::{Request, Url};
+use rf_net::{Credentials, Request, Url};
 use rf_render::{Picture, Surface, css_transform};
-use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Reply, Runtime, Travel};
+use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Reply, Runtime, Socket, Travel};
 use rf_text::Fonts;
 use std::{
     cell::Cell,
@@ -184,7 +184,7 @@ impl Page {
 
     /// Czy strona czeka jeszcze na odpowiedzi, o które prosiły skrypty.
     pub fn fetching(&self) -> bool {
-        let own = |p: &Page| p.live.as_ref().is_some_and(|l| !l.fetches.is_empty());
+        let own = |p: &Page| p.live.as_ref().is_some_and(|l| !l.fetches.is_empty() || l.loader.talks(p.id));
         own(self) || self.any_nook(own)
     }
 
@@ -558,10 +558,10 @@ impl Page {
             if ["preload", "modulepreload"].iter().any(|r| rel.eq_ignore_ascii_case(r)) && l.preloaded.insert(n) {
                 l.notes.push(Note::Resource { node: n, ok: true });
                 if scripted
-                    && let Some((_, Some((href, cors, rank)))) = lookahead::link(|a| doc.attr(n, a))
+                    && let Some((_, Some((href, (cors, credentials), rank)))) = lookahead::link(|a| doc.attr(n, a))
                     && let Some(url) = base.join(href.trim()).filter(Url::is_http)
                 {
-                    wanted.push(Request { cors, rank, within: within.clone(), ..Request::part(url, &sender) });
+                    wanted.push(Request { cors, credentials, rank, awaited: rank == rf_net::Rank::Now, within: within.clone(), ..Request::part(url, &sender) });
                 }
             }
         }
@@ -1458,12 +1458,12 @@ impl Host for Stage {
             return;
         };
         let key = url.to_string();
-        let cors = p.doc.attr(n, "crossorigin").is_some();
+        let consent = Credentials::of(p.doc.attr(n, "crossorigin"));
         // The layout orders it when the window gets close.
         let lazy = p.lazy(n, "img") && !p.images.contains_key(&key);
         let Some(l) = &mut p.live else { return };
         // Obraz pobrany bez zgody serwera na czytanie trzeba poprosić o nią jeszcze raz.
-        let again = cors && p.foreign.contains(&key);
+        let again = consent.0 && p.foreign.contains(&key);
         if let Some(size) = l.pictures.get(&key).filter(|_| !again) {
             l.notes.push(Note::Resource { node: n, ok: *size != (0.0, 0.0) });
             return;
@@ -1476,7 +1476,7 @@ impl Host for Stage {
             p.images.entry(key).or_default();
             p.waiting += 1;
             let loader = l.loader.clone();
-            p.push(&loader, Job::Image(url, cors));
+            p.push(&loader, Job::Image(url, consent));
         }
     }
 
@@ -1514,19 +1514,19 @@ impl Host for Stage {
             return l.refused.push(f.id);
         }
         let loader = l.loader.clone();
-        let request = Request { method: f.method, headers: f.headers, body: f.body.into(), cors: f.cors, stay: f.stay, within: p.within(), ..Request::part(f.url, &p.sender()) };
-        p.push(&loader, Job::Fetch { id: f.id, request, urgent: f.urgent, flow: f.flow });
-    }
-    fn socket(&mut self, id: u64, url: Url, protocols: Vec<String>) -> Option<rf_net::Socket> {
-        let p = &self.0;
-        let request = Request { within: p.within(), ..Request::part(url, &p.sender()) };
-        Some(p.live.as_ref()?.loader.socket(p.id, id, request, protocols))
+        let (id, urgent, flow) = (f.id, f.urgent, f.flow.clone());
+        p.push(&loader, Job::Fetch { id, request: f.request(&p.sender(), p.within()), urgent, flow });
     }
     fn abort(&mut self, id: u64) {
         let page = self.0.id;
         let l = self.live_mut();
         l.fetches.remove(&id);
         l.loader.abort(page, id);
+    }
+    fn socket(&mut self, s: Socket) {
+        let p = &mut self.0;
+        let Some(l) = &p.live else { return };
+        l.loader.converse(p.id, Request { within: p.within(), ..Request::part(s.url.clone(), &p.sender()) }, s);
     }
 
     fn active(&self, ever: bool) -> bool {

@@ -188,7 +188,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
                     seen.lock().unwrap().push(format!("{} {}", line.trim().trim_end_matches(" HTTP/1.1"), String::from_utf8_lossy(&body)).trim().to_owned());
                     if path == "/line" {
-                        return echo(r, &key);
+                        return echo(r, &key, "");
                     }
                     if path == "/wolna" {
                         std::thread::sleep(Duration::from_millis(400));
@@ -269,10 +269,10 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
     (base, log)
 }
 
-/// Agrees to a WebSocket and sends every message back. All are short.
-fn echo(mut r: BufReader<std::net::TcpStream>, key: &str) {
+/// Agrees to a WebSocket, with `more` headers, and sends every message back, the goodbye too. All are short.
+fn echo(mut r: BufReader<std::net::TcpStream>, key: &str, more: &str) {
     let accept = rf_net::encode64(&rf_net::crypto::sha("SHA-1", format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()).unwrap());
-    let _ = r.get_mut().write_all(format!("HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes());
+    let _ = r.get_mut().write_all(format!("HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{more}\r\n").as_bytes());
     let mut head = [0; 6];
     while r.read_exact(&mut head).is_ok() {
         let mut data = vec![0; (head[1] & 127) as usize];
@@ -802,6 +802,21 @@ fn what_a_page_may_do_after_a_click() {
         assert!(click(&mut d, x).contains(" write NotAllowedError"));
     }
     assert_eq!(d.clipboard, "secret");
+}
+
+/// Whether a page may open a line that others can listen to depends on its server, also in frames and workers without an address
+/// of their own. This server is on the same computer, so its pages may. A worker from `data:` has no server at all, so it may not.
+#[test]
+fn plain_lines_depend_on_the_server() {
+    let (mut d, _, _) = open("/skrypty");
+    let ask = "try { new WebSocket('ws://far.example/').onerror = () => {}; to('opened') } catch (e) { to(e.name) }";
+    run(&mut d, &format!("js window.out = []; window.log = {{}}; onmessage = (e) => log[e.data[0]] = e.data[1]; const code = (name) => `const to = (x) => (self.parent ?? self).postMessage(['${{name}}', x], '*'); {ask}`; \
+        eval(`{{ ${{code('page')}} }}`); const f = document.createElement('iframe'); document.body.append(f); f.contentWindow.eval(`{{ ${{code('blank')}} }}`); \
+        const add = (o) => document.body.append(Object.assign(document.createElement('iframe'), o)); \
+        add({{ srcdoc: `<script>${{code('srcdoc')}}</script>` }}); add({{ srcdoc: `<script>${{code('alone')}}</script>`, sandbox: 'allow-scripts' }}); add({{ src: URL.createObjectURL(new Blob([`<script>${{code('blob')}}</script>`], {{ type: 'text/html' }})) }}); \
+        const inner = {ask:?}; for (const [name, type] of [['worker', 'blob'], ['data', 'data']]) {{ const s = `const to = (x) => postMessage(['${{name}}', x]); ${{inner}}`; new Worker(type === 'blob' ? URL.createObjectURL(new Blob([s])) : 'data:text/javascript,' + encodeURIComponent(s)).onmessage = onmessage; }} 0"));
+    until(&mut d, "Object.keys(log).length > 6");
+    assert_eq!(run(&mut d, "js Object.entries(log).map((x) => x.join(' ')).sort().join()"), "alone opened,blank opened,blob opened,data SecurityError,page opened,srcdoc opened,worker opened");
 }
 
 /// Messages go to the server and back, and the line closes with a goodbye.
@@ -1918,4 +1933,177 @@ fn answers_come_in_parts() {
     assert_eq!(js("var out = []; (async () => { try { for (;;) { await r.read(); c.abort(); } } catch (e) { out.push(e.name); } })(); 0", "out.length"), "AbortError");
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(now(), usize::MAX, "the connection is closed");
+}
+
+/// Gives the browser time until `over` is true, and then what `out` holds.
+fn until(d: &mut Driver, over: &str) -> String {
+    for _ in 0..1000 {
+        std::thread::sleep(Duration::from_millis(5));
+        d.browser.tick(Instant::now());
+        if run(d, &format!("js String(!!({over}))")) == "true" {
+            break;
+        }
+    }
+    run(d, "js out.join()")
+}
+
+/// Connections that are silent most of the time: they stay, they come back, they end when nobody wants them, and there
+/// may be more of them than threads for everything else.
+#[test]
+fn connections_that_stay_open() {
+    let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let heads = Arc::<Mutex<Vec<String>>>::default();
+    let doors: Vec<TcpListener> = (0..14).map(|_| TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+    let ports: Vec<u16> = doors.iter().map(|l| l.local_addr().unwrap().port()).collect();
+    for l in doors {
+        let (ended, heads) = (ended.clone(), heads.clone());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let (ended, heads) = (ended.clone(), heads.clone());
+                std::thread::spawn(move || {
+                    let head: Vec<String> = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                    let path = head[0].split(' ').nth(1).unwrap().to_owned();
+                    let events = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: text/event-stream; charset=utf-8\r\n";
+                    // How long the other side keeps a silent connection.
+                    let wait = |mut s: &std::net::TcpStream| {
+                        _ = s.read(&mut [0; 9]);
+                        ended.fetch_add(1, Ordering::SeqCst);
+                    };
+                    _ = match &*path {
+                        "/events" => {
+                            let first = !heads.lock().unwrap().iter().any(|h| h.starts_with("GET /events "));
+                            heads.lock().unwrap().push(head.join("\n"));
+                            if first {
+                                // Pieces that end in the middle of a line, of a character and of a pair of line ends.
+                                for part in [&b"\xEF\xBB\xBFretry: 20\r"[..], b"\n: a comment\r\nid: 7\nda", b"ta: za\xC5", b"\xBC\ndata:two\n\n", b"event: other\ndata\n\ndata: half"] {
+                                    let part = [format!("{:x}\r\n", part.len()).as_bytes(), part, b"\r\n"].concat();
+                                    _ = if part.starts_with(b"d\r\n") { write!(s, "{events}Transfer-Encoding: chunked\r\n\r\n").and_then(|_| s.write_all(&part)) } else { s.write_all(&part) };
+                                    std::thread::sleep(Duration::from_millis(20));
+                                }
+                                write!(s, "0\r\n\r\n")
+                            } else {
+                                _ = write!(s, "{events}\r\ndata: again\n\n");
+                                wait(&s);
+                                Ok(())
+                            }
+                        }
+                        "/silent" => {
+                            _ = write!(s, "{events}\r\n");
+                            wait(&s);
+                            Ok(())
+                        }
+                        "/never" => {
+                            wait(&s);
+                            Ok(())
+                        }
+                        "/no" => write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n"),
+                        "/chat" => {
+                            let key = head.iter().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap();
+                            echo(BufReader::new(s), key, "Sec-WebSocket-Protocol: echo\r\n");
+                            Ok(())
+                        }
+                        _ => write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: 32\r\n\r\n<!doctype html><script></script>"),
+                    };
+                });
+            }
+        });
+    }
+    let mut d = Driver::new((900.0, 600.0), 1.0, Dirs::default());
+    run(&mut d, &format!("open http://127.0.0.1:{}/", ports[0]));
+    let mut js = |code: &str, over: &str| {
+        run(&mut d, &format!("js {}", code.replace('\n', " ")));
+        until(&mut d, over)
+    };
+    let gone = |n: usize| (0..400).any(|_| {
+        std::thread::sleep(Duration::from_millis(5));
+        ended.load(Ordering::SeqCst) == n
+    });
+    let events = "var out = [], es = new EventSource('/events'), say = (e) => out.push(e.type + (e.data === undefined ? es.readyState : '=' + e.data.replace('\\n', '|') + '#' + e.lastEventId));
+        es.onopen = es.onmessage = es.onerror = say; es.addEventListener('other', say); 0";
+    assert_eq!(js(events, "out.length > 5"), "open1,message=zaż|two#7,other=#7,error0,open1,message=again#7");
+    assert!(heads.lock().unwrap()[1].contains("Last-Event-ID: 7") && heads.lock().unwrap()[1].contains("Accept: text/event-stream"));
+    js("es.close(); 0", "true");
+    assert!(gone(1), "a closed source leaves a silent server");
+    assert_eq!(js("var out = [], es = new EventSource('/no'); es.onerror = () => out.push(es.readyState); 0", "out.length"), "2");
+    // Given up before the head and after it.
+    let stop = "var out = [], c = new AbortController(); for (const p of ['/never', '/silent']) fetch(p, { signal: c.signal }).then(() => out.push('head')).catch((e) => out.push(e.name)); 0";
+    assert_eq!(js(stop, "out.length"), "head");
+    assert_eq!(js("c.abort(); 0", "out.length > 1"), "head,AbortError");
+    assert!(gone(3), "requests given up leave a silent server");
+
+    let chat = "var out = [], ws = new WebSocket('/chat', ['x', 'echo']); ws.binaryType = 'arraybuffer';
+        try { ws.send('') } catch (e) { out.push(e.name) }
+        ws.onopen = () => { out.push(ws.url.replace(/[0-9]+/g, ''), ws.protocol, ws.readyState); ws.send('zażółć'); ws.send(new Uint8Array([1, 2, 3]).subarray(1)); ws.close(3456, 'end'); ws.send('late'); out.push(ws.readyState); };
+        ws.onmessage = (e) => out.push(typeof e.data === 'string' ? e.data : new Uint8Array(e.data).join('+')); ws.onerror = () => out.push('error');
+        ws.onclose = (e) => out.push(e.code, e.reason, e.wasClean, ws.readyState, ws.bufferedAmount); 0";
+    // What comes after `close()` is not for the page any more.
+    assert_eq!(js(chat, "ws.readyState > 2"), "InvalidStateError,ws://...:/chat,echo,1,2,3456,end,true,3,4");
+    let wrong = "var out = []; for (const a of [['ftp://a/'], ['ws://a/#b'], ['/chat', ['a', 'a']], ['/chat', 'a b'], ['http://[']]) try { new WebSocket(...a) } catch (e) { out.push(e.name) }
+        ws = new WebSocket('/no'); ws.onerror = () => out.push('error'); ws.onclose = (e) => out.push(e.code, e.wasClean); 0";
+    assert_eq!(js(wrong, "ws.readyState > 2"), "SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,error,1006,false");
+
+    // More silent answers than threads that load pages.
+    let many = format!("var out = [], n = 0; for (const p of {ports:?}) for (let i = 0; i < 6; i++) fetch(`http://127.0.0.1:${{p}}/silent`).then(() => n++); 0");
+    js(&many, "n === 84");
+    assert_eq!(js("fetch('http://127.0.0.1:1/').catch(() => out.push('still answers')); out.push(n); 0", "out.length > 1"), "84,still answers");
+    run(&mut d, &format!("open http://127.0.0.1:{}/", ports[0]));
+    assert!(gone(87), "{} connections of a page that was left are gone", ended.load(Ordering::SeqCst));
+}
+
+/// Which ways of asking send cookies: to the server of the page and to another one of the same site.
+#[test]
+fn cookies_by_way_of_asking() {
+    let seen = Arc::<Mutex<std::collections::BTreeMap<String, bool>>>::default();
+    let doors = [(); 2].map(|_| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [own, far] = [0, 1].map(|i: usize| format!("http://127.0.0.1:{}", doors[i].local_addr().unwrap().port()));
+    for l in doors {
+        let seen = seen.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let seen = seen.clone();
+                std::thread::spawn(move || {
+                    let head: Vec<String> = BufReader::new(&s).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                    let get = |name: &str| head.iter().find_map(|l| l.strip_prefix(name)).unwrap_or_default();
+                    let path = head[0].split(' ').nth(1).unwrap().to_owned();
+                    let kind = match &*path {
+                        "/" => "text/html\r\nSet-Cookie: id=7",
+                        p if p.contains("events") => "text/event-stream",
+                        _ => "text/javascript",
+                    };
+                    seen.lock().unwrap().insert(path, get("Cookie: ").contains("id=7"));
+                    let body = if kind.starts_with("text/html") { "<!doctype html><script></script>" } else { "" };
+                    let who = get("Origin: ");
+                    _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: {who}\r\nAccess-Control-Allow-Credentials: true\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                });
+            }
+        });
+    }
+    let mut d = Driver::new((900.0, 600.0), 1.0, Dirs::default());
+    run(&mut d, &format!("open {own}/"));
+    let ask = |base: &str, side: &str| {
+        format!("(() => {{ const at = (x) => '{base}/{side}-' + x, tag = (n, x, how, module) => {{ const e = document.createElement(n); if (how !== undefined) e.crossOrigin = how; if (module) e.type = 'module'; e.src = at(x); document.head.append(e); }};
+            for (const c of ['omit', 'same-origin', 'include']) fetch(at(c), {{ credentials: c }});
+            fetch(at('default')); fetch(at('blind'), {{ mode: 'no-cors', credentials: 'include' }});
+            for (const w of [false, true]) {{ const x = new XMLHttpRequest(); x.open('GET', at('xhr-' + w)); x.withCredentials = w; x.send(); const e = new EventSource(at('events-' + w), {{ withCredentials: w }}); e.onerror = () => e.close(); }}
+            tag('script', 'script'); tag('script', 'script-anonymous', 'anonymous'); tag('script', 'script-use', 'use-credentials');
+            tag('script', 'module', undefined, true); tag('script', 'module-use', 'use-credentials', true);
+            tag('img', 'img'); tag('img', 'img-anonymous', ''); tag('img', 'img-use', 'use-credentials');
+            new Worker(URL.createObjectURL(new Blob([`for (const c of ['omit', 'same-origin', 'include']) fetch('${{at('worker-')}}' + c, {{ credentials: c }})`])));
+        }})(); 0").replace('\n', " ")
+    };
+    run(&mut d, &format!("js {}", ask(&own, "own")));
+    run(&mut d, &format!("js {}", ask(&far, "far")));
+    for _ in 0..400 {
+        // The page, its icon and 20 on each side.
+        if seen.lock().unwrap().len() > 41 {
+            break;
+        }
+        run(&mut d, "js 0");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let seen = seen.lock().unwrap();
+    let with = |side: &str, sent: bool| seen.iter().filter(|(p, s)| **s == sent && p.starts_with(side)).map(|(p, _)| &p[side.len()..]).collect::<Vec<_>>().join(" ");
+    assert_eq!(with("/own-", false), "omit worker-omit");
+    assert_eq!(with("/far-", true), "blind events-true img img-use include module-use script script-use worker-include xhr-true");
+    assert_eq!(with("/far-", false), "default events-false img-anonymous module omit same-origin script-anonymous worker-omit worker-same-origin xhr-false");
 }

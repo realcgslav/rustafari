@@ -2,8 +2,9 @@
 //! script takes it in another, so a long answer never has to be in memory whole.
 
 use crate::messages::{Inbox, Mail, lock};
-use rf_net::Response;
+use rf_net::{News, Outbox, Response};
 use std::{
+    collections::VecDeque,
     io,
     sync::{Arc, Condvar, Mutex, PoisonError},
     time::Duration,
@@ -116,6 +117,81 @@ impl Drop for Tap {
         s.closed = true;
         s.data = Vec::new();
         drop(s);
+        self.0.space.notify_all();
+    }
+}
+
+/// A WebSocket between a script and the thread that talks with the server. What the script sends goes to `outbox`.
+pub struct Wire {
+    id: u64,
+    inbox: Arc<Inbox>,
+    pub outbox: Outbox,
+    heard: Mutex<Heard>,
+    space: Condvar,
+}
+
+#[derive(Default)]
+struct Heard {
+    news: VecDeque<News>,
+    /// How long the messages in `news` are together.
+    size: usize,
+    /// The script has gone.
+    closed: bool,
+}
+
+fn length(n: &News) -> usize {
+    match n {
+        News::Text(s) => s.len(),
+        News::Binary(b) => b.len(),
+        _ => 0,
+    }
+}
+
+impl Wire {
+    pub(crate) fn new(id: u64, inbox: Arc<Inbox>) -> Arc<Wire> {
+        Arc::new(Wire { id, inbox, outbox: Outbox::default(), heard: Mutex::default(), space: Condvar::new() })
+    }
+
+    /// Passes news on to the script. Waits while the script has too much of it, so the server has to wait too, and
+    /// returns `false` when nobody wants it or after `over`.
+    pub fn hear(&self, n: News, over: impl Fn() -> bool) -> bool {
+        let mut h = lock(&self.heard);
+        while !h.closed && h.size >= AHEAD {
+            if over() {
+                return false;
+            }
+            h = self.space.wait_timeout(h, Duration::from_millis(500)).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        h.size += length(&n);
+        h.news.push_back(n);
+        let (first, open) = (h.news.len() == 1, !h.closed);
+        drop(h);
+        if first && open {
+            self.inbox.put(Mail::Flow(self.id));
+        }
+        open
+    }
+}
+
+/// The end of a WebSocket that a script holds. Without it the connection is closed.
+pub(crate) struct Handset(pub Arc<Wire>);
+
+impl Handset {
+    /// The oldest news, and whether there is more.
+    pub fn take(&self) -> Option<(News, bool)> {
+        let mut h = lock(&self.0.heard);
+        let n = h.news.pop_front()?;
+        h.size -= length(&n);
+        let more = !h.news.is_empty();
+        drop(h);
+        self.0.space.notify_all();
+        Some((n, more))
+    }
+}
+
+impl Drop for Handset {
+    fn drop(&mut self) {
+        *lock(&self.0.heard) = Heard { closed: true, ..Heard::default() };
         self.0.space.notify_all();
     }
 }

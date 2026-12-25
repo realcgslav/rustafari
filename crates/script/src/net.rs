@@ -2,14 +2,14 @@
 
 use crate::{
     enter,
-    flow::{Flow, Sip, Tap},
-    host::{Fetch, Reply},
+    flow::{Flow, Handset, Sip, Tap, Wire},
+    host::{Fetch, Reply, Socket, trustworthy},
     scripts,
     worker::{self, Inside},
     world::{R, World, arg_opt, arg_text, world},
 };
 use rf_js::{Args, Value, Vm};
-use rf_net::{Heard, Response, Socket, Url};
+use rf_net::{Credentials, News, REFUSED, Redirects, Response, Url, is_simple, listed};
 
 /// Kto czeka na odpowiedź.
 pub(crate) enum Waiting {
@@ -18,21 +18,20 @@ pub(crate) enum Waiting {
     /// `stay`: the top module of a worker, which has to come from the server it was asked from.
     Module { url: String, ty: String, stay: bool },
     /// Funkcja z pliku JS. `blind` to tryb `no-cors`: odpowiedzi obcego serwera skrypt nie może czytać.
+    /// `strict`: cookies may go along, so an asterisk in the consent of a server means nothing.
     /// `tap`: the content may come in parts.
-    Js { call: Value, blind: bool, tap: Option<Tap> },
+    Js { call: Value, blind: bool, strict: bool, tap: Option<Tap> },
     /// The script has the answer without its content, and `ask` waits for a part of that or, with `true`, for the whole.
     Body { tap: Tap, ask: Option<(Value, bool)> },
-    /// A line for messages and the function that gets them.
-    Line { call: Value, socket: Socket },
-    /// Pytanie do obcego serwera, czy wolno wysłać właściwe żądanie.
-    Preflight { call: Value, request: Box<Fetch> },
+    /// A WebSocket. The function gets all that happens to it.
+    Socket { call: Value, hand: Handset },
 }
 
 impl Waiting {
     pub fn value(&self) -> Option<Value> {
         match self {
             Waiting::Body { ask, .. } => ask.map(|a| a.0),
-            Waiting::Js { call, .. } | Waiting::Line { call, .. } | Waiting::Preflight { call, .. } => Some(*call),
+            Waiting::Js { call, .. } | Waiting::Socket { call, .. } => Some(*call),
             _ => None,
         }
     }
@@ -57,21 +56,23 @@ pub(crate) fn blob(vm: &mut Vm, url: &Url) -> Option<Response> {
     Some(Response { url: url.clone(), status: 200, headers: vec![("content-type".into(), vm.to_text(kind).ok()?)], body })
 }
 
-fn get(vm: &Vm, url: Url, cors: bool, urgent: bool) -> Fetch {
-    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, stay: false, urgent, flow: None }
+fn get(vm: &Vm, url: Url, (cors, credentials): (bool, Credentials), urgent: bool) -> Fetch {
+    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, credentials, asks: false, redirects: Redirects::Follow, urgent, flow: None }
 }
 
-/// Skrypt z atrybutu `src`. `cors` oznacza atrybut `crossorigin`.
-pub(crate) fn script(vm: &mut Vm, url: Url, id: u64, cors: bool, urgent: bool) {
-    let name = url.to_string();
-    let f = get(vm, url, cors, urgent);
+/// Skrypt z atrybutu `src`. `consent` is what its attribute `crossorigin` means.
+pub(crate) fn script(vm: &mut Vm, url: Url, id: u64, consent: (bool, Credentials), urgent: bool) {
+    let (name, cors) = (url.to_string(), consent.0);
+    let f = get(vm, url, consent, urgent);
     send(vm, f, Waiting::Script { id, name, cors });
 }
 
-pub(crate) fn module(vm: &mut Vm, u: Url, url: String, ty: String) {
-    let mut f = get(vm, u, true, false);
-    f.stay = world(vm).worker.get().is_some_and(Inside::takes_top);
-    let stay = f.stay;
+pub(crate) fn module(vm: &mut Vm, u: Url, url: String, ty: String, credentials: Credentials) {
+    let mut f = get(vm, u, (true, credentials), false);
+    let stay = world(vm).worker.get().is_some_and(Inside::takes_top);
+    if stay {
+        f.redirects = Redirects::Near;
+    }
     send(vm, f, Waiting::Module { url, ty, stay });
 }
 
@@ -134,24 +135,12 @@ fn forbidden(name: &str) -> bool {
         )
 }
 
-/// Nagłówki, które wolno wysłać obcemu serwerowi bez pytania.
-fn simple(name: &str, value: &str) -> bool {
-    match &*name.to_ascii_lowercase() {
-        "accept" | "accept-language" | "content-language" => value.len() <= 128,
-        "content-type" => {
-            let m = value.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-            matches!(&*m, "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
-        }
-        "range" => value.starts_with("bytes="),
-        _ => false,
-    }
-}
-
 /// Nagłówki odpowiedzi z obcego serwera widoczne bez jego osobnej zgody.
 const EXPOSED: &[&str] = &["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"];
 
-/// `$.fetch(funkcja, adres, metoda, nagłówki, treść, tryb, czy treść może przychodzić częściami)`. Funkcja dostaje
-/// `(błąd)` albo `(null, status, adres, nagłówki, bufor, rodzaj, numer dla $.pull)`.
+/// `$.fetch(function, address, method, headers, content, mode, whether the content may come in parts, credentials,
+/// what to do with redirects)`. The function gets
+/// `(error, whether asking again makes no sense)` albo `(null, status, adres, nagłówki, bufor, rodzaj, numer dla $.pull)`.
 pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let call = a.at(vm, 0);
     let url = arg_text(vm, &a, 1, "fetch")?;
@@ -166,7 +155,7 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let refuse = |vm: &mut Vm, msg: &str| {
         w.print("error", &format!("fetch {url}: {msg}"));
         let msg = vm.string(msg);
-        w.timers.borrow_mut().queue(call, vec![msg]);
+        w.timers.borrow_mut().queue(call, vec![msg, Value::bool(true)]);
         Ok(Value::num(id as f64))
     };
     let Some(u) = Url::parse(&url) else { return refuse(vm, "Invalid URL") };
@@ -180,25 +169,24 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let blind = mode == "no-cors";
     let flows = a.at(vm, 6);
     let flow = vm.truthy(flows).then(|| Flow::new(id, w.inbox()));
-    let f = Fetch { id, url: u, method, headers, body, cors: !blind, stay: mode == "same-origin", urgent: false, flow };
-    let plain = matches!(&*f.method, "GET" | "HEAD" | "POST") && f.headers.iter().all(|(k, v)| simple(k, v));
-    if blind && cross && !plain {
+    let credentials = match &*arg_opt(vm, &a, 7)?.unwrap_or_default() {
+        "omit" => Credentials::Omit,
+        "include" => Credentials::Include,
+        _ => Credentials::Same,
+    };
+    let redirects = match arg_opt(vm, &a, 8)?.as_deref() {
+        Some("error") => Redirects::Never,
+        _ if mode == "same-origin" => Redirects::Near,
+        _ => Redirects::Follow,
+    };
+    if blind && cross && !is_simple(&method, &headers) {
         return refuse(vm, "The request is not allowed in \"no-cors\" mode.");
     }
-    if cross && !plain {
-        let mut names: Vec<String> = f.headers.iter().filter(|(k, v)| !simple(k, v)).map(|h| h.0.to_ascii_lowercase()).collect();
-        names.sort();
-        names.dedup();
-        let mut ask = vec![("Access-Control-Request-Method".to_owned(), f.method.clone())];
-        if !names.is_empty() {
-            ask.push(("Access-Control-Request-Headers".into(), names.join(",")));
-        }
-        let q = Fetch { method: "OPTIONS".into(), headers: ask, url: f.url.clone(), body: vec![], flow: None, ..f };
-        send(vm, q, Waiting::Preflight { call, request: Box::new(f) });
-    } else {
-        let tap = f.flow.clone().map(Tap);
-        send(vm, f, Waiting::Js { call, blind, tap });
-    }
+    // What the browser asks for by itself in `EventSource` needs no permission in advance.
+    let asks = !blind && mode != "events";
+    let tap = flow.clone().map(Tap);
+    let f = Fetch { id, url: u, method, headers, body, cors: !blind, credentials, asks, redirects, urgent: false, flow };
+    send(vm, f, Waiting::Js { call, blind, strict: credentials == Credentials::Include, tap });
     Ok(Value::num(id as f64))
 }
 
@@ -223,16 +211,6 @@ pub(crate) fn abort(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// Czy serwer zgodził się na metodę i nagłówki właściwego żądania.
-fn agreed(r: &Response, f: &Fetch) -> bool {
-    let list = |name: &str| -> Vec<String> { r.header(name).unwrap_or_default().split(',').map(|s| s.trim().to_ascii_lowercase()).collect() };
-    let (methods, headers) = (list("access-control-allow-methods"), list("access-control-allow-headers"));
-    let any = |l: &[String]| l.iter().any(|x| x == "*");
-    let method = matches!(&*f.method, "GET" | "HEAD" | "POST") || any(&methods) || methods.contains(&f.method.to_ascii_lowercase());
-    let fits = |k: &str| headers.contains(&k.to_ascii_lowercase()) || any(&headers) && !k.eq_ignore_ascii_case("authorization");
-    (200..300).contains(&r.status) && method && f.headers.iter().all(|(k, v)| simple(k, v) || fits(k))
-}
-
 pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
     let w = world(vm);
     let Some(who) = w.waiting.borrow_mut().remove(&id) else { return Ok(()) };
@@ -251,30 +229,19 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
             let reply = reply.and_then(|r| if stay && !(near(&url, &r) && worker::good(&r)) { Err("not a script of this server".into()) } else { Ok(r) });
             scripts::module_arrived(vm, url, ty, reply)
         }
-        Waiting::Preflight { call, request } => match reply {
-            Ok(r) if agreed(&r, &request) => {
-                let tap = request.flow.clone().map(Tap);
-                send(vm, *request, Waiting::Js { call, blind: false, tap });
-                Ok(())
-            }
-            _ => {
-                w.print("error", &format!("Access to fetch at '{}' has been blocked by CORS policy: preflight request failed.", request.url));
-                answer(vm, call, Err("Failed to fetch".into()), false, None)
-            }
-        },
-        Waiting::Js { call, blind, tap } => {
+        Waiting::Js { call, blind, strict, tap } => {
             // The end can come before the news that it began. A connection that broke after that is still an answer.
             let head = tap.as_ref().and_then(|t| {
                 t.finish(reply.is_ok());
                 t.head()
             });
             match head {
-                Some((r, true)) => answer(vm, call, Ok(r), blind, None),
+                Some((r, true)) => answer(vm, call, Ok(r), (blind, strict), None),
                 Some((r, false)) => {
                     w.waiting.borrow_mut().insert(id, Waiting::Body { tap: tap.unwrap(), ask: None });
-                    answer(vm, call, Ok(r), blind, Some(id))
+                    answer(vm, call, Ok(r), (blind, strict), Some(id))
                 }
-                None => answer(vm, call, reply, blind, None),
+                None => answer(vm, call, reply, (blind, strict), None),
             }
         }
         Waiting::Body { tap, ask } => {
@@ -282,7 +249,11 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
             w.waiting.borrow_mut().insert(id, Waiting::Body { tap, ask });
             serve(vm, id)
         }
-        Waiting::Line { .. } => Ok(()),
+        // Only a refusal comes this way.
+        Waiting::Socket { call, hand } => {
+            let size = hand.0.outbox.size();
+            tell(vm, call, News::Closed { code: 1006, reason: String::new(), clean: false }, size)
+        }
     }
 }
 
@@ -290,11 +261,22 @@ pub(crate) fn deliver(vm: &mut Vm, id: u64, reply: Reply) -> R<()> {
 pub(crate) fn flowed(vm: &mut Vm, id: u64) -> R<()> {
     let w = world(vm);
     let mut all = w.waiting.borrow_mut();
-    let Some(Waiting::Js { call, blind, tap: Some(tap) }) = all.get(&id) else {
+    if let Some(Waiting::Socket { call, hand }) = all.get(&id) {
+        let Some((news, more)) = hand.take() else { return Ok(()) };
+        let (call, size) = (*call, hand.0.outbox.size());
+        if let News::Closed { .. } = news {
+            all.remove(&id);
+        } else if more {
+            w.timers.borrow_mut().flow(id);
+        }
+        drop(all);
+        return tell(vm, call, news, size);
+    }
+    let Some(Waiting::Js { call, blind, strict, tap: Some(tap) }) = all.get(&id) else {
         drop(all);
         return serve(vm, id);
     };
-    let (call, blind) = (*call, *blind);
+    let (call, sight) = (*call, (*blind, *strict));
     let Some((r, done)) = tap.head() else { return Ok(()) };
     if let Some(Waiting::Js { tap: Some(tap), .. }) = all.remove(&id)
         && !done
@@ -302,7 +284,7 @@ pub(crate) fn flowed(vm: &mut Vm, id: u64) -> R<()> {
         all.insert(id, Waiting::Body { tap, ask: None });
     }
     drop(all);
-    answer(vm, call, Ok(r), blind, (!done).then_some(id))
+    answer(vm, call, Ok(r), sight, (!done).then_some(id))
 }
 
 /// Gives the script the bytes it waits for, if they came.
@@ -338,78 +320,98 @@ pub(crate) fn pull(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 
-/// `$.socket(function, address, protocols)`: opens a line for messages. The function gets `('open', protocol)`,
-/// `('message', data)` and at the end `('close', code, reason, clean)`.
+/// Whether a page would open a line that others could listen to, though nobody could listen to the page. One that comes from
+/// this computer may still talk to devices nearby, as in other browsers.
+fn overheard(secure: bool, site: &Url, to: &Url) -> bool {
+    secure && !matches!(&*site.scheme, "http" | "file") && !trustworthy(to)
+}
+
+/// `$.socket(function, address, protocols)` opens a WebSocket at an address with the scheme of HTTP and gives its number.
+/// `null` means that a secure page asked for a connection that others could listen to. The function gets `(0, protocol)`, then `(1, data)` for every message and at last `(2, code, reason, clean, unsent)`.
 pub(crate) fn socket(vm: &mut Vm, a: Args) -> R {
     let (call, url, list) = (a.at(vm, 0), arg_text(vm, &a, 1, "WebSocket")?, a.at(vm, 2));
     let protocols = vm.iterate(list)?.into_iter().map(|v| vm.to_text(v)).collect::<R<Vec<_>>>()?;
     let w = world(vm);
+    let url = Url::parse(&url);
+    // The host knows who made a page without an address of its own, so `about:blank` and `blob:` can't get around this.
+    let (secure, site) = (w.host.borrow().secure(), w.host.borrow().site());
+    if url.as_ref().is_some_and(|u| overheard(secure, &site, u)) {
+        return Ok(Value::NULL);
+    }
     let id = w.new_id();
-    // The first step of such a line is an HTTP request.
-    let url = url.strip_prefix("ws").and_then(|rest| Url::parse(&format!("http{rest}")));
-    let socket = url.and_then(|u| w.host.borrow_mut().socket(id, u, protocols));
-    match socket {
-        Some(socket) => _ = w.waiting.borrow_mut().insert(id, Waiting::Line { call, socket }),
-        None => {
-            let args = vec![vm.string("close"), Value::int(1006), vm.string(""), Value::FALSE];
-            w.timers.borrow_mut().queue(call, args);
-        }
+    let wire = Wire::new(id, w.inbox());
+    w.waiting.borrow_mut().insert(id, Waiting::Socket { call, hand: Handset(wire.clone()) });
+    match url {
+        Some(url) => w.host.borrow_mut().socket(Socket { id, url, protocols, wire }),
+        None => w.timers.borrow_mut().reply(id, Err("the address is wrong".into())),
     }
     Ok(Value::num(id as f64))
 }
 
-/// `$.say(id, data)` sends a text or bytes, and `$.say(id, null, code, reason)` closes the line.
-pub(crate) fn say(vm: &mut Vm, a: Args) -> R {
-    let (id, data, code, reason) = (a.at(vm, 0), a.at(vm, 1), a.at(vm, 2), arg_opt(vm, &a, 3)?);
+fn tell(vm: &mut Vm, call: Value, news: News, size: usize) -> R<()> {
+    let args = match news {
+        News::Open { protocol } => vec![Value::int(0), vm.string(protocol)],
+        News::Text(s) => vec![Value::int(1), vm.string(s)],
+        News::Binary(b) => vec![Value::int(1), vm.array_buffer(b).into()],
+        News::Closed { code, reason, clean } => vec![Value::int(2), Value::int(code as i32), vm.string(reason), Value::bool(clean), Value::num(size as f64)],
+    };
+    enter(vm, |vm| vm.call(call, Value::UNDEFINED, &args).map(drop))
+}
+
+fn wire(vm: &mut Vm, a: &Args) -> R<Option<std::sync::Arc<Wire>>> {
+    let id = a.at(vm, 0);
     let id = vm.to_number(id)? as u64;
-    let bytes = data.as_obj().and_then(|o| vm.bytes(o)).map(<[u8]>::to_vec);
-    let text = if data.is_null() || bytes.is_some() { None } else { Some(vm.to_text(data)?) };
-    let w = world(vm);
-    if let Some(Waiting::Line { socket, .. }) = w.waiting.borrow().get(&id) {
-        match (bytes, text) {
-            (Some(b), _) => socket.binary(b),
-            (_, Some(s)) => socket.text(s),
-            _ => socket.close(code.as_num().map(|c| c as u16), &reason.unwrap_or_default()),
-        }
+    Ok(match world(vm).waiting.borrow().get(&id) {
+        Some(Waiting::Socket { hand, .. }) => Some(hand.0.clone()),
+        _ => None,
+    })
+}
+
+/// `$.socketSend(number, text or bytes)`. Returns `false` when too much waits already.
+pub(crate) fn socket_send(vm: &mut Vm, a: Args) -> R {
+    let Some(w) = wire(vm, &a)? else { return Ok(Value::bool(true)) };
+    let data = a.at(vm, 1);
+    let done = match data.as_obj().and_then(|o| vm.bytes(o)) {
+        Some(b) => w.outbox.binary(b),
+        None => w.outbox.text(&vm.to_text(data)?),
+    };
+    Ok(Value::bool(done))
+}
+
+/// `$.socketClose(number, code, reason)`.
+pub(crate) fn socket_close(vm: &mut Vm, a: Args) -> R {
+    let (code, reason) = (a.at(vm, 1), arg_text(vm, &a, 2, "close")?);
+    let code = if code.is_undefined() { None } else { Some(vm.to_number(code)? as u16) };
+    if let Some(w) = wire(vm, &a)? {
+        w.outbox.close(code, &reason);
     }
     Ok(Value::UNDEFINED)
 }
 
-pub(crate) fn hear(vm: &mut Vm, id: u64, heard: Heard) -> R<()> {
-    let w = world(vm);
-    let Some(call) = w.waiting.borrow().get(&id).and_then(Waiting::value) else { return Ok(()) };
-    let args = match heard {
-        Heard::Open(protocol) => vec![vm.string("open"), vm.string(protocol)],
-        Heard::Text(s) => vec![vm.string("message"), vm.string(s)],
-        Heard::Binary(b) => vec![vm.string("message"), vm.array_buffer(b).into()],
-        Heard::Closed { code, reason, clean } => vec![vm.string("close"), Value::int(code as i32), vm.string(reason), clean.into()],
-    };
-    let r = enter(vm, |vm| vm.call(call, Value::UNDEFINED, &args).map(drop));
-    // The function lives in the table of lines, so the line leaves it only after the last call.
-    if vm.to_text(args[0])? == "close" {
-        w.waiting.borrow_mut().remove(&id);
-    }
-    r
+/// `$.socketSize(number)`: how many bytes have not gone out.
+pub(crate) fn socket_size(vm: &mut Vm, a: Args) -> R {
+    Ok(Value::num(wire(vm, &a)?.map_or(0, |w| w.outbox.size()) as f64))
 }
 
 /// `rest`: the number to ask for the content with, when it isn't in the answer.
-fn answer(vm: &mut Vm, call: Value, reply: Reply, blind: bool, rest: Option<u64>) -> R<()> {
+fn answer(vm: &mut Vm, call: Value, reply: Reply, (blind, strict): (bool, bool), rest: Option<u64>) -> R<()> {
     // Liczy się adres po przekierowaniach.
     let cross = reply.as_ref().is_ok_and(|r| is_cross(&world(vm), &r.url));
     let args = match reply {
         Err(e) => {
             world(vm).print("error", &format!("fetch: {e}"));
-            vec![vm.string(e)]
+            let last = Value::bool(e == REFUSED);
+            vec![vm.string(e), last]
         }
         Ok(_) if blind && cross => {
             let (url, headers, body) = (vm.string(""), vm.array(vec![]), vm.array_buffer(vec![]));
             vec![Value::NULL, Value::ZERO, url, headers.into(), body.into(), vm.string("opaque")]
         }
         Ok(r) => {
-            let extra = r.header("access-control-expose-headers").unwrap_or_default().to_ascii_lowercase();
+            let extra = listed(&r.headers, "access-control-expose-headers").unwrap_or_default();
             let shown = |k: &str| {
                 let k = k.to_ascii_lowercase();
-                k != "set-cookie" && k != "set-cookie2" && (!cross || EXPOSED.contains(&&*k) || extra.split(',').any(|e| e.trim() == k || e.trim() == "*"))
+                k != "set-cookie" && k != "set-cookie2" && (!cross || EXPOSED.contains(&&*k) || extra.iter().any(|e| e.eq_ignore_ascii_case(&k) || e == "*" && !strict))
             };
             let mut list = Vec::new();
             for (k, v) in r.headers.iter().filter(|h| shown(&h.0)) {
@@ -424,6 +426,23 @@ fn answer(vm: &mut Vm, call: Value, reply: Reply, blind: bool, rest: Option<u64>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lines_that_others_could_hear() {
+        let u = |s: &str| super::Url::parse(s).unwrap();
+        for (secure, site, to, bad) in [
+            (true, "https://a.pl/", "http://b.pl/", true),
+            (true, "https://a.pl/", "https://b.pl/", false),
+            (true, "https://a.pl/", "http://localhost:1/", false),
+            // This one hides its server.
+            (true, "null:1", "http://b.pl/", true),
+            (true, "http://localhost:1/", "http://192.168.1.5/", false),
+            (true, "file:///a.html", "http://192.168.1.5/", false),
+            (false, "http://a.pl/", "http://b.pl/", false),
+        ] {
+            assert_eq!(super::overheard(secure, &u(site), &u(to)), bad, "{site} {to}");
+        }
+    }
+
     #[test]
     fn base64() {
         assert_eq!(super::base64(b"SGVs bG8=").unwrap(), b"Hello");
