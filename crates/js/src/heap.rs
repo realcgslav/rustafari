@@ -419,6 +419,8 @@ pub struct Heap {
     pub(crate) pool: Option<Member>,
     /// The countdown to a check of time and memory. When the collector has something to do, it becomes zero.
     pub fuel: i32,
+    /// What the host wants to do during long work, see `Vm::set_pause`.
+    pub pause: Option<fn() -> bool>,
     /// Changes when an object that is a prototype changes the layout of its fields.
     pub proto_epoch: u32,
     pub gc_count: u32,
@@ -463,6 +465,7 @@ impl Heap {
             outside: Arc::default(),
             pool: None,
             fuel: 0,
+            pause: None,
             proto_epoch: 1,
             gc_count: 0,
         };

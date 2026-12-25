@@ -231,7 +231,6 @@ pub struct Vm {
     /// Where the last interrupted script was.
     pub(crate) stopped: Trace,
     pub(crate) interrupt: Arc<AtomicBool>,
-    pub(crate) pause: Option<fn() -> bool>,
     pub(crate) handles: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) weak: Rc<std::cell::RefCell<HandleSlab>>,
     pub(crate) rejections: Vec<ObjId>,
@@ -256,6 +255,9 @@ pub struct Vm {
 }
 
 const FUEL: i32 = 5_000;
+/// A native function may take a hundred times longer than a turn of a loop, and one that asks the page about
+/// its styles 50 µs. A hundred of them in a row is as much as whoever waits outside should wait for.
+const NATIVE_FUEL: i32 = FUEL / 100;
 pub(crate) const MAX_FRAMES: usize = 9_000;
 const MAX_STACK: usize = 1 << 20;
 /// What a 16-bit register number can reach. The fast loop sees a frame as an array of exactly this many values, so no
@@ -582,6 +584,7 @@ impl Vm {
         new_target: Value,
     ) -> JsResult {
         self.guard()?;
+        self.heap.fuel -= NATIVE_FUEL;
         let (top, old_realm, mark) = (self.top, self.realm, self.heap.temp.len());
         self.top = at + 2 + argc;
         self.realm = realm as usize;
@@ -771,7 +774,7 @@ impl Vm {
         self.heap.fuel = self.heap.fuel.max(if self.gc_stress { 5 } else { FUEL });
         // The time the host takes for itself is not the script's fault.
         if let Some(began) = self.deadline.map(|_| Instant::now())
-            && self.pause.is_some_and(|f| f())
+            && self.heap.pause.is_some_and(|f| f())
         {
             self.deadline = self.deadline.map(|d| d + began.elapsed());
         }
