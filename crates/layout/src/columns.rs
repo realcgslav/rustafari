@@ -195,6 +195,8 @@ impl Layout<'_> {
             self.purge(id);
         }
         let nested = std::mem::replace(&mut self.flows.inside, true);
+        // A box in one piece, such as a button, has columns of its own in the middle of the columns around it.
+        let around = if nested { None } else { Some(std::mem::take(&mut self.flows.strips)) };
         let cut = std::mem::replace(&mut self.flows.cut, true);
         let span = self.flows.span.replace(width);
         let mut own = Floats::default();
@@ -245,7 +247,9 @@ impl Layout<'_> {
             for f in root..self.flows.list.len() {
                 self.column_rules(f);
             }
-            self.flows.strips.clear();
+        }
+        if let Some(strips) = around {
+            self.flows.strips = strips;
         }
         tall
     }

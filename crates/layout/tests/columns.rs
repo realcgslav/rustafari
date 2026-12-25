@@ -143,3 +143,18 @@ fn forced_breaks_around_columns_in_columns() {
     check(html, "o", &[[0., 0., 30.]]);
     check(html, "i", &[[200., 0., 30.]]);
 }
+
+/// A button in one piece has columns of its own, and those of the list before it stay.
+#[test]
+fn columns_in_a_button_after_other_columns() {
+    let html = "<div style='columns:2;column-gap:0;width:200px;line-height:10px'><div style='columns:2;column-gap:0'><p id=a>a<p id=b>b</div><button style='columns:2;height:4px;padding:0;border:0'></button></div>";
+    check(html, "a", &[[0., 0., 10.]]);
+    check(html, "b", &[[50., 0., 10.]]);
+}
+
+/// An inline box isn't transformed. Looking for its place in the columns used to end the program.
+#[test]
+fn positioned_in_a_transformed_inline_box() {
+    let html = "<div style='columns:2'>some words <b style='position:relative;transform:translate(3px)'>a<i id=x style='position:absolute;width:10px;height:10px'></i></b></div>";
+    assert_eq!(parts(html, "x").len(), 1);
+}

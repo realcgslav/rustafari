@@ -1145,7 +1145,8 @@ impl Layout<'_> {
             at = self.next_port(at)?;
         }
         let end = self.place(p.id, at, x + left, (p.corner.0 + shift.0, p.corner.1 + shift.1), 0.0)?;
-        if self.tree.boxes[job.id].style.transformed() {
+        // An inline box isn't transformed, and has no place of its own in the columns.
+        if self.tree.boxes[job.id].style.transformed() && self.tree.boxes[job.id].kind != Kind::Inline {
             let from = self.point(job.flow, At { y: start.y - self.tree.boxes[job.id].border.top, ..start });
             for port in at.port..=end.port {
                 let to = self.point(job.flow, At { port, y: 0.0 });

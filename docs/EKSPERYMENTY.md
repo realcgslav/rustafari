@@ -2921,6 +2921,8 @@ A seventh came with this work: a `<td>` in a grid became `display: block`. Items
 
 Two more, both on main too: a list marker inside a box hidden by `line-clamp` came back when that box was laid out after being hidden, and a box moved by `top: 10%` spoiled the last baseline of what it is in, because the way back from its place counted the percentage from an unknown height. The shift is now noted, only for boxes moved by a percentage.
 
+And two in columns, on main too. A button with columns of its own, inside other columns, made the lists of columns next to it lose theirs. And `transform` on an inline element in columns with something positioned in it ended the program.
+
 The pixel test used to compare the list only after a change inside an element. Now it does so after changes of colours alone too, and that showed a fault that main has too: a `<body>` that got its first background between the plan of the list and its commands left the page white.
 
 **The first whole layout** of the same article (saved without scripts and pictures, loaded four times): 12.71 to 12.84 billion instructions before, 11.13 to 11.14 after, for the whole program, so 12.5 % fewer.
