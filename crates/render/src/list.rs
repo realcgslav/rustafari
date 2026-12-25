@@ -377,8 +377,8 @@ pub(crate) struct Builder<'a> {
     page: Id,
     /// Pozycjonowane części tabel ze wspólnymi krawędziami. Ich tło zakrywa linie, więc trzeba je tam powtórzyć.
     ruled: HashMap<Id, Id>,
-    /// Przewijane pudełka, których suwaki czekają na koniec bieżącego kontekstu.
-    late: Vec<Id>,
+    /// Scrolled boxes whose bars wait, each with the element after which its bar is painted.
+    late: Vec<(Id, Id)>,
     /// Przycinanie pudełek w układzie kolumn, osobne dla każdej części. Klucz to obszar pierwszej.
     sliced: HashMap<u32, Slices>,
     /// Czy któryś z przodków jest obszarem odniesienia dla `position: fixed`, i elementy, których to dotyczy.
@@ -1346,8 +1346,12 @@ impl<'a> Builder<'a> {
             self.flow(id);
             for &(_, c) in &above[split..] {
                 self.stacked(c);
+                while let Some(i) = self.late[late..].iter().position(|l| l.0 == c) {
+                    let (_, bars) = self.late.remove(late + i);
+                    self.thumbs(bars);
+                }
             }
-            for c in self.late.split_off(late) {
+            for (_, c) in self.late.split_off(late) {
                 self.thumbs(c);
             }
         }
@@ -1403,7 +1407,7 @@ impl<'a> Builder<'a> {
         self.turned(plane, |b| b.flow(id));
         some(self, &list[under..]);
         let late = self.late.split_off(late);
-        self.turned(plane, |b| late.into_iter().for_each(|c| b.thumbs(c)));
+        self.turned(plane, |b| late.into_iter().for_each(|c| b.thumbs(c.1)));
     }
 
     /// Maluje na podanej płaszczyźnie. `None` oznacza zasłonięty tył.
@@ -1466,8 +1470,16 @@ impl<'a> Builder<'a> {
         if id == self.page || !(scrolls(s.overflow_x) || scrolls(s.overflow_y)) {
             return;
         }
-        // Elementy malowane osobno zakryłyby suwak, więc czeka on wtedy na koniec kontekstu.
-        if self.holds[id].0 { self.late.push(id) } else { self.thumbs(id) }
+        // The elements inside that are painted later would cover the bar, so it waits for the last of them, as in Chrome.
+        // What lies over the whole box, such as an open menu, covers the bar too.
+        let mut inside = Vec::new();
+        if self.holds[id].0 {
+            self.collect(id, &mut inside);
+        }
+        match inside.into_iter().filter(|c| c.0 >= 0).max_by_key(|c| c.0) {
+            Some((_, last)) => self.late.push((last, id)),
+            None => self.thumbs(id),
+        }
     }
 
     fn blocks(&mut self, id: Id) {
