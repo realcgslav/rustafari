@@ -1607,7 +1607,7 @@ impl Host for Stage {
         if self.0.loaded() {
             return true;
         }
-        let ready = |p: &Page| p.waiting == 0 && !p.behind() && p.kids_done() && !p.films_awaited();
+        let ready = |p: &Page| !p.awaits() && !p.behind() && p.kids_done() && !p.films_awaited();
         // Backgrounds are ordered together with the paint commands, and `load` waits for them too.
         ready(&self.0) && {
             self.0.completed();

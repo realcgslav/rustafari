@@ -2694,7 +2694,7 @@ impl Browser {
     /// Whether the current tab has finished loading.
     pub fn idle(&self) -> bool {
         let t = self.tab();
-        let busy = t.page.as_ref().is_some_and(Page::fetching) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
+        let busy = t.page.as_ref().is_some_and(|p| p.fetching() || p.fills_in()) || t.due.is_some_and(|d| d < Instant::now() + BLINK / 4);
         // A page's timers and requests may never end, so we wait for them only a moment.
         self.running() == 0 && !t.loading() && t.pending.is_none() && (!busy || t.loaded.is_some_and(|l| l.elapsed() > 2 * REST))
     }

@@ -133,6 +133,8 @@ pub struct Page {
     images: HashMap<String, Option<Picture>>,
     /// Images with `loading=lazy` that are still far from the window.
     later: HashMap<String, Url>,
+    /// Those that are on their way. `load` doesn't wait for them, or a reader who scrolls would put it off again and again.
+    late: HashSet<String>,
     /// Boxes of those images, until the next layout.
     lazy: Option<Vec<Id>>,
     /// Where the page was when lazy images were last looked for.
@@ -318,7 +320,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -588,7 +590,7 @@ impl Page {
                 self.update(viewport, fonts, Some(loader));
             }
             let resting = self.settling(SETTLE);
-            let quiet = !self.fetching() && !self.films_opening() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
+            let quiet = !self.fetching() && !self.fills_in() && !self.films_opening() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.behind() && !self.kids_behind() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
                 return quiet && wait.is_none() && self.moves_in().is_none() && !self.has_workers();
@@ -667,6 +669,7 @@ impl Page {
                 self.fill(slot, &css, &url, Some(loader));
             }
             Done::Image { url, image, foreign } => {
+                self.late.remove(&url);
                 if foreign {
                     self.foreign.insert(url.clone());
                 } else {
@@ -751,7 +754,7 @@ impl Page {
     }
 
     pub fn loading(&self) -> bool {
-        self.waiting > 0 || self.scripts_loading() || !self.kids_done() || self.films_awaited()
+        self.awaits() || self.scripts_loading() || !self.kids_done() || self.films_awaited()
     }
 
     /// Numer nawigacji, z której powstała strona.
@@ -762,6 +765,7 @@ impl Page {
     /// Przestaje czekać na wyniki, które już nie przyjdą. Obrazy powstają odtąd przy rysowaniu.
     pub fn detach(&mut self) {
         self.waiting = 0;
+        self.late.clear();
         self.decoding.clear();
     }
 
@@ -920,6 +924,16 @@ impl Page {
         }
     }
 
+    /// Whether something that `load` waits for is still on its way.
+    pub(crate) fn awaits(&self) -> bool {
+        self.waiting > self.late.len()
+    }
+
+    /// Whether pictures with `loading=lazy` are on their way, here or in a frame.
+    pub fn fills_in(&self) -> bool {
+        !self.late.is_empty() || self.any_nook(|p| !p.late.is_empty())
+    }
+
     /// Orders an image that the layout uses.
     fn want(&mut self, key: String, url: Url, loader: &Loader) {
         self.waiting += 1;
@@ -960,6 +974,7 @@ impl Page {
         let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| self.assumed.get(k).is_some_and(|a| a.keys().any(|n| close.contains(n)))).collect();
         for (key, url) in ready {
             if !self.images.contains_key(&key) {
+                self.late.insert(key.clone());
                 self.want(key, url, loader);
             }
         }
