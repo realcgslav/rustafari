@@ -4,6 +4,7 @@ use crate::page::nobody;
 use crate::{
     download::{Download, is_attachment, is_html, is_shown},
     lookahead::{Ahead, Lookahead},
+    page::paper::{self, Opened},
 };
 use image::{ImageDecoder, metadata::Orientation};
 use rf_dom::NodeId;
@@ -60,7 +61,8 @@ impl Inbox {
 }
 
 pub enum Done {
-    Document(Result<Response, String>),
+    /// The second part is there when it is a PDF file.
+    Document(Result<Response, String>, Option<Opened>),
     /// Arkusz dla miejsca `slot`. Błąd daje pusty arkusz.
     /// `foreign`: from another server, which hasn't let scripts read it.
     Sheet { slot: u32, url: Url, css: String, ok: bool, foreign: bool },
@@ -80,6 +82,8 @@ pub enum Done {
     FontsLate,
     /// Something is new about a film or a sound: a picture, its length, its end.
     Media(NodeId),
+    /// Pictures or text of a PDF file.
+    Paper,
     /// A worker left mail for some page of the tab, so its scripts have something to do.
     Mail,
 }
@@ -626,7 +630,7 @@ impl Shared {
         if nested {
             // Ramka dowiaduje się, że nie ma nic do pokazania.
             let r = Response { url: url.clone(), status: 204, headers: vec![], body: Arc::default() };
-            let _ = self.tx.send(Event::new(page, Done::Document(Ok(r))));
+            let _ = self.tx.send(Event::new(page, Done::Document(Ok(r), None)));
         }
         (self.wake)();
         (d, Sink::File(sink))
@@ -696,7 +700,8 @@ impl Shared {
                     d.finish(r.map(drop));
                     return None;
                 }
-                Done::Document(r)
+                let paper = paper::open(&r);
+                Done::Document(r, paper)
             }
             Job::Save(request, d) => {
                 let r = self.client.save(request, &cancel, &mut |url, status, headers| (status < 400).then(|| Sink::File(d.begin(url, headers))));

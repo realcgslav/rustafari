@@ -2031,7 +2031,7 @@ impl<'a> Builder<'a> {
         for &d in &lines {
             self.paint_decoration(d, (line_box, line, frag), clip, y, decoration::UNDERLINE | decoration::OVERLINE, None);
         }
-        if ink.a > 0 {
+        if ink.a > 0 || s.selectable {
             self.push_inked(clip, owner, text(ink, 0.0, 0.0, 0.0));
         }
         if s.rare.text_stroke > 0.0 {

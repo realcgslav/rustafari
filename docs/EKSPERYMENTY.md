@@ -3067,7 +3067,65 @@ Now the check gets to its end and shows the box for a person to click. We didn't
 
 **YouTube's minute is another matter.** Its check loads the same files here as in Chromium, starts, leaves the same objects on the page and reports no error. Still the server sends 60 s of a film and no more, before and after the changes above. So what is left is what the check finds and how the server judges it. We don't take the check apart to please it. Members and interfaces that Chromium has and we don't are being added for all pages, and the film gets tried again after that. Headless Chromium was no use for comparison: its film stopped at the fourth second.
 
-## 130. What portals left open keep in memory, and helpers that came too late
+## 130. PDF files in a tab
+
+Until now a PDF was only saved to disk. Now it opens in the tab: pages under each other, text to select, find and copy, links, zoom, and saving.
+
+**What others went through.** *pdf.js* turns the fonts of a file into web fonts, and the sanitizer of the browser refuses some of them (its issues 10665, 11955 and 14843, Firefox bugs 1146106 and 1252420). We draw outlines straight by the number of the letter, so there is nothing to convert. *PDFium* has a long history of memory errors that a file from a stranger could use (CVE-2017-5108, CVE-2017-5127, CVE-2019-5820). *MuPDF* is under the AGPL, which our licence can't take. `lopdf` is an editor and draws nothing. `pdf-writer` and `krilla` only write.
+
+**Our own, or a crate.** The painter, the page, the text over the picture and everything around them are ours. The file is taken apart by `hayro-interpret` (Apache-2.0 or MIT, 2026): it reads the objects, the fonts and the content of a page, and calls our painter for every path, letter and picture. This is more than a parser, so it is a decision to look at once more: the `hayro` crates are 66 thousand lines, 23 new packages in the lock file with what they need. Reading fonts of four kinds, CMaps, JBIG2, CCITT, JPEG 2000 and encryption ourselves would be about as much again, without the 1500 files on which they are tested. The renderer of the same project isn't used.
+
+Our side is about 2700 lines with the unit tests in them: 2146 for reading and painting, 581 for the page.
+
+**A closed process.** The file is read and painted in a process of its own, the same program started once more in the sandbox of the film decoder: no files, no network, no other programs. Where there is no sandbox, no PDF opens. It gets 20 seconds for an answer, then it is ended and started again, and it leaves by itself after 20 seconds without a question. JavaScript, starting of programs, sending of forms and links to other files are thrown away inside it. Of links only `http`, `https`, `mailto` and places in the same file are left.
+
+**The page is an ordinary page.** Every sheet is a `<section>` with a `<canvas>` and transparent text over it, so scrolling, going back, `#page=3`, selection and the search bar are those of all pages. Only sheets near the window are drawn. A sheet that would be larger than 4 million pixels when enlarged gets a rough picture and a sharp one of the part in the window.
+
+**1111 files from the tests of pdf.js**, first pages, none of them in this repository:
+
+| | files |
+|---|---:|
+| ended with a crash | 0 |
+| refused as damaged (most are damaged on purpose) | 10 |
+| refused for a password | 9 |
+| no picture within 20 seconds (`issue16263`) | 1 |
+
+The reading process takes 14 MB in the middle case at its peak, 23 MB in 95 of 100, and 216 MB at worst. The files in `tests/files.rs` are our own, damaged ones among them. Of 1500 damaged copies of the pdf.js files 890 still opened and were painted, and no process ended.
+
+**Next to Chromium.** 1045 of the first pages could be compared (others are wider than its window, or didn't open). The mean difference of 255, after a blur over 8 pixels that hides how letters are smoothed:
+
+| difference | files |
+|---|---:|
+| under 0.5 | 524 |
+| 0.5 to 2 | 295 |
+| 2 to 5 | 149 |
+| over 5 | 77 |
+
+Chromium got under two seconds for a page, and 21 pages were taken once more with 4.5 seconds because it seemed not to be ready. Five of them then came close and are counted so. About ten others it never showed at all, and two open its print dialog. In other files it puts the page in another place, or shows its own marks on form fields. So the last row is not a count of our mistakes, but some of them are: they are in the list of what is missing. The rest of the row wasn't looked at file by file.
+
+**Fonts that others forgive.** Two files lost letters. In one, a bank statement, the letters of the font lie in another order than their numbers, and `skrifa` refuses every letter whose end is before its start. In the other the size of the numbers in that table is written with its bytes swapped. Such a font is now put in order once (`mend.rs`) and read again. The differences to Chromium went from 6.1 to 1.0 and from 8.9 to 1.0.
+
+**A thousand pages.** The first version laid out the text of the whole file as soon as somebody searched in it. With 1000 pages of 55 lines the browser went to 580 MB and 89% of a core. Now the search goes through plain text, and only pages near the window have text that is laid out: 48 MB for the same search, 59 MB after stepping through 81,533 matches. The word on page 701 is found after about 5 seconds on a busy computer.
+
+**The way back.** Going back to a PDF, or loading it again, always led to its start. The first layout ran before the page knew the width of the window, so its sheets were a few pixels high, and the place in the history was cut to that height. The test of the way back in the same file had not shown it. Now the first layout is right, and there is one less.
+
+**What it costs.** Release builds of `main` and of this work by turns, `--drive`, a small local page, the middle of five:
+
+| | `main` | first version | now |
+|---|---:|---:|---:|
+| program on disk | 32.4 MB | 40.0 MB | 38.7 MB |
+| memory (PSS) without a PDF | 23.9 MB | 25.1 MB | 23.7 MB |
+| instructions to start and show the page | 44.7 M | 45.0 M | 45.1 M |
+
+The first version took 1.2 MB from everybody, also from those who never open a PDF. The code itself isn't loaded until it is needed, but the crates have large tables of pointers, and the loader of the system has to fill in every one of them at start: 0.4 MB of tables and 0.5 MB of records that say where. Now these records are packed (`-z pack-relative-relocs` in `crates/shell/build.rs`). In a test build they went from 1.4 MB to 23 kB, those of the rest of the browser too, so this would help without any PDF as well. Such a program needs glibc 2.36, from 2022. The tables themselves are still filled in.
+
+The disk is where it does cost: 6.3 MB, a fifth more.
+
+With a PDF of 14 pages open (`tracemonkey.pdf`) the browser takes 34.5 MB and the reading process 18 MB more, until it leaves after 20 seconds. Enlarged three times and scrolled to the end it is 56 MB.
+
+**What is missing.** Forms can't be filled in, and fields and notes without a picture of their own aren't shown. Knockout groups are painted as ordinary ones. Chinese, Japanese and Korean fonts that aren't in the file are replaced badly. A replaced font isn't squeezed to the widths in the file. Brotli with predictors, which is not in the standard yet, doesn't open. The search doesn't see a phrase that goes on in the next line. The whole file is loaded before the first page shows. Select all works on files up to 100 pages. Vertical text and text from right to left are painted, but selecting them is rough.
+
+## 131. What portals left open keep in memory, and helpers that came too late
 
 **Question.** gazeta.pl and onet.pl took 390 to 480 MB after ten minutes, and wp.pl kept growing. Is that bad, and whose memory is it?
 
