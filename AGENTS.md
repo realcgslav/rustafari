@@ -42,6 +42,7 @@ The project is built in the open: https://github.com/realcgslav/rustafari
 - The README always describes the actual state: what works, what is missing, and measured numbers, including the weak ones.
 - An agent in a separate worktree commits on its own branch. The main session merges and pushes.
 - Every worktree builds in its own `target/build-dir` (set by `.cargo/config.toml`). In a new worktree start with `tools/zasiew.sh`: it takes over the built dependencies from the main directory.
+- Cargo never deletes old builds: `tools/tidy.py` does it for all worktrees. Run it at the end of a longer piece of work, and remove your own test programs and copies of sources from `target/`.
 - Check layout and WPT with `--profile pomiar`. Use `--release` (LTO, several minutes) only for the final time and memory measurements. When working in parallel, pass `-j 6`.
 - Before a commit, check the exit code of `cargo` itself, not of a command after a pipe.
 
