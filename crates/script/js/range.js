@@ -521,12 +521,11 @@
     }
   }
   class XMLSerializer { serializeToString(n) { return $.xml(node(n, 'serializeToString')); } }
-  class XPathResult {}
 
   const show = (v) => v === undefined ? 0xFFFFFFFF : v >>> 0;
-  $.brand(AbstractRange, StaticRange, Range, Selection, Highlight, HighlightRegistry, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult);
+  $.brand(AbstractRange, StaticRange, Range, Selection, Highlight, HighlightRegistry, TreeWalker, NodeIterator, DOMParser, XMLSerializer);
   return {
-    Range, StaticRange, Selection, Highlight, HighlightRegistry, highlights: new HighlightRegistry($), NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, XPathResult, moved, selection: new Selection($),
+    Range, StaticRange, Selection, Highlight, HighlightRegistry, highlights: new HighlightRegistry($), NodeFilter, TreeWalker, NodeIterator, DOMParser, XMLSerializer, moved, selection: new Selection($),
     createRange: (doc) => { const r = new Range(); set(r, doc, 0, doc, 0); return r; },
     createTreeWalker: (doc, root, what, f) => new TreeWalker($, node(root, 'createTreeWalker'), show(what), f),
     createNodeIterator: (doc, root, what, f) => new NodeIterator($, node(root, 'createNodeIterator'), show(what), f)

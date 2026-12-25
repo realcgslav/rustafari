@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang=pl-PL><body><div id=a class="box one" title=T><p>first <b>bold</b></p><p lang=en>second</p><!-- note --></div><ul id=l><li>1</li><li>2</li><li class=x>3</li><li>4</li></ul><svg id=s><path id=q /></svg><p id=z>Zażółć  gęślą</p>
+<script>
+const at = (e, n = document) => { const r = document.evaluate(e, n, null, 7, null); return Array.from({ length: r.snapshotLength }, (_, i) => r.snapshotItem(i)); };
+const ids = (e, n) => at(e, n).map((x) => x.nodeType === 2 ? '@' + x.name : x.id || x.nodeName).join();
+const val = (e, n = document) => { const r = document.evaluate(e, n, null, XPathResult.ANY_TYPE, null); return [r.numberValue, r.stringValue, r.booleanValue][r.resultType - 1]; };
+const $v = (e, n = document) => { const r = document.evaluate(e, n, null, 0, null); return r.resultType === 1 ? r.numberValue : r.resultType === 2 ? r.stringValue : r.booleanValue; };
+check('names', ids('/html/body/*[@id]'), 'a,l,s,z');
+check('everything', ids('//*[@id]'), 'a,l,s,q,z');
+check('html is not case-sensitive', ids('//DIV'), 'a');
+check('foreign elements need a namespace', [ids('//svg'), ids("//*[local-name()='svg']"), document.evaluate('//s:path', document, (p) => 'http://www.w3.org/2000/svg', 9, null).singleNodeValue.id], ['', 's', 'q']);
+check('position', [at('//li[2]')[0].textContent, at('//li[last()]')[0].textContent, at('//li[position() > 2]').length, at('(//p)[2]')[0].textContent, at('//p[1]').length], ['2', '4', 2, 'second', 2]);
+check('axes', [at("//li[@class='x']/preceding-sibling::li[1]")[0].textContent, at("//li[@class='x']/following-sibling::*").length, ids('//b/ancestor::*'), ids("id('q')/..")], ['2', 1, 'HTML,BODY,a,P', 's']);
+check('following and preceding', [at('//ul/following::*').map((n) => n.id || n.nodeName).slice(0, 3), ids('//ul/preceding::p'), ids('//li[1]/@class | //li[3]/@class')], [['s', 'q', 'z'], 'P,P', '@class']);
+check('text', [at('//b/text()')[0].data, at('//comment()').length, at("//p[contains(., 'bold')]").length, at("//p[text()='second']").length, at("//div[contains(concat(' ', normalize-space(@class), ' '), ' one ')]").length], ['bold', 1, 1, 1, 1]);
+check('functions', [$v('count(//li)'), $v('sum(//li)'), $v("substring('12345', 2, 3)"), $v("substring('12345', 1.5, 2.6)"), $v("substring-after('a=b=c', '=')"), $v("translate('bar', 'abc', 'AB')"), $v("string-length('żó')"), $v('round(-1.5)'), $v("normalize-space(id('z'))"), $v("starts-with('ab', 'a')")], [4, 10, '234', '234', 'b=c', 'BAr', 2, -1, 'Zażółć gęślą', true]);
+check('numbers', [$v('1 + 2 * 3 - -1'), $v('7 mod 4 div 2'), $v('string(1 div 0)'), $v("string(0.0000001)"), $v('string(100000000000000000000000)'), $v("number('x')").toString()], [8, 1.5, 'Infinity', '0.0000001', '100000000000000000000000', 'NaN']);
+check('comparing', [$v('//li = 3'), $v('//li != 3'), $v('//li > 4'), $v("//li = '2' and not(//li = '9')"), $v('1 < 2 = true()'), $v('//none = //li')], [true, true, false, true, true, false]);
+check('names that look like operators', [ids('//div/div | //*[@div or @title]'), $v('2*3')], ['a', 6]);
+check('language', at("//p[lang('pl')]").length + ' ' + at("//p[lang('en')]").length, '2 1');
+check('from a node', [ids('.//p', a).length, ids('p[2]', a), at('.', a)[0] === a, at('/', a)[0] === document], [3, 'P', true, true]);
+check('iterator', (() => { const r = document.evaluate('//li', document, null, 5, null); let n = 0, x; while ((x = r.iterateNext())) n += +x.textContent; return n; })(), 10);
+throws('changed meanwhile', () => { const r = document.evaluate('//li', document); r.iterateNext(); l.append(document.createElement('li')); check('stale', r.invalidIteratorState, true); r.iterateNext(); }, 'InvalidStateError');
+for (const e of ['', '//', 'a b', '//li[', 'foo()', '1 +', '@', "'open", 'count()', 'bad::a']) throws(`wrong: ${e}`, () => document.evaluate(e, document), 'SyntaxError');
+throws('unknown prefix', () => document.evaluate('//x:a', document), 'NamespaceError');
+throws('not nodes', () => document.evaluate('1', document, null, 7), 'TypeError');
+const xml = new DOMParser().parseFromString('<r xmlns:n="urn:n"><Item n="1"/><n:Item/><item/></r>', 'text/xml');
+check('xml', [xml.evaluate('count(//Item)', xml, null, 1).numberValue, xml.evaluate('//n:Item', xml, xml.createNSResolver(xml.documentElement), 9).singleNodeValue.localName, new XPathEvaluator().createExpression('string(//@n)').evaluate(xml, 2).stringValue], [1, 'Item', '1']);
+</script>
