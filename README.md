@@ -174,7 +174,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
 - scrolling a long Wikipedia article in a real window: 95% of the gaps between pictures are under 59 ms, in Chrome under about 20 ms (medians of 6 rounds on a fully loaded computer, 25 December 2026)
 - portals left open for ten minutes: gazeta.pl takes 480 MB and onet.pl 390 MB, and wp.pl still grows
-- Google Docs and Sheets don't open a document: a script of theirs runs into our limit of 10 s
+- Google Docs opens a document and saves what is typed, under a notice that the browser isn't supported. Google Sheets hasn't been tried since that was fixed
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
 - in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
