@@ -13,6 +13,7 @@ use std::{
     io::BufRead,
     rc::Rc,
     sync::{
+        Arc,
         atomic::Ordering,
         mpsc::{Receiver, RecvTimeoutError, channel, sync_channel},
     },
@@ -184,6 +185,15 @@ impl Driver {
         let (start, before) = (Instant::now(), system::cpu());
         let (fingers, moves) = channel();
         let waiting = self.browser.meanwhile.waiting.clone();
+        // A screen asks for the next picture also between two movements, and that wakes a browser busy with a script.
+        let (riding, asks) = (Arc::new(()), waiting.clone());
+        let over = Arc::downgrade(&riding);
+        std::thread::spawn(move || {
+            while over.strong_count() > 0 {
+                asks.store(true, Ordering::Relaxed);
+                std::thread::sleep(STEP);
+            }
+        });
         std::thread::spawn(move || {
             for i in 0..count {
                 let at = start + pace * i;
@@ -287,6 +297,7 @@ impl Driver {
             serve(&mut self.browser, list);
             self.browser.tick(Instant::now());
         }
+        drop(riding);
         rf_net::trace(None, || "ride over".into());
         self.browser.meanwhile.desk = None;
         let spent = system::cpu().zip(before).map_or(0.0, |(a, b)| a - b) / start.elapsed().as_secs_f32();
