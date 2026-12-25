@@ -5,7 +5,7 @@ use crate::tree::{Changes, Id, Kind, Tree, with_display};
 use rf_css::{
     Cascade, State, Style,
     selector::Pseudo,
-    style::Display,
+    style::{Content, Display},
 };
 use rf_dom::{Document, FastMap, NodeData, NodeId};
 use std::{
@@ -24,8 +24,8 @@ struct Tint<'a> {
     changes: &'a Changes,
     /// The boxes of elements and texts.
     boxes: FastMap<NodeId, Vec<Id>>,
-    /// Elements with generated content, whose boxes don't tell where they come from.
-    dressed: HashSet<NodeId>,
+    /// The boxes of generated content under its element.
+    dressed: FastMap<NodeId, Vec<Id>>,
     done: HashSet<NodeId>,
     fresh: Fresh,
 }
@@ -57,14 +57,16 @@ pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state
 }
 
 fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> Option<Fresh> {
-    let (mut boxes, mut dressed): (FastMap<NodeId, Vec<Id>>, _) = (FastMap::default(), HashSet::new());
+    let (mut boxes, mut dressed): (FastMap<NodeId, Vec<Id>>, FastMap<NodeId, Vec<Id>>) = Default::default();
     let parents = tree.parents();
     for (i, b) in tree.boxes.iter().enumerate() {
         match b.node {
             Some(n) => boxes.entry(n).or_default().push(i),
             None if b.style.content.is_some() => {
-                let above = std::iter::successors(Some(i), |&i| Some(parents[i]).filter(|&p| p != i));
-                dressed.extend(above.filter_map(|i| tree.boxes[i].node).next());
+                let mut above = std::iter::successors(Some(i), |&i| Some(parents[i]).filter(|&p| p != i));
+                if let Some(n) = above.find_map(|i| tree.boxes[i].node) {
+                    dressed.entry(n).or_default().push(i);
+                }
             }
             None => {}
         }
@@ -103,10 +105,10 @@ impl Tint<'_> {
         // Attributes of controls, pictures and the like decide about more than the style.
         let own = self.changes.nodes.contains(&n) || self.changes.deep.contains(&n);
         let special = doc.control(n).is_some() || doc.is_html(n, "details") || own && ids.iter().any(|&i| tree.boxes[i].kind == Kind::Replaced);
-        let generated = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::FirstLetter, Pseudo::FirstLine];
-        if special || self.dressed.contains(&n) || generated.into_iter().any(|p| self.cascade.pseudo(doc, n, p, &new, self.state).is_some()) {
+        if special || [Pseudo::Marker, Pseudo::FirstLetter, Pseudo::FirstLine].into_iter().any(|p| self.cascade.pseudo(doc, n, p, &new, self.state).is_some()) {
             return None;
         }
+        self.generated(n, &new)?;
         let mut passes = true;
         for &i in &ids {
             let old = &tree.boxes[i].style;
@@ -131,12 +133,31 @@ impl Tint<'_> {
         let mut between: Vec<Id> = ids.iter().flat_map(|&i| &tree.boxes[i].children).copied().collect();
         while let Some(i) = between.pop() {
             let b = &tree.boxes[i];
-            if b.node.is_none() {
+            if b.node.is_none() && b.style.content.is_none() {
                 self.change(i, Rc::new(Style { color: new.color, ..(*b.style).clone() }))?;
                 between.extend(&b.children);
             }
         }
         Some(())
+    }
+
+    /// `::before` and `::after`. Their boxes don't tell which of the two they come from, so when there are both, neither may change.
+    fn generated(&mut self, n: NodeId, own: &Rc<Style>) -> Option<()> {
+        let ids = self.dressed.get(&n).cloned().unwrap_or_default();
+        let mut new = Vec::new();
+        for which in [Pseudo::Before, Pseudo::After] {
+            let style = self.cascade.pseudo(self.doc, n, which, own, self.state);
+            new.extend(style.filter(|s| s.display != Display::None && s.content.as_deref().is_some_and(|c| *c != [Content::None])));
+        }
+        let fits = |s: &Rc<Style>, i: Id| *with_display(s, self.tree.boxes[i].style.display) == *self.tree.boxes[i].style;
+        // The text of an attribute isn't in the style.
+        if new.iter().any(|s| s.content.iter().flat_map(|c| c.iter()).any(|c| matches!(c, Content::Attr(_)))) {
+            return None;
+        }
+        match &new[..] {
+            [one] if !ids.is_empty() => ids.into_iter().try_for_each(|i| self.change(i, with_display(one, self.tree.boxes[i].style.display)).map(|_| ())),
+            all => (all.iter().all(|s| ids.iter().any(|&i| fits(s, i))) && ids.iter().all(|&i| all.iter().any(|s| fits(s, i)))).then_some(()),
+        }
     }
 
     /// Notes down the new style of a box. Returns whether what is inside inherits the same as before.

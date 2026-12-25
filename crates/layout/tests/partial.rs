@@ -67,6 +67,12 @@ fn colours_where_trees_are_not_joined() {
         assert_eq!(hover(&format!("{link} {more}"), text), Some(4), "{more}");
     }
     assert_eq!(hover(".r:hover b{background:red} p{writing-mode:vertical-rl}", "<div class=r><i id=x>x</i> <b>y</b></div><p>z"), Some(2));
+    // Generated content takes part, when it is clear which style is whose.
+    let vertical = "p+p{writing-mode:vertical-rl}";
+    assert_eq!(hover(&format!("a:hover{{color:red}} b{{color:blue}} a::after{{content:'!'}} {vertical}"), text), Some(4));
+    assert_eq!(hover(&format!("b:hover,a:hover b{{color:red}} a::after{{content:'!'}} a::before{{content:'?'}} {vertical}"), text), Some(2));
+    assert_eq!(hover(&format!("a:hover{{color:red}} a::after{{content:'!'}} a::before{{content:'?'}} {vertical}"), text), None);
+    assert_eq!(hover(&format!("a:hover::after{{font-size:30px}} a::after{{content:'!'}} {vertical}"), text), None);
     // What isn't a colour, or comes from the first line itself, takes a layout.
     for css in ["a:hover{font-size:20px} p+p{writing-mode:vertical-rl}", "a{color:inherit} a:hover{color:red} p::first-line{color:green}", "p:hover{color:red} p::first-line{background:lime}", "a:hover::before{content:'- '} p+p{writing-mode:vertical-rl}", "a:hover{display:none} p+p{writing-mode:vertical-rl}"] {
         assert_eq!(hover(css, text), None, "{css}");
