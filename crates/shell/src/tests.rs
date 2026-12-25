@@ -90,6 +90,32 @@ const INNER: &str = "<!doctype html><title>Wewnątrz</title><body style='margin:
 parent.postMessage([top === parent, self !== top, frameElement && frameElement.id, document.referrer.length > 0, document.cookie], '*');
 onmessage = (e) => e.source.postMessage('echo ' + e.data.a, '*');</script>";
 
+/// Things to write in, and a log of what the page hears.
+const EDITOR: &str = "<!doctype html><title>Editor</title><style>body { margin: 0; font: 20px/30px monospace } div[contenteditable] { width: 400px; outline: 0 } p { margin: 0 }</style>
+<div id=plain contenteditable></div><div id=rich contenteditable><p>one two</p><p>three <b>four</b></p></div><div id=list contenteditable><ul><li>a</li></ul></div>
+<script>const log = [];
+for (const kind of ['beforeinput', 'input', 'paste', 'copy']) addEventListener(kind, (e) => log.push(kind[0] + ':' + (e.inputType ?? e.clipboardData.getData('text')) + (e.getTargetRanges ? e.getTargetRanges().length : '')));
+const caret = () => { const s = getSelection(); return s.focusNode.nodeName + s.focusOffset; };
+</script>";
+/// Frames which try to write to the clipboard when clicked: from the same origin, from another one, and from another one with a permission.
+const GUARD: &str = "<!doctype html><title>Guard</title><style>body { margin: 0 } iframe { position: absolute; top: 0; width: 100px; height: 100px; border: 0 }</style>
+<iframe src='/writes?same' style='left:0'></iframe><iframe id=no style='left:100px'></iframe><iframe id=yes allow='clipboard-write' style='left:200px'></iframe>
+<button id=free style='position:absolute;top:200px'>open</button>
+<script>const log = []; let win;
+addEventListener('message', (e) => log.push(e.data));
+for (const f of [no, yes]) f.src = location.origin.replace('127.0.0.1', 'localhost') + '/writes?' + f.id;
+free.onclick = () => { win = [open('/dalej'), open('/dalej')]; };
+</script>";
+const WRITES: &str = "<!doctype html><body style='margin:0;height:100px'><script>
+const name = location.search.slice(1), tell = (what) => (v) => parent.postMessage(name + ' ' + what + ' ' + (v?.name ?? v ?? 'ok'), '*');
+oncopy = (e) => { e.clipboardData.setData('text', name + '!'); e.preventDefault(); };
+onclick = async () => {
+  await navigator.clipboard.writeText(name).then(tell('write'), tell('write'));
+  await navigator.clipboard.readText().then(tell('read'), tell('read'));
+  tell('command')(document.execCommand('copy'));
+  tell('state')((await navigator.permissions.query({ name: 'clipboard-write' })).state);
+};</script>";
+
 /// A canvas with pictures from the same and from another site.
 const CANVAS: &str = "<!doctype html><title>Płótno</title><body style='margin:0'>
 <canvas id=c width=200 height=100 style='position:absolute;left:0;top:0;width:400px'></canvas><canvas id=e></canvas>
@@ -141,7 +167,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if r.read_line(&mut line).unwrap_or(0) == 0 {
                         return;
                     }
-                    let (mut length, mut cookie) = (0, String::new());
+                    let (mut length, mut cookie, mut key) = (0, String::new(), String::new());
                     loop {
                         let mut h = String::new();
                         if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
@@ -153,11 +179,17 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         if let Some(v) = h.strip_prefix("Cookie:") {
                             cookie = v.trim().to_owned();
                         }
+                        if let Some(v) = h.strip_prefix("Sec-WebSocket-Key:") {
+                            key = v.trim().to_owned();
+                        }
                     }
                     let mut body = vec![0; length];
                     r.read_exact(&mut body).unwrap();
                     let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
                     seen.lock().unwrap().push(format!("{} {}", line.trim().trim_end_matches(" HTTP/1.1"), String::from_utf8_lossy(&body)).trim().to_owned());
+                    if path == "/line" {
+                        return echo(r, &key);
+                    }
                     if path == "/wolna" {
                         std::thread::sleep(Duration::from_millis(400));
                     }
@@ -171,6 +203,18 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/skrypty" => SCRIPTS.into(),
                         "/has" => HAS.into(),
                         "/ramki" => FRAMES.into(),
+                        "/guard" | "/guard-closed" => GUARD.into(),
+                        p if p.starts_with("/writes") => WRITES.into(),
+                        "/icons" => format!("<!doctype html><style>body {{ margin: 0; color: #0f0 }} svg {{ position: absolute; top: 0; width: 50px; height: 50px }}</style><svg><use href='/icons.svg#a' /></svg><svg style='left:50px;color:#00f'><use href='/icons.svg#a' /></svg>\
+                            <svg style='left:100px'><use href='//localhost:{port}/icons.svg#a' /></svg><img src=/icons.svg style='position:absolute;left:150px;top:0;width:50px;height:50px'>").into(),
+                        "/icons.svg" => "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><symbol id='a' viewBox='0 0 10 10'><path fill='currentColor' d='M0 0h10v10H0z'/></symbol><path fill='#f00' d='M0 0h10v10H0z'/></svg>".into(),
+                        "/carousel" => {
+                            let list: String = (0..6).map(|i| format!("<img loading=lazy src=/obraz/{i} style='flex:none;width:900px;height:300px'>")).collect();
+                            format!("<!doctype html><body style='margin:0;overflow:hidden'><div style='overflow:hidden'><div id=belt style='display:flex'>{list}</div></div><script></script>").into()
+                        }
+                        "/deep/base" => "<!doctype html><head><base href=/><script type=module src=named></script></head><body><script></script>".into(),
+                        "/named" => "window.got = 'yes'".into(),
+                        "/editor" => EDITOR.into(),
                         "/plotno" => CANVAS.into(),
                         "/w-ramce" => INNER.into(),
                         "/statyczna" => "<!doctype html><title>Statyczna</title><body style='margin:0'><iframe src=/dluga style='border:0;position:absolute;left:50px;top:60px;width:200px;height:100px'></iframe>".into(),
@@ -180,6 +224,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                         "/busy" => BUSY.into(),
                         "/layers" => LAYERS.into(),
                         "/places" => PLACES.into(),
+                        "/pinned" => PINNED.into(),
                         "/target" => "<!doctype html><style>body { margin: 0; height: 3000px } #part { display: none; height: 5000px; position: absolute; top: 3000px } #part:target { display: block }</style><a id=go href='#part'>go</a><div id=part></div>".into(),
                         "/pick" => PICK.into(),
                         "/dusk" => "<!doctype html><style>body { margin: 0; background: #0f0 } @media (prefers-color-scheme: dark) { body { background: #00f } }</style>".into(),
@@ -209,6 +254,7 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     let kind = if path == "/typ" { "application/octet-stream" } else { "text/html; charset=utf-8" };
                     let extra = match path.as_str() {
                         "/raport" => "Content-Disposition: attachment; filename=\"../../raport roczny.csv\"\r\n",
+                        "/guard-closed" => "Permissions-Policy: camera=(), clipboard-write=()\r\n",
                         "/ciastka" => "Set-Cookie: trwale=1; Max-Age=1000\r\nSet-Cookie: sesja=1\r\n",
                         _ => "",
                     };
@@ -221,6 +267,19 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
         }
     });
     (base, log)
+}
+
+/// Agrees to a WebSocket and sends every message back. All are short.
+fn echo(mut r: BufReader<std::net::TcpStream>, key: &str) {
+    let accept = rf_net::encode64(&rf_net::crypto::sha("SHA-1", format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()).unwrap());
+    let _ = r.get_mut().write_all(format!("HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes());
+    let mut head = [0; 6];
+    while r.read_exact(&mut head).is_ok() {
+        let mut data = vec![0; (head[1] & 127) as usize];
+        r.read_exact(&mut data).unwrap();
+        data.iter_mut().zip(head[2..].iter().cycle()).for_each(|(b, m)| *b ^= m);
+        let _ = r.get_mut().write_all(&[&[head[0], data.len() as u8], &data[..]].concat());
+    }
 }
 
 /// A PNG picture of 600 by 600 whose colour comes from its number. Any other name gives a file cut in half.
@@ -510,7 +569,7 @@ fn during(d: &mut Driver, code: &str, reader: impl Fn(&mut Browser) + 'static) -
     let (done, waiting) = (Rc::new(Cell::new(false)), d.browser.meanwhile.waiting.clone());
     let (seen, more) = (done.clone(), waiting.clone());
     waiting.store(true, Ordering::Relaxed);
-    d.browser.meanwhile.desk = Some(Rc::new(move |b| {
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
         // The scripts here lay the page out too, and what the reader does in the tests is more than scrolling.
         if b.glancing() {
             return;
@@ -552,7 +611,7 @@ fn the_reader_scrolls_while_a_script_runs() {
     let (shown, waiting) = (Rc::new(Cell::new(0.0)), d.browser.meanwhile.waiting.clone());
     let out = shown.clone();
     waiting.store(true, Ordering::Relaxed);
-    d.browser.meanwhile.desk = Some(Rc::new(move |b| {
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
         if !b.glancing() && waiting.swap(false, Ordering::Relaxed) {
             b.wheel(0.0, 200.0, true);
             out.set(b.page().unwrap().scroll_y());
@@ -578,7 +637,7 @@ fn the_reader_scrolls_during_a_layout() {
         let seen = Rc::new(RefCell::new((0, 0, vec![])));
         let (out, waiting) = (seen.clone(), d.browser.meanwhile.waiting.clone());
         waiting.store(true, Ordering::Relaxed);
-        d.browser.meanwhile.desk = Some(Rc::new(move |b| {
+        d.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
             if !b.glancing() {
                 return;
             }
@@ -788,6 +847,106 @@ fn a_frame_gets_the_mouse_and_keys() {
     assert_eq!(d.pixel((100.0, top + 100.0)), 0xFF0000);
     run(&mut d, "key Alt+Right\nwait");
     assert_eq!(d.pixel((100.0, top + 100.0)), 0x00FF00);
+}
+
+/// The clipboard takes text only after a click in a page that may write, and never gives any. One click opens one tab.
+#[test]
+fn what_a_page_may_do_after_a_click() {
+    let (mut d, base, _) = open("/guard");
+    let top = d.browser.top();
+    d.clipboard = "secret".into();
+    // A page can't open a tab by itself, and Escape doesn't count as doing something.
+    assert_eq!(run(&mut d, "js String(open('/dalej'))"), "null");
+    run(&mut d, "js addEventListener('keydown', () => { win = [open('/dalej')] })\nkey Escape\nwait");
+    assert_eq!((run(&mut d, "js String(win[0])"), d.browser.tabs.len()), ("null".into(), 1));
+    let click = |d: &mut Driver, x: f32| run(d, &format!("js log.length = 0\nclick {x} {}\nwait\nwait\njs log.join()", top + 50.0));
+    assert_eq!(click(&mut d, 150.0), "no write NotAllowedError,no read NotAllowedError,no command false,no state denied");
+    assert_eq!(d.clipboard, "secret");
+    assert_eq!(click(&mut d, 250.0), "yes write ok,yes read NotAllowedError,yes command true,yes state granted");
+    assert_eq!(d.clipboard, "yes!");
+    assert_eq!(click(&mut d, 50.0), "same write ok,same read NotAllowedError,same command true,same state granted");
+    assert_eq!(d.clipboard, "same!");
+    run(&mut d, "click #free\nwait");
+    assert_eq!(d.browser.tabs.len(), 2);
+    // The header of the page takes the permission from the page and from all its frames.
+    run(&mut d, &format!("open {base}/guard-closed\nwait"));
+    d.clipboard = "secret".into();
+    for x in [50.0, 150.0, 250.0] {
+        assert!(click(&mut d, x).contains(" write NotAllowedError"));
+    }
+    assert_eq!(d.clipboard, "secret");
+}
+
+/// Messages go to the server and back, and the line closes with a goodbye.
+#[test]
+fn a_page_talks_over_a_web_socket() {
+    let (mut d, _, _) = open("/skrypty");
+    run(&mut d, "js window.log = []; const s = new WebSocket(`ws://${location.host}/line`); s.binaryType = 'arraybuffer'; s.onopen = () => { log.push('open'); s.send('zażółć'); s.send(new Uint8Array([1, 2])); }; \
+        s.onmessage = (e) => { log.push(typeof e.data === 'string' ? e.data : new Uint8Array(e.data).join('+'), e.origin === `ws://${location.host}`); if (typeof e.data !== 'string') s.close(3001, 'enough'); }; s.onclose = (e) => log.push(e.code, e.reason, e.wasClean); s.onerror = () => log.push('error'); 0");
+    for _ in 0..200 {
+        if run(&mut d, "wait\njs log.length").parse::<u32>().unwrap() >= 8 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(run(&mut d, "js log.join()"), "open,zażółć,true,1+2,true,3001,enough,true");
+}
+
+#[test]
+fn writing_in_an_editable_element() {
+    let (mut d, _, _) = open("/editor");
+    let top = d.browser.top();
+    let html = |d: &mut Driver, id: &str| run(d, &format!("wait\njs {id}.innerHTML + ' ' + caret()"));
+    // An empty element: the first text, its spaces, a new paragraph and an empty line.
+    run(&mut d, "js plain.focus()\ntype ab \ntype c");
+    assert_eq!(html(&mut d, "plain"), "ab c #text4");
+    assert_eq!(run(&mut d, "js log.join()"), "b:insertText1,i:insertText0,b:insertText1,i:insertText0,b:insertText1,i:insertText0,b:insertText1,i:insertText0");
+    run(&mut d, "key Left\nkey Enter");
+    assert_eq!(html(&mut d, "plain"), "ab&nbsp;<div>c</div> #text0");
+    run(&mut d, "key Enter\nkey Up\ntype x\nkey Shift+Enter\ntype y");
+    assert_eq!(html(&mut d, "plain"), "ab&nbsp;<div>x<br>y</div><div>c</div> #text1");
+    // Deleting joins the lines back, one by one.
+    run(&mut d, "key Down\nkey Home\nkey Backspace\nkey Backspace\nkey Backspace\nkey Backspace\nkey Backspace");
+    assert_eq!(html(&mut d, "plain"), "ab&nbsp;c #text3");
+    // A click puts the caret between letters of 12 pixels, and the caret is drawn there.
+    let y = |line: f32| top + 45.0 + 30.0 * line;
+    run(&mut d, &format!("click 38 {}\ntype X\nkey End\ntype Y\nkey Home\ntype Z\nwait", y(0.0)));
+    assert_eq!(html(&mut d, "rich"), "<p>ZoneX twoY</p><p>three <b>four</b></p> #text1");
+    // By words, with a selection over two paragraphs which is then replaced.
+    run(&mut d, "key Ctrl+Right\nkey Shift+Down\nkey Shift+Ctrl+Right\ntype -");
+    assert_eq!(html(&mut d, "rich"), "<p>ZoneX -</p> #text7");
+    run(&mut d, "key Ctrl+a\nkey Delete");
+    assert_eq!(html(&mut d, "rich"), "<p><br></p> P0");
+    // The clipboard.
+    run(&mut d, "js log.length = 0\npaste Zażółć\nkey Ctrl+a\nkey Ctrl+x");
+    assert_eq!((html(&mut d, "rich"), d.clipboard.clone()), ("<p><br></p> P0".into(), "Zażółć".into()));
+    assert!(run(&mut d, "js log.join()").starts_with("p:Zażółć,b:insertFromPaste1,i:insertFromPaste0"));
+    run(&mut d, "js rich.addEventListener('paste', (e) => { e.preventDefault(); rich.textContent = e.clipboardData.getData('text') + '!'; })\npaste own");
+    assert_eq!(run(&mut d, "js rich.innerHTML"), "own!");
+    // A page that stops the change makes its own. Signs of many parts stay together.
+    run(&mut d, "js plain.focus(); addEventListener('beforeinput', (e) => { if (e.data === 'q') { e.preventDefault(); document.execCommand('insertText', false, '👩‍🚀ą'); } })\nkey Ctrl+a\ntype q\nkey Backspace\nkey Left\nkey Delete");
+    assert_eq!(html(&mut d, "plain"), "<br> DIV0");
+    // Enter in an empty item leaves the list.
+    run(&mut d, "js list.focus()\nkey End\nkey Enter\ntype b\nkey Enter\nkey Enter\ntype c");
+    assert_eq!(html(&mut d, "list"), "<ul><li>a</li><li>b</li></ul><div>c</div> #text1");
+}
+
+/// Scripts read margins and padding as lengths, whatever the style says.
+#[test]
+fn computed_margins_are_lengths() {
+    let (mut d, _, _) = open("/zielona");
+    run(&mut d, "open data:text/html,<body style='margin:0'><script>const at = (e, k) => getComputedStyle(e)[k]</script><p id=a style='width:300px;margin:0 auto;padding:0 calc(5%25 + 5px)'>x</p><p id=b style='width:100px;margin:5px 0 0 auto'>y</p>");
+    assert_eq!(run(&mut d, "js [at(a, 'marginLeft'), at(a, 'margin'), at(a, 'padding'), at(b, 'margin')].join()"), "250px,0px 250px,0px 50px,5px 0px 0px 800px");
+}
+
+/// Icons kept in one file: the same file serves many `<use>` and an `<img>`, but not a page from another origin.
+#[test]
+fn icons_from_a_file() {
+    let (mut d, _, log) = open("/icons");
+    run(&mut d, "wait");
+    let top = d.browser.top();
+    assert_eq!([25.0, 75.0, 125.0, 175.0].map(|x| d.pixel((x, top + 25.0))), [0x00FF00, 0x0000FF, 0xFFFFFF, 0xFF0000]);
+    assert!(log.lock().unwrap().iter().filter(|l| l.contains("/icons.svg")).count() <= 2);
 }
 
 #[test]
@@ -1648,8 +1807,113 @@ fn a_full_screen_belongs_to_the_page() {
     assert_eq!((d.pixel((450.0, 300.0)), d.pixel((3.0, 3.0))), (0x00FF00, 0xF1F1EF));
 }
 
+/// Runs `code`, whose question the reader answers with `reader`.
+fn asked(d: &mut Driver, code: &str, reader: impl Fn(&mut Browser) + 'static) -> String {
+    d.browser.meanwhile.desk = Some(Rc::new(move |b, _| if b.asks() { reader(b) }));
+    let out = d.browser.eval(code).unwrap_or_else(|e| e);
+    d.browser.meanwhile.desk = None;
+    assert!(!d.browser.asks());
+    out
+}
+
+#[test]
+fn a_script_waits_for_the_readers_answer() {
+    let (mut d, _, _) = open("/busy");
+    let click = |id: &'static str| move |b: &mut Browser| {
+        // A click beside the question does nothing.
+        b.moved((5.0, 400.0));
+        b.press(false);
+        b.release(false);
+        assert!(b.asks());
+        b.moved(b.locate(id).unwrap());
+        b.press(false);
+        b.release(false);
+    };
+    let key = |k: Key| move |b: &mut Browser| b.key(k.clone());
+    assert_eq!(asked(&mut d, "confirm('Delete?')", click("ok")), "true");
+    assert_eq!(asked(&mut d, "confirm('Delete?')", click("no")), "false");
+    assert_eq!(asked(&mut d, "confirm('Delete?')", key(Key::Enter)), "true");
+    assert_eq!(asked(&mut d, "confirm('Delete?')", key(Key::Escape)), "false");
+    assert_eq!(asked(&mut d, "String(alert('a\\nb'))", key(Key::Enter)), "undefined");
+    assert_eq!(asked(&mut d, "String(prompt('Name', 'old'))", key(Key::Escape)), "null");
+    assert_eq!(asked(&mut d, "prompt('Name', 'old')", key(Key::Enter)), "old");
+    let typed = |b: &mut Browser| {
+        b.mods.ctrl = true;
+        b.key(Key::Text("a".into()));
+        b.mods.ctrl = false;
+        b.insert("Żó");
+        b.key(Key::Text(" ".into()));
+        b.key(Key::Text("w".into()));
+        b.key(Key::Enter);
+    };
+    assert_eq!(asked(&mut d, "prompt('Name', 'old')", typed), "Żó w");
+    assert_eq!(js(&mut d, "clicks"), "0", "the page got none of the clicks");
+    // Another tab is a refusal, and so is a page that has asked enough.
+    assert_eq!(asked(&mut d, "confirm(1)", |b| b.new_tab(None, true)), "false");
+    run(&mut d, "key Ctrl+w");
+    let times = Rc::new(Cell::new(0));
+    let seen = times.clone();
+    let out = asked(&mut d, "[confirm(1), confirm(2), confirm(3)].join()", move |b| {
+        seen.set(seen.get() + 1);
+        b.answer_question("enough");
+    });
+    assert_eq!((out.as_str(), times.get()), ("false,false,false", 1));
+}
+
+#[test]
+fn a_carousel_moved_by_a_transform_gets_its_lazy_pictures() {
+    let (mut d, _, _) = open("/carousel");
+    run(&mut d, "wait");
+    let here = |d: &mut Driver| js(d, "[...document.images].map((i) => i.naturalWidth > 0 ? 1 : 0).join('')");
+    assert_eq!(here(&mut d), "111000");
+    js(&mut d, "belt.style.transform = 'translateX(-1800px)'; 0");
+    run(&mut d, "wait");
+    assert_eq!(here(&mut d), "111110");
+}
+
+#[test]
+fn a_module_is_fetched_from_the_base_address() {
+    let (mut d, _, log) = open("/deep/base");
+    run(&mut d, "wait");
+    let asked = log.lock().unwrap().join("\n");
+    assert!(asked.contains("/named") && !asked.contains("/deep/named"), "{asked}");
+}
+
+#[test]
+fn a_map_takes_the_wheel_with_ctrl_before_the_page_is_zoomed() {
+    let (mut d, _, _) = open("/busy");
+    run(&mut d, "move 400 400");
+    js(&mut d, "seen = []; addEventListener('wheel', take = (e) => { seen.push(e.ctrlKey, e.deltaY); e.preventDefault(); }, { passive: false })");
+    d.browser.mods.ctrl = true;
+    d.browser.wheel(0.0, -100.0, false);
+    d.browser.wheel(0.0, -20.0, true);
+    assert_eq!(js(&mut d, "seen.join()"), "true,-100,true,-20");
+    assert_eq!(js(&mut d, "devicePixelRatio"), "1", "the page has zoomed itself");
+    js(&mut d, "removeEventListener('wheel', take, { passive: false })");
+    d.browser.wheel(0.0, -100.0, false);
+    run(&mut d, "wait");
+    assert_ne!(js(&mut d, "devicePixelRatio"), "1", "nobody took it, so the browser zooms");
+}
+
+const PINNED: &str = "<!doctype html><body style='margin:0;height:5000px'><div style='position:fixed;top:900px;left:0;width:300px;height:300px;overflow:auto' id=box><button id=b>x</button><p style='height:900px'></p><button id=c>y</button></div>
+<div style='position:fixed;bottom:0;transform:translateY(100%)'><button id=t>z</button></div><script>
+const at = (n, how) => { scrollTo(0, 50); box.scrollTop = 0; document.activeElement.blur(); n[how](); return [scrollY, box.scrollTop > 0].join() }</script>";
+
+/// Dialogs that take the focus slide in from under the window. The page must not run away then.
+#[test]
+fn the_page_does_not_scroll_to_what_is_fixed_in_the_window() {
+    let (mut d, _, _) = open("/pinned");
+    for how in ["focus", "scrollIntoView"] {
+        assert_eq!(js(&mut d, &format!("[at(b, '{how}'), at(c, '{how}'), at(t, '{how}')].join(' ')")), "50,false 50,true 50,false", "{how}");
+    }
+    assert_eq!(js(&mut d, "const f = document.body.appendChild(document.createElement('iframe')), look = () => getComputedStyle(f).borderTopWidth; const was = look(); f.setAttribute('frameborder', 0); [was, look()].join()"), "2px,0px");
+    // Everything else comes into view at once, in the middle of the window when it was outside.
+    assert_eq!(js(&mut d, "const far = document.body.appendChild(document.createElement('input')); far.style = 'position:absolute;top:3000px;height:20px;box-sizing:border-box'; scrollTo(0, 0); far.focus({ preventScroll: true }); const still = scrollY; far.blur(); far.focus(); [still, Math.round(scrollY + innerHeight / 2)].join()"), "0,3010");
+    assert_eq!(js(&mut d, "scrollTo(0, 7); far.focus(); scrollY"), "7", "it has the focus already");
+}
+
 /// Reads the head of a request and gives its path.
-fn asked(s: &std::net::TcpStream) -> String {
+fn path_of(s: &std::net::TcpStream) -> String {
     let mut lines = BufReader::new(s).lines().map_while(Result::ok);
     let first = lines.next().unwrap_or_default();
     lines.take_while(|l| !l.is_empty()).for_each(drop);
@@ -1667,7 +1931,7 @@ fn answers_come_in_parts() {
         for mut s in listener.incoming().flatten() {
             let (count, go) = (count.clone(), go.clone());
             std::thread::spawn(move || {
-                let path = asked(&s);
+                let path = path_of(&s);
                 let open = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/plain\r\n";
                 _ = match &*path {
                     "/drip" => {

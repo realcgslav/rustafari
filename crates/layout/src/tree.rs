@@ -2,10 +2,10 @@
 
 use crate::{Rest, bidi, quotes::pairs, turn::Turn};
 use rf_css::{
-    Cascade, Color, Len, Pseudo, State, Style,
+    Cascade, Color, Len, Paint, Pseudo, State, Style,
     cascade::blockify,
     counter::Numbering,
-    style::{Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Gradient, Image, ListStyle, Position, Sink, Size, TextAlign, TextTransform, WhiteSpace},
+    style::{Align, Blend, BorderStyle, Contain, Content, Display, Emphasis, Float, Gradient, Image, ListStyle, Position, Sink, Size, TextAlign, TextTransform, WhiteSpace},
 };
 use crate::fragment::Piece;
 use rf_dom::{Control, Document, FastMap, NodeData, NodeId, Ns};
@@ -639,7 +639,9 @@ impl Builder<'_> {
             let label = self.text(None, &s, if self.doc.attr(n, "multiple").is_some() { "Choose files" } else { "Wybierz plik" });
             self.container(None, s, vec![label], &mut out);
         }
-        if let Some(v) = self.control_text(n) {
+        if self.slider(n, style, &mut out) {
+            // Its parts are the whole content.
+        } else if let Some(v) = self.control_text(n) {
             // Spaces in a text area are what the user typed, so no style may collapse them.
             let kept = match style.white_space {
                 WhiteSpace::Normal | WhiteSpace::PreLine => Some(WhiteSpace::PreWrap),
@@ -756,6 +758,45 @@ impl Builder<'_> {
         // Kontrolka jest zawsze osobnym pudełkiem, choćby autor chciał ją wpleść w wiersz.
         let block = |t| matches!(t, "button" | "fieldset" | "textarea" | "input" | "select" | "meter" | "progress");
         if self.doc.ns(n) == Some(Ns::Html) && self.doc.tag(n).is_some_and(block) { with_display(&style, Display::InlineBlock) } else { style }
+    }
+
+    /// The track and the handle of a slider whose page styles them. Otherwise the browser draws them itself.
+    fn slider(&mut self, n: NodeId, own: &Rc<Style>, out: &mut Vec<Id>) -> bool {
+        if self.doc.control(n) != Some(Control::Range) || own.writing_mode.vertical() {
+            return false;
+        }
+        let Some(thumb) = self.cascade.pseudo(self.doc, n, Pseudo::SliderThumb, own, self.state) else { return false };
+        let track = self.cascade.pseudo(self.doc, n, Pseudo::SliderTrack, own, self.state);
+        // A slider that looks native keeps the usual handle too.
+        let usual = thumb.native || own.native;
+        if usual && track.is_none() {
+            return false;
+        }
+        let part = |s: &Style| Style { display: Display::Block, ..s.clone() };
+        let mut knob = part(&thumb);
+        if usual {
+            // The usual handle on a track that the page has styled.
+            let side = Size::Len(Len::px(16.0 * own.rare.zoomed));
+            knob = Style { width: side.clone(), height: side, margin_top: thumb.margin_top.clone(), bg_color: Paint::Color(own.accent.unwrap_or(ACCENT)), ..Style::anonymous(own, Display::Block) };
+            let half = || (Len::pct(0.5), Len::pct(0.5));
+            (knob.radius_tl, knob.radius_tr, knob.radius_br, knob.radius_bl) = (half(), half(), half(), half());
+        }
+        // The handle moves along the track without its own width.
+        let wide = if let Size::Len(l) = &knob.width { l.resolve(0.0) } else { 0.0 };
+        let at = self.doc.range(n).part() as f32;
+        let shift = Size::Len(Len::Linear { px: -at * wide, pct: at });
+        knob.position = Position::Relative;
+        if own.rtl { knob.right = shift } else { knob.left = shift }
+        let mut lane = track.map_or_else(|| Style::anonymous(own, Display::Block), |t| part(&t));
+        (lane.flex_grow, lane.min_width, lane.border_box, lane.align_self) = (1.0, Size::Len(Len::ZERO), true, Align::Center);
+        // An empty `content` tells a generated box from an anonymous one.
+        lane.content = Some([].into());
+        let full = || Size::Len(Len::pct(1.0));
+        let row = Style { width: full(), height: full(), ..Style::anonymous(own, Display::Flex) };
+        let knob = self.push(None, Rc::new(knob), Kind::Block, vec![]);
+        let lane = self.push(None, Rc::new(lane), Kind::Block, vec![knob]);
+        self.container(None, Rc::new(row), vec![lane], out);
+        true
     }
 
     /// Tekst widoczny w polu formularza i czy to podpowiedź. `None` dla zwykłych elementów.

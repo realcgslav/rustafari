@@ -290,8 +290,24 @@ impl Path {
     }
 
     pub fn length(&self) -> f32 {
-        let one = |l: &Line| -> f32 { l.sides().map(|(a, b)| (a.0.0 - b.0.0).hypot(a.0.1 - b.0.1)).sum() };
-        self.flatten(&crate::list::IDENTITY, TOLERANCE, false).iter().map(one).sum()
+        self.walk(0.0).0
+    }
+
+    /// The length, and the point `at` that distance from the start. Past the end it is the last point.
+    pub fn walk(&self, at: f32) -> (f32, Point) {
+        let (mut length, mut place) = (0.0, None);
+        let lines = self.flatten(&crate::list::IDENTITY, TOLERANCE, false);
+        let mut end = lines.first().and_then(|l| l.points().next()).unwrap_or_default();
+        for ((a, _), (b, _)) in lines.iter().flat_map(Line::sides) {
+            let side = (b.0 - a.0).hypot(b.1 - a.1);
+            if place.is_none() && length + side >= at && side > 0.0 {
+                let t = (at - length) / side;
+                place = Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+            length += side;
+            end = b;
+        }
+        (length, place.unwrap_or(end))
     }
 
     /// Kierunki na początku, w wierzchołkach i na końcu części, dla znaczników: położenie i styczna.

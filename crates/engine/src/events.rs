@@ -140,11 +140,11 @@ impl Page {
         Some(film.or(Some(Act::Done)))
     }
 
-    /// Kółko myszy. `false`, gdy strona przewija sama.
-    pub(crate) fn tell_wheel(&mut self, at: (f32, f32), dx: f32, dy: f32) -> bool {
+    /// The mouse wheel. `true` when the page has taken it over.
+    pub(crate) fn tell_wheel(&mut self, at: (f32, f32), dx: f32, dy: f32, mods: Mods) -> bool {
         self.scripted() && {
             let n = self.node_at(at);
-            !self.mouse(n, "wheel", at, Mods::default(), &[("deltaX", Field::Num(dx as f64)), ("deltaY", Field::Num(dy as f64))])
+            !self.mouse(n, "wheel", at, mods, &[("deltaX", Field::Num(dx as f64)), ("deltaY", Field::Num(dy as f64))])
         }
     }
 
@@ -180,13 +180,21 @@ impl Page {
         self.tell_key("keyup", key, mods);
     }
 
-    /// Użytkownik zmienił pole.
     /// The user changed what is selected on the page.
     pub(crate) fn tell_selection(&mut self) {
-        if self.selection != self.marked.heard {
-            self.marked.heard = self.selection;
+        if self.picked() != self.marked.heard {
+            self.marked.heard = self.picked();
             self.script(|r| r.dispatch(Some(NodeId::ROOT), "Event", "selectionchange", (false, false, false), &[]));
         }
+    }
+
+    /// Asks the page whether the field may change like this.
+    pub(crate) fn may_write(&mut self, n: NodeId, kind: &str, data: &str) -> bool {
+        let mut fields = vec![("inputType", Field::Text(kind.into()))];
+        if !data.is_empty() {
+            fields.push(("data", Field::Text(data.into())));
+        }
+        self.send(Some(n), "InputEvent", "beforeinput", (true, true, true), &fields)
     }
 
     pub(crate) fn tell_input(&mut self, n: NodeId, kind: &str, data: &str) {

@@ -41,7 +41,7 @@ struct Ride {
     last: Instant,
 }
 
-const HELP: &str = "commands: open ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
+const HELP: &str = "commands: open ADDRESS | visit ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
   | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | ride DY SECONDS | swipe DX [X Y] | pinch DY [FRAMES] | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
   | clipboard | sleep | crash | mem | watch SECONDS | time N COMMAND [; COMMAND]
 TARGET is X Y in the window or #id of an element";
@@ -74,6 +74,7 @@ impl Driver {
     pub fn new(size: (f32, f32), scale: f32, dirs: Dirs) -> Driver {
         let (ring, bell) = sync_channel(1);
         rf_engine::on_pause(meanwhile::pause);
+        rf_engine::on_ask(meanwhile::ask);
         rf_engine::on_release(system::trim_memory);
         let mut browser = Browser::new(Loader::new(move || _ = ring.try_send(())), dirs);
         browser.resize(size, scale);
@@ -220,7 +221,7 @@ impl Driver {
         let moves = Rc::new(moves);
         let (serve, own) = (Rc::new(serve), moves.clone());
         let (desk, waiting) = (serve.clone(), self.browser.meanwhile.waiting.clone());
-        self.browser.meanwhile.desk = Some(Rc::new(move |b| {
+        self.browser.meanwhile.desk = Some(Rc::new(move |b, _| {
             waiting.store(false, Ordering::Relaxed);
             desk(b, own.try_iter().collect());
         }));
@@ -277,9 +278,13 @@ impl Driver {
         let mut out = String::new();
         match cmd {
             "" | "#" => {}
-            "open" => {
+            // `visit` goes on also when something on the page never finishes loading.
+            "open" | "visit" => {
                 self.browser.open(ui::address(rest, self.browser.engine()).ok_or("bad address")?.into());
-                self.wait()?;
+                match self.wait() {
+                    Err(e) if cmd == "visit" => out = e,
+                    r => r?,
+                }
             }
             "wait" => self.wait()?,
             "move" => self.browser.moved(self.target(&words)?),

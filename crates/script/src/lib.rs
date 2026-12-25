@@ -25,8 +25,10 @@ mod node;
 mod reflect;
 mod scripts;
 mod serialize;
+mod shelf;
 mod storage;
 mod style;
+mod svg;
 mod timers;
 mod url;
 mod window;
@@ -37,10 +39,10 @@ mod zip;
 pub use canvas::size as canvas_size;
 pub use flow::Flow;
 pub use frames::{is_host, own_source};
-pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Travel, find_frame};
+pub use host::{Change, Fetch, Film, Fit, Frame, Host, Metrics, Note, Play, Reply, Shared, Travel, find_frame, trustworthy};
 pub use rf_dom::NodeId;
 pub use scripts::preload;
-pub use storage::{forget_sites, forget_tab};
+pub use shelf::{forget_sites, forget_tab, keep_sites, site_changes, sites_changed, write_site};
 pub use worker::Net;
 
 use rf_js::{Args, Handle, Throw, Value, Vm};
@@ -53,8 +55,8 @@ use std::{
 };
 use world::{R, World, world, wrap};
 
-/// Tyle może trwać jedno zadanie skryptu. Potem przerywamy je, żeby karta odpowiadała.
-const LIMIT: Duration = Duration::from_secs(5);
+/// The longest a single job of a script may take. Then it is stopped, so that the tab responds. Firefox asks after the same time.
+const LIMIT: Duration = Duration::from_secs(10);
 /// Po tylu przerwaniach strona działa dalej bez skryptów.
 const STRIKES: u32 = 3;
 const MEMORY: usize = 512 << 20;
@@ -71,6 +73,22 @@ pub fn pause() {
     if let Some(f) = PAUSE.get() {
         f();
     }
+}
+
+/// What a script stops for until the reader answers: `alert`, `confirm`, or `prompt` with the text that is there at first.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Question {
+    Tell,
+    Sure,
+    Text(String),
+}
+
+type Ask = fn(&str, &Question) -> Option<String>;
+static ASK: OnceLock<Ask> = OnceLock::new();
+
+/// `f` shows the text of a script with its question, and comes back with the answer. `None` means a refusal.
+pub fn on_ask(f: Ask) {
+    let _ = ASK.set(f);
 }
 
 static RELEASED: OnceLock<fn()> = OnceLock::new();
@@ -244,7 +262,7 @@ impl Runtime {
                 w.strikes.set(w.strikes.get() + 1);
                 w.dead.set(w.strikes.get() >= STRIKES);
                 let info = vm.in_realm(w.realm, |vm| vm.describe(t));
-                w.print("error", &format!("{}: przerwano skrypt po {} s lub {} MB{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", skrypty wyłączone" } else { "" }));
+                w.print("error", &format!("{} after {} s or {} MB{}{}", info.message, LIMIT.as_secs(), MEMORY >> 20, if w.dead.get() { ", scripts are off" } else { "" }, info.stack));
                 None
             }
         }
@@ -379,6 +397,11 @@ impl Runtime {
         self.task(|vm| net::deliver(vm, id, reply));
     }
 
+    /// Hands over what came on a line from [`Host::socket`].
+    pub fn hear(&self, id: u64, heard: rf_net::Heard) {
+        self.task(|vm| net::hear(vm, id, heard));
+    }
+
     /// Czy ktokolwiek może czekać na zdarzenie tego typu.
     pub fn wants(&self, kind: &str) -> bool {
         let (Some(agent), Some(w)) = (self.agent.upgrade(), self.world()) else { return false };
@@ -424,6 +447,26 @@ impl Runtime {
     /// Użytkownik zmienił pole: `input` z rodzajem zmiany.
     pub fn typed(&self, n: NodeId, kind: &str, data: &str) {
         self.task(|vm| html::changed(vm, n, kind, data));
+    }
+
+    /// A key or a paste in an element with `contenteditable`. The kinds are those of `inputType`, `move` and `selectAll`.
+    pub fn edit(&self, kind: &str, data: &str, extend: bool, far: bool) {
+        self.task(|vm| {
+            let args = [vm.string(kind), vm.string(data), extend.into(), far.into()];
+            let f = chunks::export(vm, "edit")?;
+            vm.call(f, Value::UNDEFINED, &args).map(drop)
+        });
+    }
+
+    /// `copy`, `cut` or `paste`: whether the page stopped it, and the text to go on with.
+    pub fn carry(&self, kind: &str, text: &str) -> Option<(bool, String)> {
+        self.task(|vm| {
+            let args = [vm.string(kind), vm.string(text)];
+            let f = chunks::export(vm, "carry")?;
+            let out = vm.call(f, Value::UNDEFINED, &args)?;
+            let out = vm.iterate(out)?;
+            Ok((vm.truthy(out[0]), vm.to_text(out[1])?))
+        })
     }
 
     /// Przesyła zmiany, które strona zrobiła sama (fokus, przewinięcie, obrazy).

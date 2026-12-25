@@ -207,8 +207,15 @@
       }
       return f;
     }
-    // Prostokąty liczymy z elementów, bo układ nie oddaje jeszcze położenia części tekstu.
     getClientRects() {
+      const { startContainer: a, startOffset: i, endContainer: b, endOffset: j } = this, R = $.use('DOMRect');
+      if (this.collapsed) {
+        const c = $.caretBox(a, i);
+        return $.use('rectList')(c && isText(a) ? [new R(c[0], c[1], 0, c[2])] : []);
+      }
+      const parts = $.rangeBoxes(a, i, b, j).map((r) => new R(...r));
+      if (parts.length) return $.use('rectList')(parts);
+      // What holds no text, such as pictures, is shown by its elements.
       const seen = new Set(), out = [];
       for (const t of this.#texts()) { const p = t.parentElement; if (p && !seen.has(p)) { seen.add(p); out.push(...p.getClientRects()); } }
       if (!out.length && this.startContainer.nodeType === 1) { const c = this.startContainer.childNodes[this.startOffset]; if (c?.nodeType === 1 && !this.collapsed) out.push(...c.getClientRects()); }
@@ -273,7 +280,7 @@
     selectAllChildren(n) { this.setBaseAndExtent(n, 0, n, size(n)); }
     deleteFromDocument() { at()?.deleteContents(); }
     containsNode(n, part = false) { return !!at() && (part ? picked.intersectsNode(n) : picked.comparePoint(n, 0) === 0 && picked.comparePoint(n, size(n)) === 0); }
-    modify() {}
+    modify(alter, way, unit) { $.use('modify')(alter, way, unit); }
     toString() { return at() ? `${picked}` : ''; }
   }
 

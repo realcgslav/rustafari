@@ -1,5 +1,6 @@
 //! Strona od adresu do obrazu: ładowanie, układ i malowanie.
 
+mod caret;
 mod download;
 mod edit;
 mod events;
@@ -21,5 +22,5 @@ pub use page::{ALL_MAY_START, Lent, Page, escape};
 pub use rf_css::style::Cursor;
 pub use rf_dom::NodeId;
 pub use rf_net::Request;
-pub use rf_script::{forget_sites, forget_tab, on_pause, on_release};
+pub use rf_script::{Question, forget_sites, forget_tab, keep_sites, on_ask, on_pause, on_release, site_changes, sites_changed, write_site};
 pub use rf_render::{Frame, Glyphs, Patch, Rect};

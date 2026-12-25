@@ -661,6 +661,8 @@ impl Browser {
     fn close(&mut self, i: usize) {
         if self.held(i) {
             let id = self.tabs[i].id;
+            // A script that waits for an answer would never end.
+            self.close_list();
             return self.put_off(move |b| b.tabs.iter().position(|t| t.id == id).into_iter().for_each(|i| b.close(i)));
         }
         if self.tabs.len() == 1 && !self.may_quit() {
@@ -785,6 +787,7 @@ impl Browser {
 
     pub fn go(&mut self, step: isize) {
         if self.held(self.at) {
+            self.close_list();
             return self.put_off(move |b| b.go(step));
         }
         self.go_in(self.at, step);
@@ -1183,6 +1186,7 @@ impl Browser {
                 }
             }
             Some(Act::Pick(n)) if i == self.at => self.open_field(n),
+            Some(Act::Copy(s)) => self.wants.push(Want::Copy(s)),
             Some(Act::Full(on)) if i == self.at => {
                 if self.full == on {
                     self.tell_full(on);
@@ -1772,6 +1776,9 @@ impl Browser {
     /// `late` is a press that had to wait for a script. The keyboard has followed it already, and may be elsewhere by now.
     fn press_now(&mut self, middle: bool, late: bool) {
         let l = self.layer();
+        if self.asks() && l == Layer::Page {
+            return;
+        }
         if self.waits(l) && !(l == Layer::Page && self.target(l).is_some_and(|(p, at)| p.on_bar(at))) {
             // The keyboard follows the click at once. The keys after it wait as well, and shortcuts don't have to.
             if l == Layer::Page {
@@ -1862,6 +1869,9 @@ impl Browser {
 
     /// The right button opens a menu for what is under it. An empty part of the bar has the window's own menu.
     pub fn press_right(&mut self) {
+        if self.asks() {
+            return;
+        }
         if self.waits(self.layer()) {
             return self.redo(Browser::press_right);
         }
@@ -1955,11 +1965,18 @@ impl Browser {
     /// The wheel or the touchpad. `smooth` means a movement that is already smooth by itself.
     pub fn wheel(&mut self, dx: f32, dy: f32, smooth: bool) {
         if self.mods.ctrl {
+            // A gesture that has begun to zoom the page goes on doing so.
+            if self.pinched.is_none() && dy != 0.0 && self.layer() == Layer::Page && !self.asks() && self.target(Layer::Page).is_some_and(|(p, at)| p.takes_zoom(at, dy)) {
+                return self.mark(Layer::Page);
+            }
             return if smooth { self.stretch(dy) } else if dy != 0.0 { self.zoom_at_mouse(if dy < 0.0 { 1 } else { -1 }) };
         }
         self.unpinch();
         let l = self.layer();
         if l == Layer::Page {
+            if self.asks() {
+                return;
+            }
             self.close_list();
         }
         if l == Layer::Bar && dx + dy != 0.0 {
@@ -2131,8 +2148,9 @@ impl Browser {
                 ("c" | "x", _) => {
                     let Some(p) = self.focused_page() else { return true };
                     let text = p.selected_text();
+                    let (stopped, text) = p.carry(if t == "x" { "cut" } else { "copy" }, &text);
                     if !text.is_empty() {
-                        if t == "x" {
+                        if t == "x" && !stopped {
                             p.cut();
                         }
                         self.wants.push(Want::Copy(text));
@@ -2209,16 +2227,25 @@ impl Browser {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.write(text, Page::paste);
+    }
+
+    /// Text from an input method.
+    pub fn insert(&mut self, text: &str) {
+        self.write(text, Page::insert);
+    }
+
+    fn write(&mut self, text: &str, how: fn(&mut Page, &str) -> bool) {
         if self.keys_wait() {
             let text = text.to_owned();
-            return self.redo(move |b| b.paste(&text));
+            return self.redo(move |b| b.write(&text, how));
         }
         self.typed = Instant::now();
         self.need_field();
         if self.focus == Focus::Page && !self.popup.as_ref().is_some_and(Popup::types) {
-            self.busy_seen(|p| p.paste(text));
+            self.busy_seen(|p| how(p, text));
         } else if let Some(p) = self.focused_page() {
-            p.paste(text);
+            how(p, text);
         }
         self.completed = None;
         self.own = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();

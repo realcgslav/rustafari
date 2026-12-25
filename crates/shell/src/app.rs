@@ -85,6 +85,7 @@ pub fn run(start: Option<&str>) {
         }
     });
     rf_engine::on_pause(meanwhile::pause);
+    rf_engine::on_ask(meanwhile::ask);
     rf_engine::on_release(system::trim_memory);
     let mut browser = Browser::new(Loader::new(move || {
         let _ = tx.send(Msg::Wake);
@@ -99,7 +100,11 @@ pub fn run(start: Option<&str>) {
     let screen = Rc::new(RefCell::new(Screen { events, next: None, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false }));
     let desk = screen.clone();
     browser.meanwhile.waiting = waiting;
-    browser.meanwhile.desk = Some(Rc::new(move |b| Screen::serve(&desk, b)));
+    browser.meanwhile.desk = Some(Rc::new(move |b, sleep| {
+        let first = if sleep { Screen::wait(&desk, b.needs_draw().then(|| Instant::now() + Duration::from_millis(16))) } else { None };
+        first.into_iter().for_each(|m| Screen::take(&desk, b, m));
+        Screen::serve(&desk, b);
+    }));
     let mut next = None;
     while !browser.quit && !system.is_finished() {
         let first = Screen::wait(&screen, next);
@@ -447,7 +452,7 @@ impl Screen {
                     b.key_up(&k);
                 }
             }
-            WindowEvent::Ime(Ime::Commit(text)) => b.paste(&text),
+            WindowEvent::Ime(Ime::Commit(text)) => b.insert(&text),
             WindowEvent::CursorMoved { position, .. } => {
                 let k = scale() as f32;
                 let at = (position.x as f32 / k, position.y as f32 / k);

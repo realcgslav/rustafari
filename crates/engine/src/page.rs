@@ -122,8 +122,8 @@ pub struct Page {
     images: HashMap<String, Option<Picture>>,
     /// Images with `loading=lazy` that are still far from the window.
     later: HashMap<String, Url>,
-    /// Boxes of those images and the areas they scroll with, until the next layout.
-    lazy: Option<Vec<(Id, u32)>>,
+    /// Boxes of those images and their places in the list, until the next layout.
+    lazy: Option<Vec<(Id, rf_render::Place)>>,
     /// Where the page was when lazy images were last looked for.
     passed: (f32, f32),
     /// Missing pictures that something other than an element's own content asked for, such as a background.
@@ -139,7 +139,7 @@ pub struct Page {
     /// Rysunki z elementów `<svg>` strony i rozmiary, dla których powstały.
     drawings: HashMap<NodeId, (Rc<Scene>, (f32, f32), Rc<Style>)>,
     /// Systemowe fonty razem z fontami tej strony.
-    fonts: Option<Rc<Fonts>>,
+    pub(crate) fonts: Option<Rc<Fonts>>,
     waiting: usize,
     pub(crate) view: Option<(Tree, List)>,
     /// Reguły z indeksem. Zostają między przeliczeniami, bo pyta o nie każdy ruch myszy.
@@ -158,7 +158,7 @@ pub struct Page {
     /// There may be other fonts in the sheets.
     new_faces: bool,
     /// Czy wystarczy odświeżyć listę malowania.
-    repaint: bool,
+    pub(crate) repaint: bool,
     /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
     touched: bool,
     /// Elementy z obrazem o danym adresie i proporcje założone dla nich w układzie. Zero oznacza, że nie były znane.
@@ -219,8 +219,12 @@ pub struct Page {
     media: Option<Box<media::Media>>,
     /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
     live: Option<Box<live::Live>>,
-    /// Miejsce strony w drzewie ramek. Nie ma go strona bez skryptów i bez ramek.
+    /// Files with shapes for `<use>`, without the fragment of the address: `None` until they come, then `Some(None)` when they can't be used.
+    sprites: HashMap<String, Option<Option<Rc<rf_svg::Sprite>>>>,
+    /// The page's place in the tree of frames. A page without scripts and frames has none.
     frames: Option<Box<frames::Frames>>,
+    /// Who may write to the clipboard, from the header of this page.
+    copying: Option<String>,
 }
 
 /// Podane węzły i wszystko, co dziedziczy po nich style: potomkowie, zawartość cieni i treść wstawiona w sloty.
@@ -239,11 +243,14 @@ struct Read {
     /// Czy to XHTML, który czyta się jak XML.
     xml: bool,
     modified: Option<String>,
+    /// Who may write to the clipboard, when `Permissions-Policy` says so.
+    copying: Option<String>,
 }
 
 impl Read {
     fn from(r: Result<Response, String>, wanted: &Url) -> Read {
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
+        let copying = r.as_ref().ok().and_then(|r| r.header("permissions-policy")).and_then(|h| frames::policy_of(h, "clipboard-write"));
         match r {
             Ok(r) => {
                 // Plik z dysku nie ma nagłówków, więc o typie mówi rozszerzenie.
@@ -256,9 +263,9 @@ impl Read {
                 } else {
                     format!("<!doctype html><pre style='white-space:pre-wrap'>{}", escape(&decode(&r, false)))
                 };
-                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified }
+                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified, copying }
             }
-            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified },
+            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified, copying },
         }
     }
 }
@@ -275,9 +282,10 @@ impl Page {
     /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
     pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
         let Done::Document(r) = e.done else { return None };
-        let Read { url, html, trusted, xml, modified } = Read::from(r, wanted);
+        let Read { url, html, trusted, xml, modified, copying } = Read::from(r, wanted);
         if trusted && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
+            page.copying = copying;
             page.rooted(loader);
             page.start(&html, xml, live::Live::new(loader, String::new(), modified));
             return Some(page);
@@ -289,7 +297,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), media: None, live: None, frames: None }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -301,12 +309,26 @@ impl Page {
         self.id == u64::MAX
     }
 
+    fn base_of(&self, base: NodeId) -> Option<Url> {
+        self.fallback().join(self.doc.attr(base, "href")?).filter(Url::is_http)
+    }
+
+    /// Scripts and pictures ask for the base address before the first layout reads the whole head. It stands in `<head>`; in the
+    /// rare page that has it elsewhere it waits for `read_head`.
+    fn read_base(&mut self) {
+        let doc = &self.doc;
+        let inside = |n: NodeId, tag: &'static str| doc.children(n).find(move |&c| doc.is_html(c, tag));
+        if let Some(b) = inside(NodeId::ROOT, "html").and_then(|h| inside(h, "head")).and_then(|h| inside(h, "base")) {
+            self.base = self.base_of(b);
+        }
+    }
+
     /// Czyta z dokumentu tytuł, adres bazowy i przekierowanie.
     fn read_head(&mut self) {
         let doc = &self.doc;
         let find = |tag: &str| doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, tag));
         self.title = find("title").map(|t| doc.text_content(t).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        self.base = find("base").and_then(|b| doc.attr(b, "href")).and_then(|h| self.fallback().join(h)).filter(Url::is_http);
+        self.base = find("base").and_then(|b| self.base_of(b));
         self.refresh = doc
             .descendants(NodeId::ROOT)
             .filter(|&n| doc.is_html(n, "meta") && doc.attr(n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
@@ -598,6 +620,10 @@ impl Page {
             self.deliver(id, reply);
             return self.outdated();
         }
+        if let Done::Heard { id, heard } = e.done {
+            self.script(|r| r.hear(id, heard));
+            return self.outdated();
+        }
         // The next call of `work` finds the mail.
         if let Done::Mail = e.done {
             return false;
@@ -631,6 +657,14 @@ impl Page {
                 }
                 let image = match image {
                     Some(Raw::Photo(p)) => Some(Picture::Photo(p)),
+                    // The first answer with this address is for the elements of the file, if anything asked for them.
+                    image if self.sprites.get(&url).is_some_and(|s| s.is_none()) => {
+                        let sprite = image.filter(|_| !foreign).and_then(|i| if let Raw::Svg(s) = i { rf_svg::Sprite::new(&s) } else { None });
+                        self.sprites.insert(url, Some(sprite.map(Rc::new)));
+                        self.drawings.clear();
+                        self.reflow = true;
+                        return true;
+                    }
                     Some(Raw::Svg(s)) => {
                         self.sources.push((url, s));
                         self.repaint = true;
@@ -647,7 +681,7 @@ impl Page {
                     self.note(rf_script::Note::Fonts);
                 }
             }
-            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Mail | Done::Icon(_) | Done::Fetch { .. } | Done::Media(_) => return false,
+            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Mail | Done::Icon(_) | Done::Fetch { .. } | Done::Heard { .. } | Done::Media(_) => return false,
         }
         true
     }
@@ -861,16 +895,18 @@ impl Page {
             let nodes: HashSet<NodeId> = self.later.keys().filter_map(|k| self.assumed.get(k)).flat_map(|a| a.keys().copied()).collect();
             let boxes = tree.boxes.iter().enumerate().filter(|(_, b)| !matches!(b.kind, Kind::Text(_)) && b.node.is_some_and(|n| nodes.contains(&n)));
             let ids: HashSet<Id> = boxes.map(|(id, _)| id).collect();
-            let found = list.clips_of(&ids);
-            ids.into_iter().map(|id| (id, found.get(&id).copied().unwrap_or(0))).collect()
+            let mut found = list.places(&ids);
+            ids.into_iter().map(|id| (id, found.remove(&id).unwrap_or_default())).collect()
         });
-        let reached = |&&(id, clip): &&(Id, u32)| {
-            let (b, moved) = (&tree.boxes[id], list.clips[clip as usize].total);
+        let reached = |(id, place): &&(Id, rf_render::Place)| {
+            let b = &tree.boxes[*id];
+            // A carousel moves its pictures with a transform.
+            let r = list.in_window(place, Rect::new(b.x, b.y, b.w, b.h), self.scroll);
             let gap = |from: f32, len: f32, size: f32| (from - size).max(-from - len);
             // An image shown as its description has no place of its own.
-            matches!(b.kind, Kind::Inline | Kind::Break) || gap(b.x + moved.0 - self.scroll.0, b.w, self.size.0).max(gap(b.y + moved.1 - self.scroll.1, b.h, self.size.1)) < near
+            matches!(b.kind, Kind::Inline | Kind::Break) || gap(r.x0, r.w(), self.size.0).max(gap(r.y0, r.h(), self.size.1)) < near
         };
-        let close: HashSet<NodeId> = lazy.iter().filter(reached).filter_map(|&(id, _)| tree.boxes[id].node).collect();
+        let close: HashSet<NodeId> = lazy.iter().filter(reached).filter_map(|(id, _)| tree.boxes[*id].node).collect();
         if close.is_empty() {
             return;
         }
@@ -998,6 +1034,18 @@ impl Page {
                 None
             })
         };
+        let ordered = RefCell::new(Vec::new());
+        let sprites = |src: &str| {
+            let u = self.resolve(src).map(|u| Url { fragment: None, ..u }).filter(|u| u.scheme == "file" || u.origin() == *self.origin())?;
+            let key = u.to_string();
+            match self.sprites.get(&key) {
+                Some(s) => s.clone().flatten(),
+                None => {
+                    ordered.borrow_mut().push((key, u));
+                    None
+                }
+            }
+        };
         let outline = |n: Option<NodeId>, s: &Style, b: &rf_layout::Outlined| {
             if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
                 natural(n, Some(u));
@@ -1022,7 +1070,7 @@ impl Page {
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
             let light = painted.filter(|p| !self.repaint && p.iter().all(drawn));
-            if !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
+            if list.linked || !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
                 kept = None;
             }
         }
@@ -1048,6 +1096,7 @@ impl Page {
         // Wnętrza rysunków nie zapamiętujemy, bo zostają całe sceny.
         let known = cascade.known.take().unwrap_or_default();
         let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &inner);
+        svg.sprites = &sprites;
         if let Some(tree) = &tree {
             // What is inside inherits only through the style of the drawing. A part with other rules is on these lists by itself,
             // unless it moved together with everything around it.
@@ -1110,6 +1159,15 @@ impl Page {
         self.restyle.clear();
         self.stale.clear();
         self.forget.clear();
+        for (key, u) in ordered.into_inner() {
+            if let Some(l) = loader
+                && !self.sprites.contains_key(&key)
+            {
+                self.waiting += 1;
+                self.push(l, Job::Image(u, false));
+                self.sprites.insert(key, None);
+            }
+        }
         for (key, u) in wanted.into_inner() {
             if let Some(l) = loader
                 && !self.images.contains_key(&key)
@@ -1353,7 +1411,7 @@ impl Page {
             let spot = self.texts().into_iter().find(|&t| self.view.as_ref().is_some_and(|v| v.0.boxes[t].node == Some(p.node))).and_then(|t| self.spot(t, p.at as u32));
             if let Some((r, id)) = spot {
                 let clip = self.view.as_ref().map_or(0, |v| v.1.clip_of_lines(id));
-                self.bring(clip, r, [Fit::Near(0.0), Fit::Center]);
+                self.bring(id, clip, r, [Fit::Near(0.0), Fit::Center]);
             }
             return;
         }

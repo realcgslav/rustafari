@@ -432,7 +432,7 @@ EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent Prog
 DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \
 ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest \
 WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy \
-TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
+TextEncoderStream TextDecoderStream CompressionStream DecompressionStream crypto Crypto SubtleCrypto CryptoKey MessageChannel MessagePort BroadcastChannel reportError Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData \
 TextEncoder TextDecoder ImageData Worker";
 
 /// Names of the global object that differ from those of a window, or `None` when it has no such name.
