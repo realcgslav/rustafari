@@ -554,7 +554,7 @@ pub fn settings(look: usize, engine: usize, restore: bool, zoom: f32, folder: &s
         icon(CROSS),
         row("Appearance", "", &choice("look", &["System", "Light", "Dark"], look)),
         row("Search with", "", &choice("engine", &engines, engine)),
-        row("Start with", "", &choice("start", &["Start page", "Last tabs"], usize::from(restore))),
+        row("Start with", "Last tabs also keep you signed in to sites", &choice("start", &["Start page", "Last tabs"], usize::from(restore))),
         row("Page zoom", "", &steps),
         row("Downloads", folder, "<button class=plain id=folder>Change…</button>"),
         data.iter().map(clear).collect::<String>().replacen("class='r", "class='r cut", 1)
