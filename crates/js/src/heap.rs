@@ -457,6 +457,10 @@ pub struct Heap {
     /// The number of the last marking. A collection in progress has one that nobody has seen yet.
     cycle: u32,
     pub longest_pause: Duration,
+    /// The time the steps have taken since the end of the last collection, the same for the collection before, and when it ended.
+    pub spent: Duration,
+    cost: Duration,
+    ended: Instant,
     /// Every marking in steps gets compared with one done at once.
     pub verify: bool,
     pub live_bytes: usize,
@@ -479,6 +483,9 @@ const JOINS: usize = 16;
 const NO_JOIN: (StrId, StrId, StrId) = (StrId(NONE), StrId(NONE), StrId(NONE));
 /// The heap grows by at least that much between collections.
 const GC_MIN: usize = 4 << 20;
+/// A script that allocates slowly gets a collection before the heap has doubled, if collections take no more than this
+/// part of the time. A page left open would otherwise keep as much garbage as it has living data, for minutes.
+const SHARE: u32 = 50;
 /// A step of the collector comes after so many bytes allocated.
 const STEP: usize = 64 << 10;
 /// Bytes of live data to look through for every byte allocated.
@@ -519,6 +526,9 @@ impl Heap {
             stale: Vec::new(),
             cycle: 0,
             longest_pause: Duration::ZERO,
+            spent: Duration::ZERO,
+            cost: Duration::ZERO,
+            ended: Instant::now(),
             verify: false,
             live_bytes: 0,
             limit: 1 << 30,
@@ -1300,13 +1310,17 @@ impl Heap {
             self.strs.reuse();
         }
     }
+    /// Whether the last collection still has something to free.
+    fn sweeping(&self) -> bool {
+        !(self.objs.unswept.is_empty() && self.strs.unswept.is_empty() && self.envs.unswept.is_empty() && self.bigs.unswept.is_empty()) || self.roomy()
+    }
+    /// Whether it is time for the next step.
+    pub fn is_due(&self) -> bool {
+        let pays = || self.debt > GC_MIN.max(self.live_bytes / 4) && !self.is_marking() && !self.sweeping() && self.ended.elapsed() > self.cost * SHARE;
+        self.debt > self.next_step || pays()
+    }
     fn plan(&mut self) {
-        let sweeping = !(self.objs.unswept.is_empty()
-            && self.strs.unswept.is_empty()
-            && self.envs.unswept.is_empty()
-            && self.bigs.unswept.is_empty())
-            || self.roomy();
-        self.next_step = if sweeping || self.is_marking() {
+        self.next_step = if self.sweeping() || self.is_marking() {
             self.debt + STEP
         } else {
             self.threshold - self.threshold / PACE
@@ -1512,6 +1526,8 @@ impl Heap {
         self.debt = 0;
         self.last_step = 0;
         self.threshold = GC_MIN.max(self.live_bytes);
+        self.cost = std::mem::take(&mut self.spent);
+        self.ended = Instant::now();
         self.plan();
         Collected { registries, realms }
     }
@@ -1991,4 +2007,25 @@ pub fn parse_index(v: View) -> Option<u32> {
         r = r * 10 + (c - 48) as u64;
     }
     (r < u32::MAX as u64).then_some(r as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page that allocates little by little gets a collection before its heap doubles, but only when that is cheap.
+    #[test]
+    fn a_collection_starts_early_when_it_pays() {
+        let mut h = Heap::new();
+        (h.live_bytes, h.threshold, h.cost) = (100 << 20, 100 << 20, Duration::from_millis(100));
+        h.plan();
+        let mut due = |debt: usize, seconds: u64| {
+            (h.debt, h.ended) = (debt << 20, Instant::now() - Duration::from_secs(seconds));
+            h.is_due()
+        };
+        assert!(due(30, 10), "a hundredth of the time for a quarter of the heap");
+        assert!(!due(30, 2), "a twentieth of the time is too much");
+        assert!(!due(20, 60), "too little to free");
+        assert!(due(95, 0), "the heap has almost doubled");
+    }
 }

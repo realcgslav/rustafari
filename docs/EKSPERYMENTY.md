@@ -3125,6 +3125,59 @@ With a PDF of 14 pages open (`tracemonkey.pdf`) the browser takes 34.5 MB and th
 
 **What is missing.** Forms can't be filled in, and fields and notes without a picture of their own aren't shown. Knockout groups are painted as ordinary ones. Chinese, Japanese and Korean fonts that aren't in the file are replaced badly. A replaced font isn't squeezed to the widths in the file. Brotli with predictors, which is not in the standard yet, doesn't open. The search doesn't see a phrase that goes on in the next line. The whole file is loaded before the first page shows. Select all works on files up to 100 pages. Vertical text and text from right to left are painted, but selecting them is rough.
 
+## 131. What portals left open keep in memory, and helpers that came too late
+
+**Question.** gazeta.pl and onet.pl took 390 to 480 MB after ten minutes, and wp.pl kept growing. Is that bad, and whose memory is it?
+
+**Next to the others**, PSS of all processes in MB, one run each, a real window of 1280 × 860 on a hidden screen, two fingers down and up every 30 s. Consent refused on gazeta.pl and onet.pl; the dialog of wp.pl, which can't be refused for free, taken out by a local script:
+
+| after 10 minutes | Rustafari | Chrome 159 | Firefox 162 |
+|---|---|---|---|
+| wp.pl | 129 | 538 | 751 |
+| gazeta.pl | 411 | 835 | 1161 |
+| onet.pl | 333 | 812 (after 1.5 minutes) | 1357 |
+
+So it only looks bad. Chrome's figure for onet.pl is from a shorter run, because the first one broke off.
+
+**By kind**, MB. One allocation in every 128 KB is kept with its stack, and the innermost frame that tells decides:
+
+| | wp.pl: 0, 2, 5, 10 min | gazeta.pl | onet.pl |
+|---|---|---|---|
+| PSS | 103, 112, 117, 129 | 176, 297, 406, 412 | 198, 325, 325, 334 |
+| script heap, reserved | 45, 44, 45, 44 | 109, 219, 238, 231 | 77, 131, 239, 250 |
+| code of scripts | 2, 1, 2, 1 | 19, 39, 46, 32 | 23, 21, 16, 14 |
+| styles and sheets | 5, 8, 18, 21 | 5, 6, 7, 7 | 14, 8, 10, 10 |
+| layout and display lists | 2, 3, 5, 6 | 5, 5, 5, 5 | 5, 5, 6, 6 |
+| DOM | 4, 4, 4, 4 | 4, 9, 10, 9 | 1, 3, 3, 3 |
+| decoded pictures | 3, 5, 6, 6 | 5, 8, 9, 8 | 19, 22, 8, 9 |
+| glyphs and frames of the window | 8, 8, 8, 8 | 4, 5, 5, 5 | 4, 5, 5, 5 |
+| network and its cache | 1, 1, 1, 1 | 3, 9, 9, 9 | 3, 9, 14, 14 |
+| free, kept by the allocator (partly not resident) | 22, 24, 15, 23 | 4, 13, 47, 78 | 17, 80, 30, 91 |
+| `malloc_trim` gives back at the end | 10 | 12 | 1 |
+
+The guesses were wrong: neither documents of replaced adverts, nor pictures out of sight, nor fragmentation weigh much. It is the heap of scripts.
+
+**Do we keep objects that the page has let go?** No. After a forced collection we hold about 100 to 107 MB on gazeta.pl and 102 to 111 on onet.pl. Chrome holds 106 and 98 at the same moment. The rest was garbage waiting for a collection, and holes: the table of objects had 1.37 million places for 400 thousand living objects.
+
+**wp.pl grew because of styles.** The cascade keeps computed styles under a key with the parent's style. When a parent changes in every frame and the child comes out the same, the child keeps its old object, and the table gets one more entry with a dead parent and a living result. Cleaning asked only about the result. 870 styles were in use, the table had 4,700 after four minutes. Now an entry stays only if somebody outside the table has both the parent and the result. That also replaces the repeated passes of section 126. By turns with the old version, wp.pl after 10 minutes: 131 MB and rising before, 120 now and level since 5.5 minutes.
+
+**A collection when it pays.** The heap was allowed to double before the next collection, which on a page that allocates 4 MB/s came every 10 to 25 s. Now a collection also starts when garbage reaches a quarter of the living data and the last one cost less than 2% of the time since. Scripts that allocate fast still meet the old rule first. Old and new side by side, one pair each, after 6 minutes: gazeta.pl 444 and 364 MB, onet.pl 390 and 368. The second difference is close to what two runs of one version differ by.
+
+**Late helpers.** The gaps of 0.2 to 0.4 s in the ten-minute runs, and the 65 to 100 ms on onet.pl, turned out to be mostly the computer's: with the time in which the main thread waited for a processor subtracted, 7 of the 190 gaps over 33 ms on onet.pl are left. But much of what is left was ours. A picture is painted in strips by five helpers started for it, and it is ready when the last of them is, also when that one has only waited for its turn. Now their number follows from experience: if the main thread waited longer than it painted, half of them go, and after eight calm pictures one comes back. Both ways inside the same ride, 20 pictures by turns, time of one painting in ms, load 20 to 24:
+
+| | always five: mean / 95% | learning | always two | alone |
+|---|---|---|---|---|
+| onet.pl | 3.1 / 6.0 | 2.2 / 4.7 | 2.3 / 4.5 | 2.4 / 5.6 |
+| gazeta.pl | 3.0 / 5.5 | 2.5 / 4.8 | 2.7 / 4.9 | 2.6 / 6.1 |
+| onet.pl, `nice 15` | 7.3 / 20.9 | 6.5 / 20.3 | 7.2 / 21.8 | 5.7 / 23.2 |
+| gazeta.pl, `nice 15` | 9.6 / 25.5 | 6.5 / 23.8 | 6.0 / 16.0 | 5.4 / 17.8 |
+
+With that, gazeta.pl in seven rides at normal priority: longest wait for the wheel or a held arrow 41 ms.
+
+**What measured nothing.** Whole rides by turns, six on gazeta.pl and five on onet.pl, said that learning helpers are twice as good on one page and half as good on the other. Only turns inside one ride showed the difference. Two first versions of tests passed also without the change they were for. A third one timed the collector by the clock, passed by accident and failed on a busy computer; now it checks the decision itself.
+
+**What is left.** Wikipedia's long article lays itself out again while it scrolls, about 45 ms each time, 92 times in half a minute. On a busy computer the collector's cost is measured by the clock on the wall, so it comes more rarely than it could. The holes in the tables of objects stay as they are.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
