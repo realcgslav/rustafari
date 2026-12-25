@@ -1622,17 +1622,18 @@ impl Layout<'_> {
             }
             return (0, hi);
         }
-        // `pretty` rusza tylko koniec akapitu, i to wtedy, gdy w ostatnim wierszu zostało jedno słowo.
+        // `pretty` moves only the end of a paragraph, and only when a single word is left in the last line.
         let alone = |l: &[(usize, f32)]| l.last().is_some_and(|&(at, _)| !units[at + 1..].iter().any(|u| u.2));
         let from = n.saturating_sub(4);
-        let mut l = natural;
+        let (mut l, mut found) = (natural, NONE);
         for _ in 0..8 {
             if !alone(&l) {
-                return if l.len() == n && from < n { (from, l[from..n - 1].iter().map(|l| l.1).fold(0.0, f32::max)) } else { NONE };
+                return found;
             }
-            let widest = l[from..l.len() - 1].iter().map(|l| l.1).fold(0.0, f32::max);
-            match lines(from, widest - 0.5).filter(|l| l.len() == n) {
-                Some(next) => l = next,
+            // The limit holds for the last line as well, which may be the longest one.
+            let limit = l[from..n - 1].iter().map(|l| l.1).fold(0.0, f32::max) - 0.5;
+            match lines(from, limit).filter(|l| l.len() == n) {
+                Some(next) => (l, found) = (next, (from, limit)),
                 None => break,
             }
         }

@@ -789,3 +789,9 @@ fn a_least_width_of_fit_content_does_not_push_a_flexible_column() {
     check(&grid("fit-content"), &[("a", [0., 0., 100., 50.]), ("b", [100., 0., 100., 50.])]);
     check(&grid("max-content"), &[("a", [0., 0., 200., 100.]), ("b", [200., 0., 50., 100.])]);
 }
+#[test]
+fn pretty_leaves_a_longer_last_line_alone() {
+    // The first line is shorter than the second, which fits as it is.
+    let lines = |css: &str| line_texts(&format!("<div style='width:200px;{css}'>aaaaaaaa bbbbbbbbbbbbbbbbbb cccc</div>"));
+    assert_eq!(lines("text-wrap:pretty"), lines(""));
+}
