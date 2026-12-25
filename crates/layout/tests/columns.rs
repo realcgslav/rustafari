@@ -134,3 +134,36 @@ fn siatka_flex_i_tabela_dziela_sie_tak_samo() {
     let html = format!("<div style='{THREE}'><table style='border-spacing:0'><tr><td style='padding:0;height:60px'>1<tr><td id=x style='padding:0;height:60px'>2</table></div>");
     check(&html, "x", &[[0., 60., 40.], [110., 0., 20.]]);
 }
+
+/// The outer container has more columns than it wants, and the inner one always finds a reason to be taller. The layout used
+/// to go on for ever. The numbers are Chromium's.
+#[test]
+fn forced_breaks_around_columns_in_columns() {
+    let html = "<div id=o style='columns:2;column-gap:0;width:200px;line-height:15px'><p>a<p style='break-before:column'>b<div id=i style='break-before:column;columns:2;column-gap:0'>one<br>two<br>three<br>four</div></div>";
+    check(html, "o", &[[0., 0., 30.]]);
+    check(html, "i", &[[200., 0., 30.]]);
+}
+
+/// A button in one piece has columns of its own, and those of the list before it stay.
+#[test]
+fn columns_in_a_button_after_other_columns() {
+    let html = "<div style='columns:2;column-gap:0;width:200px;line-height:10px'><div style='columns:2;column-gap:0'><p id=a>a<p id=b>b</div><button style='columns:2;height:4px;padding:0;border:0'></button></div>";
+    check(html, "a", &[[0., 0., 10.]]);
+    check(html, "b", &[[50., 0., 10.]]);
+}
+
+/// An inline box isn't transformed. Looking for its place in the columns used to end the program.
+#[test]
+fn positioned_in_a_transformed_inline_box() {
+    let html = "<div style='columns:2'>some words <b style='position:relative;transform:translate(3px)'>a<i id=x style='position:absolute;width:10px;height:10px'></i></b></div>";
+    assert_eq!(parts(html, "x").len(), 1);
+}
+
+/// Three containers of columns in each other. At some height nothing gets to the last row of the innermost one, so making that row
+/// higher helps nobody. The height is Chromium's.
+#[test]
+fn a_row_of_columns_that_nothing_gets_to() {
+    let html = "<div id=a style='columns:2;width:384px;font:10px/15px Arial'><div>before</div><div style='columns:2'>a<div><img width=60 height=30> yab cd ef gh ij kl mn op qr st uv wx yz</div>\
+        <fieldset style='columns:2;margin:0 2px;padding:3.5px 7.5px 6.25px;border:2px solid'>x <div>y</div><img width=20 height=30 style='height:70px'>ab cd ef gh ij kl mn op qr st uv wx yz</fieldset> y</div>x</div>";
+    check(html, "a", &[[0., 0., 89.]]);
+}

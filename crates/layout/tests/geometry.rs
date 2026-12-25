@@ -253,6 +253,16 @@ fn nielamliwy_tekst() {
     check(&format!("<div style='width:60px;white-space:nowrap'>aa {float}b</div>"), &[("a", [30., 0., 30., 9.])]);
 }
 
+/// The list of messages in Gmail: a dash that floats, and after it a text too long for the line. In a block that never breaks
+/// its lines Chrome leaves the text beside the float, and elsewhere it goes below.
+#[test]
+fn text_that_never_breaks_stays_beside_a_float() {
+    let (long, float) = ("aaaaaaaaaa bbbbbbbbbb", "<b style='float:left;width:30px;height:20px'></b>");
+    check(&format!("<div id=a style='width:60px;white-space:nowrap'>{float}{long}</div>"), &[("a", [0., 0., 60., 20.])]);
+    check(&format!("<div id=a style='width:60px'>{float}<span style='white-space:nowrap'>{long}</span></div>"), &[("a", [0., 0., 60., 40.])]);
+    check(&format!("<div id=a style='width:60px'>{float}aaaaaaaaaa</div>"), &[("a", [0., 0., 60., 40.])]);
+}
+
 /// Komponent układa swój cień, a treść strony trafia w sloty. Dziecko bez slotu znika.
 #[test]
 fn komponent_ze_slotami() {

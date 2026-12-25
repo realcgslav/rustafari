@@ -1580,6 +1580,7 @@ dependencies = [
  "rf-net",
  "rf-render",
  "rf-text",
+ "rustix 1.1.7",
 ]
 
 [[package]]

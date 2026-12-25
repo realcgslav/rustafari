@@ -484,12 +484,13 @@ pub fn arrange(tree: &Tree) -> List {
     };
     let list = List { items: Vec::new(), clips: vec![Clip::default()], background: Color { r: 255, g: 255, b: 255, a: 255 }, bare: false, fluid: false, backed: false, linked: false, canvas: None, issue: 0, touched: Vec::new(), stamp: 0, width: 0.0, height: 0.0, free: [true; 2], start: (0.0, 0.0), targets: Vec::new(), stuck: HashMap::new(), plan, filled: false, zone: WHOLE };
     let mut b = Planner { tree, list, page: root, held: false, nest: Vec::new(), glued: false, loose: false };
+    // A box out of the flow that stands in a table is no part of it, and covers the borders.
     for &table in tree.rules.keys().filter(|&&t| tree.boxes[t].kind == Kind::Table) {
         let parts = |ids: &[Id]| ids.iter().flat_map(|&i| tree.boxes[i].children.iter().copied()).collect::<Vec<_>>();
         let groups = parts(&[table]);
         let rows = parts(&groups);
         let cells = parts(&rows);
-        let moved = groups.iter().chain(&rows).chain(&cells).filter(|&&i| tree.boxes[i].style.position != Position::Static);
+        let moved = groups.iter().chain(&rows).chain(&cells).filter(|&&i| tree.boxes[i].style.position != Position::Static && !tree.is_out_of_flow(i));
         b.list.plan.ruled.extend(moved.map(|&i| (i, table)));
     }
     // Tło strony pochodzi z `<html>`, a gdy go nie ma, z `<body>`.
@@ -817,11 +818,14 @@ impl List {
         let appears = |old: Color, new: Color| old.a == 0 && new.a > 0;
         let border = || old.border_colors().into_iter().zip(new.border_colors()).any(|(a, b)| appears(a, b));
         let plain = matches!(b.widget, Widget::None | Widget::Button) && !new.native && b.marker.is_none();
-        let ok = plain && (old.same_but_ground(new) || !led()) && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
+        // The background of `<html>` or `<body>` can become that of the page, which has no box of its own.
+        let ground = |s: &Style| s.bg_color.resolve(s.color);
+        let paper = ground(old) != ground(new) && (id == tree.root || tree.body() == Some(id));
+        let ok = plain && !paper && (old.same_but_ground(new) || !led()) && self.canvas != Some(id) && !new.border_collapse && old.same_but_ink(new);
         // Commands that aren't there yet will be made from the new style.
         let unmade = !self.filled || self.far(id);
         // A background that was there before has left its item.
-        let ground = || unmade || !appears(old.bg_color.resolve(old.color), new.bg_color.resolve(new.color)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
+        let grounded = || unmade || !appears(ground(old), ground(new)) || self.items.iter().any(|i| i.ink == id as u32 && matches!(i.draw, Draw::Fill(..)));
         // The background can move when the old style gives exactly the place it has in the list, and the new one some place.
         let moves = || {
             let mut own = self.items.iter().filter(|i| i.ink == id as u32 && matches!(i.draw, Draw::Gradient { .. } | Draw::Image { .. })).map(|i| &i.draw);
@@ -829,7 +833,7 @@ impl List {
             grounds(tree, id, old, draw) == Some((*tile, *tiling)) && grounds(tree, id, new, draw).is_some()
         };
         let same = || old.rare.bg_image.is_none() || old.same_ground(new) && old.color == new.color;
-        ok && !border() && ground() && (unmade || same() || moves()) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
+        ok && !border() && grounded() && (unmade || same() || moves()) && !appears(old.ink(), new.ink()) && (old.color == new.color || !spreads(new))
     }
 
     /// Czy po zmianie numer `stamp` ruszyła się któraś grupa z tego zakresu.

@@ -104,7 +104,13 @@
   // --- IntersectionObserver ---
   const views = new Set(), sizes = new Set();
   const watch = () => $.watch(views.size + sizes.size > 0);
-  class IntersectionObserverEntry { constructor(o) { Object.assign(this, o); } }
+  // Pages look for these on the prototype to learn whether we have them. YouTube put its own slow observer in place of ours.
+  const attributes = (C, read, names) => names.split(' ').forEach((k) => Object.defineProperty(C.prototype, k, { get() { return read(this)[k]; }, enumerable: true, configurable: true }));
+  class IntersectionObserverEntry {
+    #o;
+    constructor(o) { this.#o = o; }
+    static { attributes(this, (e) => e.#o, 'time rootBounds boundingClientRect intersectionRect isIntersecting intersectionRatio target'); }
+  }
   const margins = (s) => {
     const p = `${s ?? '0px'}`.trim().split(/\s+/).map((v) => {
       const m = /^(-?[\d.]+)(px|%)$/.exec(v) || /^([+-]?0(?:\.0*)?)()$/.exec(v);
@@ -162,8 +168,16 @@
   delete IntersectionObserver.check;
 
   // --- ResizeObserver ---
-  class ResizeObserverSize { constructor(w, h) { this.inlineSize = w; this.blockSize = h; } }
-  class ResizeObserverEntry { constructor(o) { Object.assign(this, o); } }
+  class ResizeObserverSize {
+    #o;
+    constructor(inlineSize, blockSize) { this.#o = { inlineSize, blockSize }; }
+    static { attributes(this, (e) => e.#o, 'inlineSize blockSize'); }
+  }
+  class ResizeObserverEntry {
+    #o;
+    constructor(o) { this.#o = o; }
+    static { attributes(this, (e) => e.#o, 'target contentRect borderBoxSize contentBoxSize devicePixelContentBoxSize'); }
+  }
   class ResizeObserver {
     #callback; #targets = new Map();
     constructor(callback) {
