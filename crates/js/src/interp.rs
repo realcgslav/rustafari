@@ -119,6 +119,8 @@ pub(crate) struct Realm {
     pub object_shape: u32,
     pub array_shape: u32,
     pub function_shape: u32,
+    /// Classes of native functions by the number of values that they capture.
+    pub capturing_shapes: Vec<u32>,
     /// The class of objects `{value, done}`.
     pub result_shape: u32,
     /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
@@ -156,6 +158,7 @@ impl Realm {
             object_shape: NONE,
             array_shape: NONE,
             function_shape: NONE,
+            capturing_shapes: Vec::new(),
             result_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
@@ -179,6 +182,7 @@ impl Realm {
         for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
             m.shape(s, h);
         }
+        self.capturing_shapes.iter().for_each(|&s| m.shape(s, h));
     }
 }
 
@@ -484,14 +488,6 @@ impl Vm {
                 }
                 Kind::Native(n) => {
                     let n = *n;
-                    if ctor && !n.ctor {
-                        return Err(self.not_callable(f, true));
-                    }
-                    let realm = self.native_realm(&n, at);
-                    return self.call_native(n.f, realm, fo, at, argc, nt).map(Some);
-                }
-                Kind::NativeWith(n) => {
-                    let n = n.n;
                     if ctor && !n.ctor {
                         return Err(self.not_callable(f, true));
                     }
@@ -807,8 +803,9 @@ impl Vm {
         let start = Instant::now();
         let mut size = self.heap.step_size();
         if self.gc_stress {
+            self.heap.until = None;
             // Every size, from a single object to everything.
-            size = [1, 1, 200, 5_000, 100_000, usize::MAX][self.gc_gap as usize % 6];
+            size = [1, 1, 200, 5_000, 100_000, 100_000, 100_000, usize::MAX][self.gc_gap as usize % 8];
         }
         if !self.heap.sweep_step(size) {
             self.mark_step(size);
@@ -818,6 +815,7 @@ impl Vm {
     /// A whole collection on demand.
     pub fn collect_garbage(&mut self) {
         self.heap.forget_marking();
+        self.heap.until = None;
         self.mark_step(usize::MAX);
         while self.heap.sweep_step(usize::MAX) {}
     }
@@ -1990,7 +1988,7 @@ impl Vm {
         {
             self.heap.note_cached(before);
             self.heap.remember(ic, Ic { shape: before, slot, ..Ic::new(key) });
-            self.heap.objs[o.0].slots[slot as usize] = v;
+            self.heap.store(o, v).slots[slot as usize] = v;
             return Ok(());
         }
         let fields = self.heap.objs[o.0].slots.len();

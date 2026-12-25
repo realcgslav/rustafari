@@ -655,6 +655,8 @@ impl Nook {
             // Obrazy strony poznajemy z układu, więc przed `load` powstaje choć raz, nawet poza oknem.
             if !self.told.get() && p.live.is_none() && p.styled() && p.behind() && self.drawn() {
                 p.relayout(size, fonts, Some(&nest.loader));
+                // Backgrounds are known only from the paint commands.
+                p.complete(fonts, Some(&nest.loader));
                 self.awake.set(true);
             }
             if let Some((s, to)) = p.refresh.take() {
@@ -817,7 +819,7 @@ impl Page {
     /// Whether the point lies in an embedded frame that scrolls on its own there.
     pub(super) fn frame_scrolls(&self, at: (f32, f32)) -> bool {
         let Some((tree, _)) = &self.view else { return false };
-        self.hit(at).and_then(|h| Some((h.at, &tree.boxes[h.id], self.kid(tree.boxes[h.id].node?)?))).is_some_and(|(p, b, k)| {
+        self.hit_ready(at).and_then(|h| Some((h.at, &tree.boxes[h.id], self.kid(tree.boxes[h.id].node?)?))).is_some_and(|(p, b, k)| {
             let at = (p.0 - b.x - b.border.left - b.padding.left, p.1 - b.y - b.border.top - b.padding.top);
             k.peek(|p| p.reader_room().into_iter().any(wide) || !p.is_bare(at))
         })
@@ -1229,8 +1231,8 @@ impl Page {
     }
 
     pub(super) fn corner(&self, n: NodeId) -> Option<(f32, f32)> {
-        let ((id, r), (_, list)) = (self.hole(n)?, self.view.as_ref()?);
-        let t = list.clips[list.clip_of(id) as usize].total;
+        let ((id, r), (tree, list)) = (self.hole(n)?, self.view.as_ref()?);
+        let t = list.clips[list.clip_of(tree, id) as usize].total;
         Some((r.x0 + t.0 - self.scroll.0, r.y0 + t.1 - self.scroll.1))
     }
 
@@ -1334,7 +1336,7 @@ impl Page {
     // --- Wejście ---
 
     /// Ramka pod punktem okna i ten punkt w jej oknie.
-    fn under(&self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
+    fn under(&mut self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
         if self.still || !self.has_kids() || self.on_bar(at) {
             return None;
         }
@@ -1441,8 +1443,9 @@ impl Page {
         Some(self.frames()?.over.as_ref().filter(|k| !k.closed.get())?.peek(f))
     }
 
-    pub(crate) fn cursor_kid(&self) -> Option<Cursor> {
-        self.over_peek(Page::cursor)
+    pub(crate) fn cursor_kid(&mut self) -> Option<Cursor> {
+        let k = self.frames()?.over.clone().filter(|k| !k.closed.get())?;
+        self.into(&k, Page::cursor)
     }
 
     /// Numer strony, do której trafia klawiatura: tej albo ramki w niej.

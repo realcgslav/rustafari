@@ -146,7 +146,6 @@ fn to_string(vm: &mut Vm, a: Args) -> JsResult {
             return Ok(vm.string(s));
         }
         Kind::Native(n) => Some((n.name, n.prefix)),
-        Kind::NativeWith(n) => Some((n.n.name, n.n.prefix)),
         Kind::HostFn(n) => Some((n.n.name, n.n.prefix)),
         _ => None,
     };

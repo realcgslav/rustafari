@@ -204,11 +204,14 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     if path == "/line" {
                         return echo(r, &key, "");
                     }
-                    if path == "/wolna" {
+                    if path == "/wolna" || path.starts_with("/slow/") {
                         std::thread::sleep(Duration::from_millis(400));
                     }
                     let html: Vec<u8> = match path.as_str() {
                         p if p.starts_with("/obraz/") => picture(&p[7..]),
+                        p if p.starts_with("/slow/") => picture(&p[6..]),
+                        "/late" => late_picture("/slow/1", "/obraz/2").into(),
+                        "/late-drawing" => late_picture("/icons.svg", "/slow/2").into(),
                         "/galeria" => {
                             let list: String = (0..40).map(|i| format!("<img src=/obraz/{i} style='display:block;width:300px;height:300px;margin-bottom:200px'>")).collect();
                             format!("<!doctype html><title>Galeria</title><style>body{{margin:0}}</style>{list}<img src=/obraz/zly width=9 height=9>").into()
@@ -295,6 +298,12 @@ fn echo(mut r: BufReader<std::net::TcpStream>, key: &str, more: &str) {
         data.iter_mut().zip(head[2..].iter().cycle()).for_each(|(b, m)| *b ^= m);
         let _ = r.get_mut().write_all(&[&[head[0], data.len() as u8], &data[..]].concat());
     }
+}
+
+/// A page that writes down the order in which a lazy picture, an ordinary one and the page itself have loaded.
+fn late_picture(lazy: &str, plain: &str) -> String {
+    format!("<!doctype html><script>const log = []; onload = () => log.push('page')</script>\
+        <img loading=lazy src={lazy} width=50 height=50 onload=\"log.push('lazy')\"><img src={plain} width=50 height=50 onload=\"log.push('plain')\">")
 }
 
 /// A PNG picture of 600 by 600 whose colour comes from its number. Any other name gives a file cut in half.
@@ -1702,6 +1711,15 @@ fn icons_can_be_seen_on_the_bar() {
     assert!(!ui::lost(&black, &fonts));
     assert!(ui::lost(&svg("<circle cx='8' cy='8' r='7' fill='#fff'/>"), &fonts));
     assert!(!ui::lost(&svg("<rect width='16' height='16' fill='#fff'/><circle cx='8' cy='8' r='5' fill='#f60'/>"), &fonts));
+}
+
+#[test]
+fn load_waits_for_ordinary_pictures_only() {
+    for (path, order) in [("/late", "plain,page,lazy"), ("/late-drawing", "lazy,plain,page")] {
+        let (mut d, ..) = open(path);
+        run(&mut d, "watch 1");
+        assert_eq!(run(&mut d, "js log.join()"), order, "{path}");
+    }
 }
 
 #[test]

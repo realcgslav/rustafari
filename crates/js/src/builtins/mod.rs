@@ -46,7 +46,7 @@ intrinsics! {
     RegExpProto RegExp ArrayBufferProto SharedArrayBufferProto ArrayBuffer SharedArrayBuffer DataViewProto TypedArrayProto TypedArray
     I8Proto U8Proto U8CProto I16Proto U16Proto I32Proto U32Proto F16Proto F32Proto F64Proto I64Proto U64Proto
     I8 U8 U8C I16 U16 I32 U32 F16 F32 F64 I64 U64
-    Array ArraySpecies ArrayValues ArrayIterNext MapIterNext SetIterNext StringIterNext HelperNext GeneratorNext
+    Array ArraySpecies ArrayFromAsync PromiseSpecies ArrayValues ArrayIterNext MapIterNext SetIterNext StringIterNext HelperNext GeneratorNext
     CollatorProto NumberFormatProto DateTimeFormatProto PluralRulesProto RelativeTimeFormatProto ListFormatProto
     SegmenterProto SegmentsProto SegmentIteratorProto LocaleProto DisplayNamesProto
     FnCall FnHasInstance Eval ThrowTypeError RegistryCleanup RegExpExec ObjectToString
@@ -155,6 +155,20 @@ impl Vm {
     pub(crate) fn species_getter(&mut self, c: ObjId) {
         self.getter(c, "@@species", return_this, None);
     }
+    /// The same, and the engine remembers the function to know later whether a page has replaced it.
+    pub(crate) fn known_species_getter(&mut self, c: ObjId, slot: I) {
+        self.species_getter(c);
+        if let Some(g) = self.getter_of(c, atoms::sym_species) {
+            self.set_intr(slot, g);
+        }
+    }
+    /// The function behind an own accessor.
+    pub(crate) fn getter_of(&self, o: ObjId, key: PropKey) -> Option<ObjId> {
+        let ob = &self.heap.objs[o.0];
+        let a = ob.slots[self.heap.find(ob.shape, key)?.0 as usize].as_accessor()?;
+        let Kind::Accessor(g, _) = self.heap.objs[a.0].kind else { return None };
+        g.as_obj()
+    }
     pub(crate) fn namespace_obj(&mut self, name: &str) -> ObjId {
         let o = self.new_object();
         self.tag(o, name);
@@ -209,6 +223,7 @@ pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
         object_shape,
         array_shape,
         function_shape,
+        capturing_shapes: Vec::new(),
         result_shape,
         regexp_shape: object_shape,
         regexp_slots: Vec::new(),

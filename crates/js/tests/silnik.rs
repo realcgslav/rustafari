@@ -305,6 +305,51 @@ fn weak_collections_survive_their_dead_entries() {
     )]);
 }
 
+/// Long lists are looked through in parts between which scripts change them. The check that comes with every collection
+/// finds what was missed.
+#[test]
+fn long_lists_change_while_they_are_marked() {
+    check(&[(
+        "const N = 3000, a = [], d = {}, m = new Map, s = new Set, w = new WeakMap, keys = [];
+        for (let i = 0; i < N; i++) { a.push({ i }); d['k' + i] = { i }; m.set({ i }, [i]); s.add('s' + i); keys.push({ i }); w.set(keys[i], { i }); }
+        let sum = 0;
+        for (let i = 0; i < 1500; i++) {
+            // From the part that waits to the part that was seen, and the other way round.
+            a.push(a.shift()); a[i] = { i: a[i].i, n: [i] }; a.push({ i: a.pop().i });
+            a.splice(i, 1, { i: 0 }); if (i % 100 == 0) a.reverse();
+            d['n' + i] = [i]; delete d['k' + i]; d['k' + (N - 1 - i)] = { i };
+            const k = m.keys().next().value; m.delete(k); m.set({ i: k.i }, [k.i]);
+            s.delete('s' + i); s.add('t' + i);
+            const old = keys[i]; keys[i] = { i }; w.set(keys[i], { i: w.get(old).i }); w.set(keys[N - 1 - i], [i]);
+        }
+        for (const x of a) sum += x.i >= 0;
+        for (const x in d) sum += d[x] !== undefined;
+        for (const [k, v] of m) sum += k.i === v[0];
+        for (const x of s) sum += x.length > 1;
+        for (const k of keys) sum += typeof w.get(k) == 'object';
+        [sum, a.length, m.size, s.size].join()",
+        "15000,3000,3000,3000",
+    )]);
+    // One kind of change at a time, because another one would have the whole list looked through again.
+    check(&[
+        (
+            "const q = []; for (let i = 0; i < 30000; i++) q.push({ i }); for (let i = 0; i < 9000; i++) { q.shift(); q.push({ i }); }
+            let sum = 0; for (const x of q) sum += x.i >= 0; sum",
+            "30000",
+        ),
+        (
+            "const d = {}; for (let i = 0; i < 9000; i++) d['name' + i] = i; let sum = 0; for (const k in d) sum += k == 'name' + d[k]; sum",
+            "9000",
+        ),
+        // A new object must not find what a dead one with the same number has left.
+        (
+            "const w = new WeakMap; let found = 0;
+            for (let i = 0; i < 40000; i++) { const o = {}; found += w.has(o); if (i % 20000 < 9000) w.set(o, i); } found",
+            "0",
+        ),
+    ]);
+}
+
 #[test]
 fn bledy_ze_stosem() {
     let mut vm = Vm::new();

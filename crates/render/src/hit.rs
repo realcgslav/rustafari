@@ -16,22 +16,6 @@ pub(crate) enum Target {
     Layer { end: u32, item: u32 },
 }
 
-/// The first entry of each box in `targets`, and for each entry the innermost layer around it.
-#[derive(Default)]
-pub(crate) struct Index {
-    first: Vec<u32>,
-    around: Vec<u32>,
-}
-
-const NOWHERE: u32 = u32::MAX;
-
-/// A box in the list: the area it scrolls with, and the layers around it from the innermost.
-#[derive(Clone, Debug, Default)]
-pub struct Place {
-    clip: u32,
-    layers: Vec<u32>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     /// Trafione pudełko. Dla tekstu jest to pudełko tekstu.
@@ -105,97 +89,6 @@ impl List {
             }
         }
         best
-    }
-
-    /// Where everything is in the list, found once and only when somebody asks. Scripts ask for hundreds of boxes in every frame.
-    fn index(&self) -> &Index {
-        self.index.get_or_init(|| {
-            let (mut index, mut around) = (Index::default(), Vec::<(usize, u32)>::new());
-            for (i, t) in self.targets.iter().enumerate() {
-                while around.pop_if(|l| l.0 <= i).is_some() {}
-                index.around.push(around.last().map_or(NOWHERE, |l| l.1));
-                match *t {
-                    Target::Layer { end, .. } => around.push((end as usize, i as u32)),
-                    Target::Box { id, .. } => {
-                        let id = id as usize;
-                        if index.first.len() <= id {
-                            index.first.resize(id + 1, NOWHERE);
-                        }
-                        if index.first[id] == NOWHERE {
-                            index.first[id] = i as u32;
-                        }
-                    }
-                    Target::Lines { .. } => {}
-                }
-            }
-            index
-        })
-    }
-
-    /// The first entry of a box.
-    fn entry(&self, id: Id) -> Option<usize> {
-        self.index().first.get(id).filter(|&&t| t != NOWHERE).map(|&t| t as usize)
-    }
-
-    /// The layers around a box, from the innermost.
-    fn layers(&self, id: Id) -> impl Iterator<Item = u32> {
-        let up = move |t: usize| Some(self.index().around[t]).filter(|&t| t != NOWHERE).map(|t| t as usize);
-        std::iter::successors(self.entry(id).and_then(up), move |&t| up(t)).filter_map(|t| if let Target::Layer { item, .. } = self.targets[t] { Some(item) } else { None })
-    }
-
-    /// Where a box is in the list. One that isn't painted has no place.
-    pub fn place_of(&self, id: Id) -> Option<Place> {
-        self.entry(id)?;
-        Some(Place { clip: self.clip_of(id), layers: self.layers(id).collect() })
-    }
-
-    /// The rectangle of a box as the window shows it when the page is scrolled by `scroll`, with everything that has moved it.
-    pub fn in_window(&self, place: &Place, r: Rect, scroll: (f32, f32)) -> Rect {
-        let by = |r: Rect, t: (f32, f32)| Rect { x0: r.x0 + t.0, y0: r.y0 + t.1, x1: r.x1 + t.0, y1: r.y1 + t.1 };
-        let mut r = by(r, self.clips[place.clip as usize].total);
-        for &item in &place.layers {
-            let item = &self.items[item as usize];
-            let Draw::Layer { matrix, fixed, .. } = &item.draw else { continue };
-            r = by(matrix.bounds(&r), self.clips[item.clip as usize].total);
-            if *fixed {
-                return r;
-            }
-        }
-        by(r, (-scroll.0, -scroll.1))
-    }
-
-    /// Obszar przewijania, w którym leży pudełko.
-    pub fn clip_of(&self, id: Id) -> u32 {
-        self.entry(id).map_or(0, |t| if let Target::Box { clip, .. } = self.targets[t] { clip } else { 0 })
-    }
-
-    /// How far the layers around a box have moved it, and whether one of them stands still in the window.
-    /// `clip_of` tells only what happens inside the innermost layer.
-    pub fn carried(&self, id: Id) -> ((f32, f32), bool) {
-        let mut by = (0.0, 0.0);
-        for item in self.layers(id) {
-            let item = &self.items[item as usize];
-            let t = self.clips[item.clip as usize].total;
-            by = (by.0 + t.0, by.1 + t.1);
-            if matches!(item.draw, Draw::Layer { fixed: true, .. }) {
-                return (by, true);
-            }
-        }
-        (by, false)
-    }
-
-    /// In which directions a fixed box goes with the page all the same, because it follows an anchor there.
-    pub fn follows_page(&self, id: Id) -> (bool, bool) {
-        let clips = |c: u32| std::iter::successors(Some(c), |&c| (c != 0).then(|| self.clips[c as usize].parent));
-        self.layers(id).flat_map(|item| clips(self.items[item as usize].clip)).fold((false, false), |on, c| match &self.clips[c as usize].motion {
-            crate::Motion::Follow(f) if f.page > 0.0 => (on.0 || f.follow.x, on.1 || f.follow.y),
-            _ => on,
-        })
-    }
-
-    /// Obszar przewijania, w którym leżą wiersze kontenera.
-    pub fn clip_of_lines(&self, id: Id) -> u32 {
-        self.targets.iter().find_map(|t| if let Target::Lines { id: i, clip } = t { (*i as Id == id).then_some(*clip) } else { None }).unwrap_or(0)
     }
 
     /// Czy punktu nie odcina żaden obszar przycinania.

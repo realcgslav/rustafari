@@ -96,15 +96,16 @@ impl Page {
 
     /// How far the lines of a box are in the window from where the layout put them.
     fn slide_of(&self, id: Id) -> Option<(f32, f32)> {
-        let list = &self.view.as_ref()?.1;
-        let t = list.clips[list.clip_of_lines(id) as usize].total;
+        let (tree, list) = self.view.as_ref()?;
+        let t = list.clips[list.clip_of_lines(tree, id) as usize].total;
         Some((t.0 - self.scroll.0, t.1 - self.scroll.1))
     }
 
     /// The place nearest to a point of the window: in the given element, or in what lies under the point.
-    pub(crate) fn place_near(&self, at: (f32, f32), inside: Option<NodeId>) -> Option<Spot> {
+    pub(crate) fn place_near(&mut self, at: (f32, f32), inside: Option<NodeId>) -> Option<Spot> {
         let Some(host) = inside else {
-            return self.pos_at(at).and_then(|p| self.spot_of(p)).or_else(|| Some((self.node_at(at)?, 0)));
+            let text = self.pos_at(at).and_then(|p| self.spot_of(p));
+            return if text.is_some() { text } else { Some((self.node_at(at)?, 0)) };
         };
         let (tree, _) = self.view.as_ref()?;
         let start = tree.box_of(host)?;
