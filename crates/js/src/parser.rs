@@ -144,7 +144,12 @@ pub struct Parser<'a> {
     is_module: bool,
     is_eval: bool,
     stack_limit: usize,
+    /// Statements read so far.
+    read: u32,
 }
+
+/// A big script takes a tenth of a second to parse. The host gets a word in every that many statements, some 50 µs.
+const BREATH: u32 = 64;
 
 const NO_POS: u32 = u32::MAX;
 
@@ -194,6 +199,7 @@ impl<'a> Parser<'a> {
             is_module: module,
             is_eval: false,
             stack_limit,
+            read: 0,
         }
     }
 
@@ -2387,6 +2393,10 @@ impl<'a> Parser<'a> {
     /// `list`: miejsce, w którym wolno deklarować (nie samotne ciało `if`).
     fn statement(&mut self, list: bool) -> PResult<NodeId> {
         self.guard()?;
+        self.read += 1;
+        if self.read.is_multiple_of(BREATH) {
+            self.heap.pause.map(|f| f());
+        }
         let pos = self.tok.start;
         let node = match self.tok.kind {
             Tok::LBrace => return self.block(),

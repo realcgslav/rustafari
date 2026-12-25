@@ -41,8 +41,8 @@ pub struct View<'a> {
     pub marks: &'a [Mark],
     /// Kursor pisania: pole i prostokąt we współrzędnych układu.
     pub caret: Option<(Id, Rect)>,
-    /// Czy obrazy, których pikseli jeszcze nie ma, rozkodować na miejscu. Inaczej ta klatka je pomija.
-    pub whole: bool,
+    /// Pictures without pixels are decoded for this frame when they have at most this many of them. The frame does without the rest.
+    pub decode: u64,
     /// Suwaki okna w pikselach CSS okna.
     pub bars: [Option<Rect>; 2],
     /// Oddaje stronę z ramki o podanym numerze.
@@ -806,7 +806,7 @@ impl Lower<'_> {
                             let level = p.level(tile.w(), tile.h());
                             self.seen.push(Seen { photo: p.clone(), level, zone, frame: self.frame });
                             // Ready pixels look the same whether the page is still loading or not, so they are the same command.
-                            let ready = self.view.whole || p.find(level).is_some();
+                            let ready = p.find(level).is_some() || p.quick(self.view.decode);
                             let texture = if ready { Some(Texture::Photo(p.clone(), level)) } else { p.any().map(Texture::Ready) };
                             if let Some(texture) = texture {
                                 add(shape.rect, OpKind::Image { shape, tile, tiling, texture });

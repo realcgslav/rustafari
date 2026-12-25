@@ -469,7 +469,7 @@ impl HostClass for Decls {
             return Ok(None);
         }
         if let Some(i) = key.as_index() {
-            let name = names(vm, this.into())?.into_iter().nth(i as usize);
+            let name = name_at(vm, this.into(), i as usize)?;
             return Ok(name.map(|n| vm.string(n)));
         }
         let Some(name) = css_name(&vm.key_text(key)) else { return Ok(None) };
@@ -486,7 +486,7 @@ impl HostClass for Decls {
         Ok(true)
     }
     fn keys(&self, vm: &mut Vm, this: ObjId) -> R<Vec<PropKey>> {
-        let n = names(vm, this.into())?.len();
+        let n = count(vm, this.into())?;
         let mut out: Vec<PropKey> = (0..n as u32).map(PropKey::index).collect();
         for name in KNOWN.split_ascii_whitespace() {
             out.push(vm.key(&camel(name)));
@@ -518,11 +518,21 @@ pub(crate) fn camel(name: &str) -> String {
     out
 }
 
-fn names(vm: &mut Vm, v: Value) -> R<Vec<String>> {
+/// The properties a computed style lists. Scripts walk them by number, so the list is made only once.
+fn longhands() -> &'static [&'static str] {
+    static ALL: OnceLock<Vec<&str>> = OnceLock::new();
+    ALL.get_or_init(|| KNOWN.split_ascii_whitespace().filter(|n| rf_css::style::parts(n) == [*n]).collect())
+}
+
+fn count(vm: &mut Vm, v: Value) -> R<usize> {
+    if computed(vm, v).is_some() { Ok(longhands().len()) } else { Ok(load(vm, v)?.len()) }
+}
+
+fn name_at(vm: &mut Vm, v: Value, i: usize) -> R<Option<String>> {
     if computed(vm, v).is_some() {
-        return Ok(KNOWN.split_ascii_whitespace().filter(|n| rf_css::style::parts(n) == [*n]).map(str::to_owned).collect());
+        return Ok(longhands().get(i).map(|n| n.to_string()));
     }
-    Ok(load(vm, v)?.into_iter().map(|d| d.name).collect())
+    Ok(load(vm, v)?.into_iter().nth(i).map(|d| d.name))
 }
 
 fn make(vm: &mut Vm, source: Source) -> Value {
@@ -592,7 +602,7 @@ fn set_css_text(vm: &mut Vm, a: Args) -> R {
 }
 fn length(vm: &mut Vm, a: Args) -> R {
     block(vm, a.this)?;
-    Ok(Value::int(names(vm, a.this)?.len() as i32))
+    Ok(Value::int(count(vm, a.this)? as i32))
 }
 fn parent_rule(_: &mut Vm, _: Args) -> R {
     Ok(Value::NULL)
@@ -637,7 +647,7 @@ fn item(vm: &mut Vm, a: Args) -> R {
     block(vm, a.this)?;
     let i = a.at(vm, 0);
     let i = vm.to_int32(i)? as u32 as usize;
-    let s = names(vm, a.this)?.into_iter().nth(i).unwrap_or_default();
+    let s = name_at(vm, a.this, i)?.unwrap_or_default();
     Ok(vm.string(s))
 }
 

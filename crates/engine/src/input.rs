@@ -1049,7 +1049,7 @@ impl Page {
     }
 
     /// The innermost area under the point that can still move in the given direction. `None` means the page itself.
-    fn scroller_at(&self, at: (f32, f32), dx: f32, dy: f32) -> Option<NodeId> {
+    pub(crate) fn scroller_at(&self, at: (f32, f32), dx: f32, dy: f32) -> Option<NodeId> {
         let mut clip = self.hit(at).map_or(0, |h| {
             // Puste miejsce w przewijanym pudełku należy do niego, a nie do obszaru, w którym ono leży.
             let own = |c: &rf_render::Clip| matches!(&c.motion, Motion::Scroll(s) if s.id == h.id);

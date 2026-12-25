@@ -504,3 +504,27 @@ fn stara_strona_ramki_znika() {
     vm.collect_garbage();
     assert_eq!((vm.realms_alive(), kept.obj(&vm)), (2, Some(window)));
 }
+
+/// Nothing but reading the text of a big script takes a tenth of a second, and the host has something to do meanwhile.
+#[test]
+fn the_host_gets_a_word_while_a_script_is_parsed() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static ASKED: AtomicU32 = AtomicU32::new(0);
+    let mut vm = Vm::new();
+    vm.set_pause(Some(|| ASKED.fetch_add(1, Ordering::Relaxed) == u32::MAX));
+    // Without a deadline a running script asks nobody, so only the parser is left.
+    let src = format!("function big() {{ {} }} 7", "if (a) { b(function () { c = 1; }); }".repeat(1000));
+    assert_eq!(text(&mut vm, &src), "7");
+    assert!(ASKED.load(Ordering::Relaxed) >= 40, "{ASKED:?}");
+}
+
+/// The short way of lower-casing gives the same as the full one, for every letter alone and next to others.
+#[test]
+fn lower_case_by_units() {
+    let mut vm = Vm::new();
+    let src = "let bad = []; for (let c = 0x80; c < 0x10000; c++) { const t = String.fromCharCode(c); \
+        const alone = t.toLowerCase(), long = ('Zażółć ' + t + ' GĘŚLĄ').toLowerCase(), pair = ('Zażółć ' + t + ' GĘŚLĄ \\u{1F600}').toLowerCase(); \
+        if (long != 'zażółć ' + alone + ' gęślą' || pair != long + ' \\u{1F600}') bad.push(c.toString(16)) } \
+        [bad.join(), 'ΑΣ ΣΑΣ'.toLowerCase(), 'İŻ'.toLowerCase().length, 'ŻÓŁĆ'.toLowerCase()].join('|')";
+    assert_eq!(text(&mut vm, src), "|ας σας|3|żółć");
+}

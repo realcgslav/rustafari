@@ -279,6 +279,8 @@ pub struct Browser {
     arrow: Option<Overlay>,
     typed: Instant,
     frame: Instant,
+    /// Whether the page was laid out after the last frame.
+    relaid: bool,
     pub wants: Vec<Want>,
     pub quit: bool,
     /// More results from the network are waiting.
@@ -310,7 +312,7 @@ enum Swipe {
 const SWIPE: f32 = 110.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Layer {
+pub(crate) enum Layer {
     Bar,
     Find,
     List,
@@ -441,6 +443,7 @@ impl Browser {
             arrow: None,
             typed: Instant::now(),
             frame: Instant::now(),
+            relaid: false,
             wants: vec![],
             quit: false,
             flooded: false,
@@ -1597,7 +1600,7 @@ impl Browser {
 
     // --- Mouse ---
 
-    fn layer(&self) -> Layer {
+    pub(crate) fn layer(&self) -> Layer {
         let over = |o: &Option<Overlay>| o.as_ref().is_some_and(|o| o.rect.holds(self.mouse));
         if over(&self.list) {
             Layer::List
@@ -1611,7 +1614,7 @@ impl Browser {
     }
 
     /// The page of a layer, and the mouse in its coordinates.
-    fn target(&mut self, l: Layer) -> Option<(&mut Page, (f32, f32))> {
+    pub(crate) fn target(&mut self, l: Layer) -> Option<(&mut Page, (f32, f32))> {
         let (x, y) = self.mouse;
         let (top, zoom) = (self.top(), self.tab().zoom);
         let o = match l {
@@ -1732,6 +1735,9 @@ impl Browser {
 
     /// The address of the link under the mouse, the message next to a field, or the name of a button.
     fn refresh_status(&mut self) {
+        if self.glancing() {
+            return;
+        }
         let (size, top, zoom) = (self.size, self.top(), self.tab().zoom);
         let page = self.tabs[self.at].page.as_ref();
         let link = || page.filter(|_| self.popup.is_none()).and_then(Page::hovered_link).map(|u| u.to_string());
@@ -2487,6 +2493,12 @@ impl Browser {
         if self.page().is_some_and(|p| p.wants_frame() && p.ready()) {
             self.stale[0] |= self.busy(self.at, |p, _| p.frame()).unwrap_or(false);
         }
+        // Laid out here and not while drawing, because here the reader may go on scrolling.
+        if self.page().is_some_and(|p| p.ready() && p.outdated()) {
+            let (view, loader) = (self.view(self.at), self.loader.clone());
+            self.busy(self.at, |p, fonts| p.update(view, fonts, Some(&loader)));
+            (self.stale[0], self.relaid) = (true, true);
+        }
     }
 
     /// Draws the window into a buffer of `pixels()` size. Computes only what has changed.
@@ -2498,7 +2510,9 @@ impl Browser {
         let (w, h) = self.pixels();
         let k = self.scale;
         let top = ((self.top() * k).round() as usize).min(h);
-        if self.stale[1] {
+        // The bar tells about pages, and a still knows neither its title nor its state.
+        let bar_waits = self.glancing();
+        if self.stale[1] && !bar_waits {
             self.order_icons();
             self.refresh_bar();
         }
@@ -2518,7 +2532,7 @@ impl Browser {
                 let start = Instant::now();
                 let own = !self.popup.as_ref().is_some_and(Popup::types);
                 (p.focused, p.ratio) = (self.focus == Focus::Page && own, k * zoom);
-                let moved = p.outdated() && !held;
+                let moved = (std::mem::take(&mut self.relaid) || p.outdated()) && !held;
                 // In the middle of a script only the finished layout can be shown.
                 if held { p.look_ahead(&self.loader) } else { p.update(view, &self.fonts, Some(&self.loader)) }
                 // After a change of the layout, another element may lie under the still mouse.
@@ -2543,11 +2557,12 @@ impl Browser {
             }
             let below = |list: &Vec<Patch>| list.iter().map(|&[x, y, w, h]| [x, y + top, w, h]).collect();
             fresh = body.fresh.as_ref().map(below);
-            if t.page.as_ref().is_some_and(Page::loading) != t.pending.is_some() {
+            if !bar_waits && t.page.as_ref().is_some_and(Page::loading) != t.pending.is_some() {
                 self.stale[1] = true;
             }
         }
-        if std::mem::take(&mut self.stale[1])
+        if !bar_waits
+            && std::mem::take(&mut self.stale[1])
             && top > 0
             && let Some(o) = &mut self.bar
         {

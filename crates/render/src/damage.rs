@@ -46,9 +46,9 @@ pub struct Key {
 }
 
 impl Key {
-    /// `None`, gdy brakuje jeszcze pikseli obrazów albo na stronie jest płótno lub ramka: te zmieniają się same.
+    /// `None` while pixels of pictures are on their way, or when the page has a canvas or a frame: those change by themselves.
     pub fn new(list: &List, v: &View) -> Option<Key> {
-        (v.whole && !list.fluid).then(|| Key { issue: list.issue, scroll: v.scroll, scale: v.scale, marks: v.marks.to_vec(), caret: v.caret })
+        (v.decode > 0 && !list.fluid).then(|| Key { issue: list.issue, scroll: v.scroll, scale: v.scale, marks: v.marks.to_vec(), caret: v.caret })
     }
 }
 

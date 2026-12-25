@@ -2,7 +2,7 @@
 
 use rf_css::{Cascade, Sheet, State};
 use rf_dom::{Document, NodeId};
-use rf_layout::{Changes, Natural, Tree, containers, difference, layout};
+use rf_layout::{Changes, Natural, Old, Tree, containers, difference, layout};
 use rf_text::Fonts;
 use std::rc::Rc;
 
@@ -171,7 +171,7 @@ impl Look {
         c.containers = std::mem::take(containers);
         let natural = |n: NodeId, _: Option<&str>| Some(Natural::fixed(doc.attr(n, "width")?.parse().ok()?, doc.attr(n, "height")?.parse().ok()?));
         let outline = |_: Option<NodeId>, _: &rf_css::Style, o: &rf_layout::Outlined| Some(vec![[0.0, 0.0, o.size.0, o.size.1]]);
-        let out = FONTS.with(|fonts| layout(doc, &mut c, &State::default(), fonts, &natural, &outline, &|_| (0.0, 0.0), old));
+        let out = FONTS.with(|fonts| layout(doc, &mut c, &State::default(), fonts, &natural, &outline, &|_| (0.0, 0.0), old.map(|(tree, changes)| Old { tree, changes, void: false, rest: None })));
         *containers = c.containers;
         out
     }
