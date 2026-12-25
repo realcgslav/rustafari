@@ -118,6 +118,7 @@ impl Drop for Work<'_> {
         }
         self.browser.meanwhile.running = None;
         self.browser.meanwhile.gone = false;
+        rf_engine::leaving(false);
         if let Some(t) = self.browser.tabs.iter_mut().find(|t| t.id == self.tab) {
             t.page = self.page.take();
         }
@@ -199,7 +200,10 @@ impl Browser {
 
     /// The same for what takes the reader away from tab `i`. A script that waits for its server gives up.
     pub fn put_off_leaving(&mut self, i: usize, f: impl FnOnce(&mut Browser) + 'static) {
-        self.meanwhile.gone |= self.held(i);
+        if self.held(i) {
+            self.meanwhile.gone = true;
+            rf_engine::leaving(true);
+        }
         self.put_off(f);
     }
 
@@ -221,7 +225,10 @@ impl Browser {
             return Some(i);
         }
         let place = |b: &Browser| b.tabs.iter().position(|t| t.id == id);
-        let objects = self.busy(i, |p, _| p.objects()) == Some(true);
+        let objects = self.busy(i, |p, _| {
+            rf_engine::leaving(true);
+            p.objects()
+        }) == Some(true);
         let i = place(self)?;
         if !objects {
             return Some(i);

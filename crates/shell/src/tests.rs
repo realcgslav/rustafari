@@ -76,7 +76,7 @@ fn an_endless_goodbye_keeps_nobody() {
     assert!(start.elapsed() > Duration::from_millis(50), "the page was asked");
     run(&mut d, &format!("open {base}/dalej"));
     assert!(d.browser.tab().url().ends_with("/dalej"));
-    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
     d.browser.meanwhile.desk = None;
 }
 
@@ -1292,6 +1292,16 @@ fn a_busy_tab_can_be_closed_and_crash() {
         b.mods.ctrl = false;
     });
     assert_eq!((d.browser.tabs.len(), url(&d)), (1, format!("{base}/dalej")));
+    // Its script doesn't keep the reader for long, even when it never ends by itself.
+    run(&mut d, &format!("key Ctrl+t\nopen {base}/busy"));
+    let start = Instant::now();
+    during(&mut d, "for (;;);", |b| {
+        b.mods.ctrl = true;
+        b.key(Key::Text("w".into()));
+        b.mods.ctrl = false;
+    });
+    assert_eq!((d.browser.tabs.len(), url(&d)), (1, format!("{base}/dalej")));
+    assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
     // A fault while the browser is parked leaves it whole.
     run(&mut d, &format!("key Ctrl+t\nopen {base}/busy"));
     let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| during(&mut d, "long(60)", |_| panic!("on purpose"))));
