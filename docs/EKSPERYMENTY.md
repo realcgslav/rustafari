@@ -1948,6 +1948,45 @@ A page with a paused film draws nothing.
 
 **What is left:** Media Source Extensions, so YouTube, Twitch and most portals' players still don't play. Decoding on the graphics card. Films on canvas and `requestVideoFrameCallback`. Subtitles exist for scripts, but aren't fetched or shown. HDR films have wrong colours. No ALSA without PulseAudio or PipeWire, and no Windows: sockets, shared memory and the walls are for Linux. `canPlayType` guesses until the first film has been played.
 
+## 102. Streams: an answer is read while it comes
+
+**The question.** The PDF.js viewer stopped at "ReadableStream is not defined". `Response.body` was a stand-in that gave everything at once, after the whole answer had come.
+
+**What was done.**
+
+- *All of the streams are one JavaScript file*, read when a page asks for the first name from it. `text()`, `json()` and `arrayBuffer()` of an ordinary answer never touch it: a body is plain bytes until somebody asks for `body`.
+- *`fetch()` gives the answer when its head comes*, if the answer is longer than 64 KB or doesn't say how long it is. The thread of the network writes into a buffer shared with the script. A script that reads slowly makes the server wait after 16 MB. An answer that is dropped or abandoned closes the connection.
+- *CORS is checked on the head of the answer*, before the first byte goes to the script.
+- *A stream sent to a worker or another window* goes on through a pair of ports.
+- *`CompressionStream` and `DecompressionStream`* use `flate2`, which the network already needed. Content cut short or with something after its end is an error.
+
+**Measured.** WPT, passed subtests before and after: `streams` 44 of 2317 and 2458 of 2485, `compression` 0 and 460 of 636, `fetch` 1964 and 2211, `encoding` 225,197 and 378,862. In `compression` the missing ones need Brotli or WebAssembly. The PDF.js viewer shows its document, 14 pages, with 99 MB for the whole browser.
+
+Medians of five. Other work was running, with a load between 10 and 25, so only large differences mean something. Two runs for ours, one for the others:
+
+| | Rustafari | Chromium | Firefox |
+|---|---|---|---|
+| 50,000 chunks through a `ReadableStream` | 335, 575 ms | 270 ms | 429 ms |
+| 20,000 chunks through a `TransformStream` | 714, 1128 ms | 513 ms | 771 ms |
+| `gzip` of 4.4 MB | 207, 272 ms | 152 ms | 182 ms |
+| and back, as text | 27, 23 ms | 30 ms | 51 ms |
+| 60 MB from a local server, read in parts | 156, 105 ms | 174 ms | 359 ms |
+| the same with `arrayBuffer()` | 254, 246 ms | 203 ms | 310 ms |
+
+Small chunks are slower than in Chromium: each needs many promises, and promises are slow in our interpreter. A shortcut for a chunk that is already waiting and one shared settled promise took off only 2.5% of the instructions.
+
+**Limits of workers.** A tab has at most 256 workers, and the next one gets an `error` event. One worker may have 512 MB, like a page, and all workers of a tab 1 GB together. Messages that nobody has received count as the sender's. When there is too much, a worker that has at least an even share is stopped, and its page learns why. Tests: 400 workers at once, endless objects, endless buffers, endless messages, and six workers with 300 MB each.
+
+**Found on the way.**
+
+- A script just below its limit of memory could collect garbage again and again with little to free. Now it is stopped when a whole collection leaves less than a sixteenth of the limit.
+- The allocator kept up to 1.4 GB after greedy workers had ended. Now it is asked to give memory back when a worker with a large heap ends.
+- An array of millions of elements that a script keeps adding to seems to be looked through again in every step of the collector: 500,000 additions took 9 s in the worst case. Not fixed yet.
+
+**What doesn't work.** A stream as the body of a request is collected before it is sent. `XMLHttpRequest` still gets its answer whole. Methods of streams taken from another window don't work on ours. An answer with no new bytes for 20 seconds is broken off.
+
+**What got worse:** a small page takes 45.0 million instructions instead of 44.6 and 28.8 MB instead of 28.1. This build also has the video and sound of section 101, and the two were not measured apart.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

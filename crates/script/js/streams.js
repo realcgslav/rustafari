@@ -7,6 +7,8 @@
   const on = (p, ok, bad) => apply(then, p, [ok, bad]);
   const quiet = (p) => { on(p, noop, noop); return p; };
   const resolved = (v) => new Promise((ok) => ok(v));
+  /** For those who only wait. A page never gets this one. */
+  const DONE = resolved();
   const rejected = (e) => new Promise((_, bad) => bad(e));
   const soon = (f) => { try { return f(); } catch (e) { return rejected(e); } };
   class Deferred {
@@ -58,7 +60,13 @@
     return f;
   };
   /** Calls a method of an object of the page and gives a promise. */
-  const ask = (f, o, ...a) => f === undefined ? resolved() : soon(() => resolved(apply(f, o, a)));
+  const ask = (f, o, ...a) => {
+    if (f === undefined) return DONE;
+    try {
+      const x = apply(f, o, a);
+      return x === undefined ? DONE : resolved(x);
+    } catch (e) { return rejected(e); }
+  };
   const strategy = (o) => {
     o = dictionary(o, 'The strategy');
     let hwm = o.highWaterMark;
@@ -185,10 +193,12 @@
       if (!this.q.length) this.end();
     }
     pull(q) {
-      if (!this.q.length) { this.s.reader.reqs.push(q); this.more(); return; }
+      if (this.q.length) q.chunk(this.next()); else { this.s.reader.reqs.push(q); this.more(); }
+    }
+    next() {
       const chunk = take(this.q);
       if (this.closing && !this.q.length) this.end(); else this.more();
-      q.chunk(chunk);
+      return chunk;
     }
   }
 
@@ -913,12 +923,18 @@
     constructor(stream) { this.#r = attach(streamOf(stream), false); }
     static of(o) { return o.#r; }
     read() {
-      return soon(() => {
-        const r = this.#r, d = new Deferred();
-        if (!r.s) throw wrong('The reader was released.');
+      try {
+        const r = this.#r, { s } = r;
+        if (!s) throw wrong('The reader was released.');
+        // Usually the next chunk is ready.
+        if (s.state === 'readable' && !s.c.byte && s.c.q.length) {
+          s.disturbed = true;
+          return resolved({ value: s.c.next(), done: false });
+        }
+        const d = new Deferred();
         read(r, answerTo(d));
         return d.p;
-      });
+      } catch (e) { return rejected(e); }
     }
   }
   readerParts(ReadableStreamDefaultReader, ReadableStreamDefaultReader.of);
@@ -1073,7 +1089,7 @@
       const start = method(work, 'start'), change = method(work, 'transform');
       if (work.writableType !== undefined) throw new RangeError('Invalid writableType was specified');
       const outHwm = mark(o.hwm, 0), inHwm = mark(i.hwm, 1);
-      const pass = (x) => soon(() => { t.enqueue(x); return resolved(); });
+      const pass = (x) => soon(() => { t.enqueue(x); return DONE; });
       const t = this.#t = new Transform(change ? (x) => ask(change, work, x, t.self) : pass, () => ask(flush, work, t.self), (e) => ask(stop, work, e));
       t.self = new TransformStreamDefaultController($, t);
       t.begin(() => start && apply(start, work, [t.self]), inHwm, i.size, outHwm, o.size);
@@ -1115,7 +1131,7 @@
   const TextEncoder = $.use('TextEncoder'), TextDecoder = $.use('TextDecoder');
   /** A transform made of plain functions, which may throw. */
   const simple = (change, flush = noop) => {
-    const soonDone = (f) => (x) => soon(() => { f(x); return resolved(); });
+    const soonDone = (f) => (x) => soon(() => { f(x); return DONE; });
     const t = new Transform(soonDone((x) => change(x, t)), soonDone(() => flush(t)), () => resolved());
     return t.begin(noop, 1, undefined, 0, undefined);
   };
