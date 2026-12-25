@@ -43,8 +43,8 @@ fn random_changes_inside_elements() {
             // As the page does it.
             let light = t.painted.as_ref().is_some_and(|p| list.as_mut().is_some_and(|l| FONTS.with(|f| l.recolor(t, f, p))));
             asked += usize::from(light && !t.anew.is_empty());
-            if light && !t.anew.is_empty() && list.as_mut().is_some_and(|l| l.mend(t, &t.anew).is_some()) {
-                mended += 1;
+            if light && (t.anew.is_empty() || list.as_mut().is_some_and(|l| l.mend(t, &t.anew).is_some())) {
+                mended += usize::from(!t.anew.is_empty());
                 let (old, mut new) = (list.as_mut().unwrap(), arrange(t));
                 for y in [0.0, 200.0] {
                     let (a, b) = (look(old, t, y), look(&mut new, t, y));
@@ -52,7 +52,7 @@ fn random_changes_inside_elements() {
                     let far = a.0.iter().zip(&b.0).position(|(a, b)| a != b);
                     assert!(far.is_none(), "seed {seed}, round {round}, {:?}, pixel {:?} at {y}: {}", t.anew, far.map(|i| (i % 400, i / 400)), dump(&case.doc, NodeId::ROOT));
                 }
-            } else if !light || !t.anew.is_empty() {
+            } else {
                 list = Some(arrange(t));
             }
         }
