@@ -119,6 +119,8 @@ pub(crate) struct Realm {
     pub object_shape: u32,
     pub array_shape: u32,
     pub function_shape: u32,
+    /// Classes of native functions by the number of values that they capture.
+    pub capturing_shapes: Vec<u32>,
     /// The class of objects `{value, done}`.
     pub result_shape: u32,
     /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
@@ -156,6 +158,7 @@ impl Realm {
             object_shape: NONE,
             array_shape: NONE,
             function_shape: NONE,
+            capturing_shapes: Vec::new(),
             result_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
@@ -179,6 +182,7 @@ impl Realm {
         for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
             m.shape(s, h);
         }
+        self.capturing_shapes.iter().for_each(|&s| m.shape(s, h));
     }
 }
 
@@ -482,14 +486,6 @@ impl Vm {
                 }
                 Kind::Native(n) => {
                     let n = *n;
-                    if ctor && !n.ctor {
-                        return Err(self.not_callable(f, true));
-                    }
-                    let realm = self.native_realm(&n, at);
-                    return self.call_native(n.f, realm, fo, at, argc, nt).map(Some);
-                }
-                Kind::NativeWith(n) => {
-                    let n = n.n;
                     if ctor && !n.ctor {
                         return Err(self.not_callable(f, true));
                     }

@@ -140,8 +140,6 @@ pub enum Kind {
     SlowArray(u32),
     Function(Closure),
     Native(Native),
-    /// A native function with captured values.
-    NativeWith(Box<NativeWith>),
     /// A function of the host as a Rust closure.
     HostFn(Box<HostFn>),
     Bound(Box<Bound>),
@@ -157,7 +155,7 @@ pub enum Kind {
     WeakRef(Value),
     Registry(Box<Registry>),
     Arguments(Box<ArgsData>),
-    Promise(Box<PromiseData>),
+    Promise(PromiseData),
     Generator(Box<GenData>),
     Iter(Box<IterState>),
     Buffer(Box<BufferData>),
@@ -204,11 +202,6 @@ pub struct Native {
     pub realm: u16,
     /// A function of the host: works in the realm of the object that it was called on.
     pub host: bool,
-}
-
-pub struct NativeWith {
-    pub n: Native,
-    pub data: Slots,
 }
 
 pub type HostCall = dyn Fn(&mut Vm, Args) -> JsResult;
@@ -274,12 +267,6 @@ impl ArgsData {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PState {
-    Pending,
-    Fulfilled,
-    Rejected,
-}
 /// A promise and the functions that settle it. `resolve` equal to `EMPTY` means an ordinary promise, which the engine
 /// settles directly.
 #[derive(Clone, Copy)]
@@ -294,11 +281,23 @@ pub enum Reaction {
     /// Resumes a function that waits at `await`.
     Await(ObjId),
 }
+/// It lives in the object itself: most promises are settled before anybody waits for them.
 pub struct PromiseData {
     pub state: PState,
     pub handled: bool,
-    pub value: Value,
-    pub reactions: Vec<Reaction>,
+}
+pub enum PState {
+    Pending,
+    /// Pending, and one function waits for it at `await`: so common that it gets by without an allocation.
+    Awaited(ObjId),
+    Waited(Box<Reactions>),
+    Fulfilled(Value),
+    Rejected(Value),
+}
+/// What waits for a promise. Almost always that is one thing.
+pub struct Reactions {
+    pub first: Reaction,
+    pub rest: Vec<Reaction>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -711,11 +710,12 @@ impl Kind {
             Kind::Map(t) | Kind::Set(t) | Kind::WeakMap(t) => t.bytes(),
             Kind::Buffer(b) => b.data.capacity() + size_of::<BufferData>(),
             Kind::Generator(g) => g.window.capacity() * 8 + size_of::<GenData>(),
-            Kind::Promise(p) => p.reactions.capacity() * size_of::<Reaction>() + size_of::<PromiseData>(),
+            Kind::Promise(PromiseData { state: PState::Waited(r), .. }) => {
+                size_of::<Reactions>() + r.rest.capacity() * size_of::<Reaction>()
+            }
             Kind::Iter(_) => size_of::<IterState>(),
             Kind::Error(t) => t.capacity() * size_of::<TraceFrame>(),
             Kind::ForIn(f) => f.keys.capacity() * 4 + size_of::<ForInState>(),
-            Kind::NativeWith(n) => n.data.heap_bytes() + size_of::<NativeWith>(),
             Kind::Typed(_) | Kind::DataView(_) => size_of::<TypedData>(),
             Kind::RegExp(_) => size_of::<RegExpData>(),
             Kind::Bound(b) => b.args.capacity() * 8 + size_of::<Bound>(),
@@ -727,7 +727,6 @@ impl Kind {
         Some(match self {
             Kind::Function(c) => c.realm,
             Kind::Native(n) => n.realm,
-            Kind::NativeWith(n) => n.n.realm,
             Kind::HostFn(n) => n.n.realm,
             Kind::Foreign(tag, _) => (tag >> 8) as u16,
             Kind::Host(h) => h.realm,
@@ -748,10 +747,6 @@ impl Kind {
                 m.obj(c.fields);
             }
             Kind::Native(n) => m.key(n.name),
-            Kind::NativeWith(n) => {
-                m.key(n.n.name);
-                m.values(&n.data);
-            }
             Kind::HostFn(f) => m.key(f.n.name),
             Kind::Bound(b) => {
                 m.obj(b.target);
@@ -781,10 +776,15 @@ impl Kind {
                 m.values(&a.elems);
                 m.env(a.env, h);
             }
-            Kind::Promise(p) => {
-                m.value(p.value);
-                p.reactions.iter().for_each(|r| r.trace(m));
-            }
+            Kind::Promise(p) => match &p.state {
+                PState::Pending => {}
+                PState::Awaited(g) => m.obj(*g),
+                PState::Waited(r) => {
+                    r.first.trace(m);
+                    r.rest.iter().for_each(|r| r.trace(m));
+                }
+                PState::Fulfilled(v) | PState::Rejected(v) => m.value(*v),
+            },
             Kind::Generator(g) => {
                 m.obj(g.func);
                 m.env(g.env, h);

@@ -956,6 +956,11 @@ impl Heap {
             self.proto_epoch = self.proto_epoch.wrapping_add(1);
         }
     }
+    /// Whether objects of this class have no properties and have this prototype.
+    pub fn is_bare(&self, shape: u32, proto: ObjId) -> bool {
+        let s = &self.shapes[shape];
+        s.len == 0 && s.proto == proto
+    }
     pub fn proto_of(&self, o: ObjId) -> ObjId {
         self.shapes[self.objs[o.0].shape].proto
     }

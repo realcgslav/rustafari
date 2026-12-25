@@ -6,7 +6,7 @@ pub(crate) fn init(vm: &mut Vm) {
     let p = vm.proto(I::PromiseProto, I::ObjectProto);
     let c = vm.ctor("Promise", 1, construct, p);
     vm.set_intr(I::Promise, c);
-    vm.species_getter(c);
+    vm.known_species_getter(c, I::PromiseSpecies);
     vm.tag(p, "Promise");
     vm.methods(
         c,
@@ -80,15 +80,24 @@ fn construct(vm: &mut Vm, a: Args) -> JsResult {
         let t = vm.brief(f);
         return Err(vm.type_error(&format!("Promise resolver {t} is not a function")));
     }
-    let proto = vm.proto_from_ctor(a.new_target, I::PromiseProto)?;
-    let p = vm.new_promise_in(proto);
-    let (res, rej) = vm.resolving_functions(p);
-    match vm.call(f, Value::UNDEFINED, &[res, rej]) {
+    // `prototype` of the built-in constructor can't change.
+    let p = if a.new_target.as_obj() == Some(vm.intr(I::Promise)) {
+        vm.new_promise()
+    } else {
+        let proto = vm.proto_from_ctor(a.new_target, I::PromiseProto)?;
+        vm.new_promise_in(proto)
+    };
+    let resolve = vm.resolve_function(p);
+    let r = if vm.sees_one_argument(f) {
+        vm.call(f, Value::UNDEFINED, &[resolve.into()])
+    } else {
+        let reject = vm.reject_function(p, resolve);
+        vm.call(f, Value::UNDEFINED, &[resolve.into(), reject.into()])
+    };
+    match r {
         Err(e) if e.0.is_empty() => return Err(e),
-        Err(e) => {
-            vm.call(rej, Value::UNDEFINED, &[e.0])?;
-        }
-        Ok(_) => {}
+        Err(e) if vm.first_answer(resolve) => vm.reject_promise(p, e.0),
+        _ => {}
     }
     Ok(p.into())
 }
@@ -169,29 +178,45 @@ fn combine(vm: &mut Vm, a: Args, what: Comb) -> JsResult {
     }
     Ok(cap.promise)
 }
-/// Wspólny stan kombinatora: tablica wyników i licznik oczekujących.
+/// What the functions of one combinator share: an array that scripts never see, with these elements.
+#[derive(Clone, Copy)]
+enum Shared {
+    Values,
+    /// How many promises are still awaited, and one more until all of them are known.
+    Left,
+    /// The function to call at the end.
+    Done,
+    /// Whether the values are errors, reported together.
+    Errors,
+}
+fn shared(vm: &Vm, state: ObjId, what: Shared) -> Value {
+    match &vm.heap.objs[state.0].kind {
+        Kind::Array(a) => a[what as usize],
+        _ => Value::UNDEFINED,
+    }
+}
 fn combine_inner(vm: &mut Vm, c: ObjId, src: Value, cap: &Cap, what: Comb) -> JsResult<()> {
     let resolve = vm.get(c, atoms::resolve)?;
     vm.need_callable(resolve)?;
     let values = vm.new_array(Vec::new());
-    let left = vm.heap.new_obj(ObjId::NONE, Kind::Primitive(Value::int(1)));
+    let done = if what == Comb::Any { cap.reject } else { cap.resolve };
+    let state = vm.new_array(vec![values.into(), Value::int(1), done, (what == Comb::Any).into()]);
     let mut i = 0;
     vm.for_each(src, |vm, v| {
         let p = vm.call(resolve, c.into(), &[v])?;
         let mut args = [cap.resolve, cap.reject];
         if what != Comb::Race {
             vm.heap.array_push(values, Value::UNDEFINED);
-            count(vm, left.into(), 1);
-            let used = vm.heap.new_obj(ObjId::NONE, Kind::Primitive(Value::FALSE));
-            let mut make = |mode: i32| -> Value {
-                let done = if what == Comb::Any { cap.reject } else { cap.resolve };
-                let data = vec![used.into(), values.into(), left.into(), Value::int(i), done, Value::int(mode)];
-                vm.native_with(element, atoms::empty, 1, data).into()
-            };
+            count(vm, state, 1);
+            // A function used up gives its number away. Of a pair the first one holds it for both.
+            let mut make = |f: NativeFn, number: Value| vm.native_with(f, atoms::empty, 1, [state.into(), number]).into();
             match what {
-                Comb::All => args[0] = make(0),
-                Comb::Any => args[1] = make(3),
-                _ => args = [make(1), make(2)],
+                Comb::All => args[0] = make(|vm, a| element(vm, a, |_, v| v), Value::int(i)),
+                Comb::Any => args[1] = make(|vm, a| element(vm, a, |_, v| v), Value::int(i)),
+                _ => {
+                    args[0] = make(|vm, a| element(vm, a, |vm, v| outcome(vm, atoms::fulfilled, atoms::value, v)), Value::int(i));
+                    args[1] = make(|vm, a| element(vm, a, |vm, v| outcome(vm, atoms::rejected, atoms::reason, v)), args[0]);
+                }
             }
         }
         i += 1;
@@ -199,53 +224,51 @@ fn combine_inner(vm: &mut Vm, c: ObjId, src: Value, cap: &Cap, what: Comb) -> Js
         vm.call(then, p, &args)?;
         Ok(())
     })?;
-    if what != Comb::Race && count(vm, left.into(), -1) == 0 {
-        finish(vm, values, if what == Comb::Any { cap.reject } else { cap.resolve }, what == Comb::Any)?;
-    }
-    Ok(())
+    if what != Comb::Race { count_down(vm, state) } else { Ok(()) }
 }
-fn count(vm: &mut Vm, left: Value, by: i32) -> i32 {
-    match left.as_obj().map(|o| &mut vm.heap.objs[o.0].kind) {
-        Some(Kind::Primitive(v)) => {
-            let n = v.as_int().unwrap_or(0) + by;
-            *v = Value::int(n);
+fn count(vm: &mut Vm, state: ObjId, by: i32) -> i32 {
+    match &mut vm.heap.objs[state.0].kind {
+        Kind::Array(a) => {
+            let left = &mut a[Shared::Left as usize];
+            let n = left.as_int().unwrap_or(0) + by;
+            *left = Value::int(n);
             n
         }
         _ => 0,
     }
 }
-fn finish(vm: &mut Vm, values: ObjId, f: Value, any: bool) -> JsResult<()> {
-    let v = if any {
+/// One promise less to wait for; after the last one the whole is settled.
+fn count_down(vm: &mut Vm, state: ObjId) -> JsResult<()> {
+    if count(vm, state, -1) > 0 {
+        return Ok(());
+    }
+    let (mut v, done) = (shared(vm, state, Shared::Values), shared(vm, state, Shared::Done));
+    if shared(vm, state, Shared::Errors) == Value::TRUE {
         let e = vm.error(crate::code::ErrKind::Aggregate, "All promises were rejected").0;
         if let Some(o) = e.as_obj() {
-            vm.heap.add_prop(o, atoms::errors, values.into(), WC);
+            vm.heap.add_prop(o, atoms::errors, v, WC);
         }
-        e
-    } else {
-        values.into()
-    };
-    vm.call(f, Value::UNDEFINED, &[v]).map(|_| ())
+        v = e;
+    }
+    vm.call(done, Value::UNDEFINED, &[v]).map(|_| ())
 }
-/// Obsługa jednej obietnicy: 0 wartość, 1 i 2 opis dla `allSettled`, 3 błąd.
-fn element(vm: &mut Vm, a: Args) -> JsResult {
-    let used = vm.captured(a.callee, 0);
-    if !vm.use_once(used) {
-        return Ok(Value::UNDEFINED);
-    }
-    let get = |vm: &Vm, i: usize| vm.captured(a.callee, i);
-    let (values, left, i, f, mode) = (get(vm, 1), get(vm, 2), get(vm, 3), get(vm, 4), get(vm, 5));
-    let mut v = a.at(vm, 0);
-    let mode = mode.as_int().unwrap_or(0);
-    if mode == 1 || mode == 2 {
-        let (status, key) = if mode == 1 { (atoms::fulfilled, atoms::value) } else { (atoms::rejected, atoms::reason) };
-        v = vm.object_with(&[(atoms::status, Value::str(status.str())), (key, v)]).into();
-    }
-    let Some(values) = values.as_obj() else { return Ok(Value::UNDEFINED) };
-    if let (Kind::Array(x), Some(i)) = (&mut vm.heap.objs[values.0].kind, i.as_int()) {
+/// The entry of `allSettled` for one promise.
+fn outcome(vm: &mut Vm, status: PropKey, key: PropKey, v: Value) -> Value {
+    vm.object_with(&[(atoms::status, Value::str(status.str())), (key, v)]).into()
+}
+/// Takes the result of one promise, changed by `f`.
+fn element(vm: &mut Vm, a: Args, f: impl Fn(&mut Vm, Value) -> Value) -> JsResult {
+    let holder = vm.captured(a.callee, 1).as_obj().unwrap_or(a.callee);
+    let Some(i) = vm.captured(holder, 1).as_int() else { return Ok(Value::UNDEFINED) };
+    vm.set_captured(holder, 1, Value::UNDEFINED);
+    let v = a.at(vm, 0);
+    let v = f(vm, v);
+    let Some(state) = vm.captured(a.callee, 0).as_obj() else { return Ok(Value::UNDEFINED) };
+    if let Some(values) = shared(vm, state, Shared::Values).as_obj()
+        && let Kind::Array(x) = &mut vm.heap.store(values, v).kind
+    {
         x[i as usize] = v;
     }
-    if count(vm, left, -1) == 0 {
-        finish(vm, values, f, mode == 3)?;
-    }
+    count_down(vm, state)?;
     Ok(Value::UNDEFINED)
 }

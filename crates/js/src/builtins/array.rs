@@ -14,14 +14,7 @@ pub(crate) fn init(vm: &mut Vm) {
     let p = vm.intr(I::ArrayProto);
     let c = vm.ctor("Array", 1, construct, p);
     vm.set_intr(I::Array, c);
-    vm.species_getter(c);
-    let species = vm.heap.find(vm.heap.objs[c.0].shape, atoms::sym_species).map(|(i, _)| vm.heap.objs[c.0].slots[i as usize]);
-    if let Some(a) = species.and_then(|v| v.as_accessor())
-        && let Kind::Accessor(g, _) = vm.heap.objs[a.0].kind
-        && let Some(g) = g.as_obj()
-    {
-        vm.set_intr(I::ArraySpecies, g);
-    }
+    vm.known_species_getter(c, I::ArraySpecies);
     vm.methods(
         c,
         &[
@@ -267,19 +260,8 @@ fn species_create(vm: &mut Vm, o: ObjId, len: f64) -> JsResult<ObjId> {
         _ => Err(vm.type_error("object.constructor[Symbol.species] is not a constructor")),
     }
 }
-/// Whether nobody has touched what decides about the class of a new array: `constructor` and `Symbol.species`.
 fn ordinary_species(vm: &Vm, o: ObjId) -> bool {
-    let r = &vm.realms[vm.realm];
-    let (p, c) = (r.intr[I::ArrayProto as usize], r.intr[I::Array as usize]);
-    if vm.heap.objs[o.0].shape != r.array_shape || !matches!(vm.heap.objs[o.0].kind, Kind::Array(_)) {
-        return false;
-    }
-    let (p, c) = (&vm.heap.objs[p.0], (c, &vm.heap.objs[c.0]));
-    vm.heap.find(p.shape, atoms::constructor).is_some_and(|(i, _)| p.slots[i as usize] == c.0.into())
-        && vm.heap.find(c.1.shape, atoms::sym_species).is_some_and(|(i, _)| {
-            let getter = c.1.slots[i as usize].as_accessor().map(|a| &vm.heap.objs[a.0].kind);
-            matches!(getter, Some(Kind::Accessor(g, _)) if g.as_obj() == Some(vm.intr(I::ArraySpecies)))
-        })
+    matches!(vm.heap.objs[o.0].kind, Kind::Array(_)) && vm.ordinary_species(o, I::ArrayProto, I::Array, I::ArraySpecies)
 }
 fn array_create(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
     if len > u32::MAX as f64 {
@@ -416,8 +398,9 @@ const FROM_ASYNC: &str = "'use strict'; (fail, isCtor, define, wrap, asyncIt, sy
     return A;
 }";
 fn from_async(vm: &mut Vm, a: Args) -> JsResult {
-    let mut f = vm.captured(a.callee, 0);
-    if f.is_undefined() {
+    // Compiled at the first call.
+    let mut f = Value::obj(vm.intr(I::ArrayFromAsync));
+    if vm.intr(I::ArrayFromAsync).is_none() {
         let make = vm.eval(FROM_ASYNC, "native")?;
         let helpers: [NativeFn; 4] = [
             |vm, a| Err(vm.not_callable(a.at(vm, 0), false)),
@@ -470,9 +453,8 @@ fn from_async(vm: &mut Vm, a: Args) -> JsResult {
         }
         args.extend([atoms::sym_async_iterator.sym(), atoms::sym_iterator.sym()]);
         f = vm.call(make, Value::UNDEFINED, &args)?;
-        // The finished function stays with the method for later calls.
-        if let Kind::Native(n) = vm.heap.objs[a.callee.0].kind {
-            vm.heap.objs[a.callee.0].kind = Kind::NativeWith(Box::new(NativeWith { n, data: vec![f].into() }));
+        if let Some(f) = f.as_obj() {
+            vm.set_intr(I::ArrayFromAsync, f);
         }
     }
     let args = [a.this, a.at(vm, 0), a.at(vm, 1), a.at(vm, 2)];
