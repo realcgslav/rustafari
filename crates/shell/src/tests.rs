@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod daily;
+
 const PAGE: &str = include_str!("../testy/formularz.html");
 const SCRIPTS: &str = include_str!("../testy/skrypty.html");
 
@@ -933,7 +935,8 @@ fn the_reader_scrolls_during_a_layout() {
                 if *layouts == 8 {
                     b.key(rf_engine::Key::Down);
                 }
-            } else {
+            } else if *frames < 20 {
+                // A slow build stops here so often that the frame would leave the window.
                 b.wheel(0.0, 2.0, *layouts % 16 != 0);
             }
             let (w, h) = b.pixels();
@@ -2680,6 +2683,28 @@ fn zooming_holds_what_is_under_the_fingers() {
 }
 
 #[test]
+fn details_open_and_close() {
+    let (mut d, _, _) = open("/dalej");
+    for script in ["", "<script>said = ''; a.ontoggle = () => said += a.open</script>"] {
+        run(&mut d, &format!("open data:text/html,<!doctype html><style>body {{ margin: 0 }}</style><details id=a>first line</details><details id=b><summary>S</summary>x</details><p id=p>end</p>{script}\nwait"));
+        let place = |d: &Driver| d.browser.locate("p").unwrap().1;
+        let shut = place(&d);
+        // Closed, the first one is only its label.
+        let (x, label) = d.browser.locate("a").unwrap();
+        // The label, the content, and the label again.
+        for (y, open) in [(label, true), (label + 18.0, true), (label, false)] {
+            run(&mut d, &format!("click {x} {y}\nwait"));
+            assert_eq!(place(&d) > shut + 10.0, open, "{script} {y}");
+        }
+        run(&mut d, "click #b\nwait");
+        assert!(place(&d) > shut + 10.0, "{script} a summary");
+        if !script.is_empty() {
+            assert_eq!(js(&mut d, "said"), "truefalse");
+        }
+    }
+}
+
+#[test]
 fn a_page_that_fails_offers_a_way_out() {
     let (mut d, base, _) = open("/dalej");
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
@@ -2688,6 +2713,12 @@ fn a_page_that_fails_offers_a_way_out() {
     assert!(d.browser.locate("again").is_some());
     run(&mut d, "key Alt+Left\nwait");
     assert_eq!(url(&d), format!("{base}/dalej"));
+    // A server that hangs up hasn't lied about who it is.
+    let rude = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = rude.local_addr().unwrap();
+    std::thread::spawn(move || rude.incoming().for_each(|s| _ = s.map(|mut s| s.read(&mut [0; 4096]))));
+    run(&mut d, &format!("open https://{at}/"));
+    assert_eq!(d.browser.page().unwrap().title, "The site closed the connection");
 }
 
 #[test]
@@ -3092,7 +3123,7 @@ fn cookies_by_way_of_asking() {
                     seen.lock().unwrap().insert(path, get("Cookie: ").contains("id=7"));
                     let body = if kind.starts_with("text/html") { "<!doctype html><script></script>" } else { "" };
                     let who = get("Origin: ");
-                    _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: {who}\r\nAccess-Control-Allow-Credentials: true\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: {who}\r\nAccess-Control-Allow-Credentials: true\r\nAccess-Control-Allow-Headers: content-type\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
                 });
             }
         });
@@ -3103,6 +3134,7 @@ fn cookies_by_way_of_asking() {
         format!("(() => {{ const at = (x) => '{base}/{side}-' + x, tag = (n, x, how, module) => {{ const e = document.createElement(n); if (how !== undefined) e.crossOrigin = how; if (module) e.type = 'module'; e.src = at(x); document.head.append(e); }};
             for (const c of ['omit', 'same-origin', 'include']) fetch(at(c), {{ credentials: c }});
             fetch(at('default')); fetch(at('blind'), {{ mode: 'no-cors', credentials: 'include' }});
+            navigator.sendBeacon(at('beacon'), 'a'); navigator.sendBeacon(at('beacon-json'), new Blob(['1'], {{ type: 'application/json' }}));
             for (const w of [false, true]) {{ const x = new XMLHttpRequest(); x.open('GET', at('xhr-' + w)); x.withCredentials = w; x.send(); const e = new EventSource(at('events-' + w), {{ withCredentials: w }}); e.onerror = () => e.close(); }}
             tag('script', 'script'); tag('script', 'script-anonymous', 'anonymous'); tag('script', 'script-use', 'use-credentials');
             tag('script', 'module', undefined, true); tag('script', 'module-use', 'use-credentials', true);
@@ -3113,8 +3145,9 @@ fn cookies_by_way_of_asking() {
     run(&mut d, &format!("js {}", ask(&own, "own")));
     run(&mut d, &format!("js {}", ask(&far, "far")));
     for _ in 0..400 {
-        // The page, its icon and 20 on each side.
-        if seen.lock().unwrap().len() > 41 {
+        // The page, its icon and 22 on each side. The JSON is asked about first, without a cookie.
+        let seen = seen.lock().unwrap().clone();
+        if seen.len() > 45 && seen["/far-beacon-json"] {
             break;
         }
         run(&mut d, "js 0");
@@ -3123,7 +3156,7 @@ fn cookies_by_way_of_asking() {
     let seen = seen.lock().unwrap();
     let with = |side: &str, sent: bool| seen.iter().filter(|(p, s)| **s == sent && p.starts_with(side)).map(|(p, _)| &p[side.len()..]).collect::<Vec<_>>().join(" ");
     assert_eq!(with("/own-", false), "omit worker-omit");
-    assert_eq!(with("/far-", true), "blind events-true img img-use include module-use script script-use worker-include xhr-true");
+    assert_eq!(with("/far-", true), "beacon beacon-json blind events-true img img-use include module-use script script-use worker-include xhr-true");
     assert_eq!(with("/far-", false), "default events-false img-anonymous module omit same-origin script-anonymous worker-omit worker-same-origin xhr-false");
 }
 
@@ -3390,6 +3423,20 @@ fn from_file(d: &mut Driver, place: &Place, base: &str, html: &str) {
     let file = place.0.join("page.html");
     std::fs::write(&file, html.replace("BASE", base)).unwrap();
     run(d, &format!("open file://{}\nwait", file.display()));
+}
+
+/// Attributes only hold a place of the right shape. Where the content decides about the width, the width of the file counts.
+#[test]
+fn a_picture_that_comes_late_brings_its_own_width() {
+    let place = Place::new("own-width");
+    let (base, _) = server();
+    let mut d = place.driver();
+    let img = |n: u8| format!("<img src=BASE/slow/{n} width=800 height=800 style='width:100%;height:auto'>");
+    let of = |id: &str, style: &str, n: u8| format!("<div id={id} style='{style}'>{}</div>", img(n));
+    let html = format!("<!doctype html><script>1</script>{}{}<div style='display:grid;grid-template-columns:auto 1fr;width:850px'>{}<i>x</i></div>", of("a", "float:left;clear:left", 1), of("b", "width:200px;clear:left", 2), of("c", "", 3));
+    from_file(&mut d, &place, &base, &html);
+    run(&mut d, "wait");
+    assert_eq!(js(&mut d, "[a, b, c].map((e) => e.offsetWidth + ' ' + e.firstChild.offsetWidth + ' ' + e.firstChild.offsetHeight).join()"), "600 600 600,200 200 200,600 600 600");
 }
 
 #[test]

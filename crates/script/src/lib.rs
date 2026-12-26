@@ -567,6 +567,12 @@ impl Runtime {
         })
     }
 
+    /// What is under a `blob:` address of the page: its type and its bytes.
+    pub fn blob(&self, url: &rf_net::Url) -> Option<(String, Vec<u8>)> {
+        let r = self.task(|vm| Ok(net::blob(vm, url)))??;
+        Some((r.header("content-type").unwrap_or_default().to_owned(), r.body.to_vec()))
+    }
+
     /// Przesyła zmiany, które strona zrobiła sama (fokus, przewinięcie, obrazy).
     pub fn flush(&self) {
         self.task(|_| Ok(()));
@@ -612,6 +618,7 @@ impl Runtime {
             w.dead.set(true);
             w.timers.take();
             w.workers.take();
+            w.shared.take();
             messages::leave(&agent, &w);
             w.locks.take();
             match agent.vm.try_borrow_mut() {

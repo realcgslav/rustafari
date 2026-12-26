@@ -3,6 +3,7 @@
 use crate::page::nobody;
 use crate::{
     download::{Download, is_attachment, is_html, is_shown},
+    early::{self, Coming, Inflow},
     lookahead::{Ahead, Lookahead},
     page::paper::{self, Opened},
 };
@@ -676,6 +677,7 @@ impl Shared {
             Job::Document { request, saves, alone } => {
                 let nested = !within.is_empty();
                 let mut made = None;
+                let mut coming = None;
                 let text = Arc::<Mutex<Vec<u8>>>::default();
                 let again = Some(request.clone()).filter(|r| r.method == "GET");
                 let mut r = self.client.save(request, &cancel, &mut |url, status, headers| {
@@ -685,6 +687,20 @@ impl Shared {
                         let (d, sink) = self.divert(page, url, headers, &dir, &cancel, nested);
                         made = Some(d);
                         return Some(sink);
+                    }
+                    if let Some((len, version)) = again.as_ref().and_then(|_| early::begins(url, status, headers)) {
+                        let c = Coming::new(len);
+                        coming = Some(c.clone());
+                        let r = Response { url: url.clone(), status, headers: headers.to_vec(), body: Arc::default() };
+                        let (shared, request) = (self.clone(), Request { url: url.clone(), ..again.clone().unwrap() });
+                        let flow = Inflow(c.clone());
+                        _ = std::thread::Builder::new().name("pdf first".into()).spawn(move || {
+                            c.open(&shared.client, &request, &version, |opened| {
+                                _ = shared.tx.send(Event::new(page, Done::Document(Ok(r), Some(opened))));
+                                (shared.wake)();
+                            });
+                        });
+                        return Some(Sink::Page(Box::new(flow)));
                     }
                     (url.is_http() && is_html(headers)).then(|| {
                         let mut look = Lookahead::new(url.clone(), if alone { nobody() } else { url.clone() }, within.clone());
@@ -699,7 +715,11 @@ impl Shared {
                     Err(_) if !text.is_empty() && !cancel.cancelled() && let Some(request) = again => r = self.client.send(request, &cancel),
                     _ => {}
                 }
-                let r = r.map_err(|e| e.to_string());
+                let mut r = r.map_err(|e| e.to_string());
+                if let Some(c) = coming {
+                    // The first page is on the screen by now, or the file goes the usual way.
+                    r = c.finish(r)?;
+                }
                 if let Some(d) = made {
                     d.finish(r.map(drop));
                     return None;

@@ -2,18 +2,16 @@
 //! niego stan z bieżącej chwili. Między klatkami wystarczą zapamiętane style, więc reguł nie trzeba dopasowywać od nowa.
 
 use crate::{
-    color::{self, Paint},
-    computed::{len, number},
     lexer::{Lexer, Token},
+    registered::Syntax,
     selector::Pseudo,
     sheet::{self, UNITS},
-    space,
-    style::{self, Direction, Display, FillMode, Stacking, Style, Transform},
+    style::{self, Direction, Display, FillMode, Stacking, Style},
     timing::{Easing, Moment, Phase, Timing, nth},
-    values::{Cur, Len, Units},
+    values::Cur,
 };
 use rf_dom::{Document, FastMap, NodeId};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 /// Ruch strony, wspólny dla kaskady, silnika i skryptów.
 pub type Handle = Rc<RefCell<Motion>>;
@@ -180,12 +178,30 @@ impl Effect {
         Some(start + end / self.clock.rate).filter(|t| t.is_finite() && *t > now)
     }
 
-    /// Czas najbliższego skoku, gdy cały ruch składa się ze schodków. Migający kursor budzi wtedy procesor dwa razy na sekundę, a nie sześćdziesiąt.
+    /// When the page has to hear next about a motion that it doesn't show: at its start, its next repetition or its end.
+    fn turn(&self, now: f64) -> Option<f64> {
+        let start = self.clock.start.filter(|_| self.clock.hold.is_none())?;
+        if self.clock.rate <= 0.0 {
+            return self.next(now);
+        }
+        let m = self.moment(now);
+        let at = match m.phase {
+            Phase::Before => self.timing.delay,
+            Phase::Active => self.timing.end().min(self.timing.delay + (m.iteration + 1.0 - self.timing.start) * self.timing.duration),
+            _ => return None,
+        };
+        // As in `step`, rounding must not leave us just before that moment.
+        Some((start + at / self.clock.rate).max(now) + 0.01).filter(|t| t.is_finite())
+    }
+
+    /// When the picture changes next, or `None` when it changes all the time. Between two equal keyframes nothing moves, and an
+    /// easing made of steps only jumps, so a blinking caret wakes the processor a few times a second and not sixty.
     fn step(&self, t: f64) -> Option<f64> {
         let timing = &self.timing;
-        let paths: Vec<Vec<(f64, &Easing)>> = match &self.track {
-            Some(t) if timing.easing == Easing::Linear => t.names.iter().map(|n| n.1.iter().map(|&i| (t.frames[i].offset, &t.frames[i].easing)).collect()).collect(),
-            None if matches!(self.kind, Kind::Transition { .. }) => vec![vec![(0.0, &timing.easing)]],
+        // The parts of the way: where one starts, how it runs, and whether its value stays the same.
+        let paths: Vec<Vec<(f64, &Easing, bool)>> = match &self.track {
+            Some(t) if timing.easing == Easing::Linear => t.names.iter().map(|(name, keys)| t.parts(name, keys)).collect(),
+            None if matches!(self.kind, Kind::Transition { .. }) => vec![vec![(0.0, &timing.easing, false)]],
             _ => return None,
         };
         if timing.duration <= 0.0 {
@@ -195,26 +211,41 @@ impl Effect {
         // Gdy postęp biegnie raz w jedną, raz w drugą stronę, wystarczy zatrzymać się w punktach dla obu kierunków.
         let p = spent.rem_euclid(1.0);
         let mut next = 1.0f64;
-        let mirrored = timing.direction != Direction::Normal;
+        let both = |at: f64| if timing.direction == Direction::Normal { [at; 2] } else { [at, 1.0 - at] };
         for mut marks in paths {
             if marks[0].0 > 0.0 {
-                marks.insert(0, (0.0, marks[0].1));
+                marks.insert(0, (0.0, marks[0].1, false));
             }
-            for (i, &(from, easing)) in marks.iter().enumerate() {
+            for (i, &(from, easing, still)) in marks.iter().enumerate() {
                 let to = marks.get(i + 1).map_or(1.0, |m| m.0);
                 if to <= from {
                     continue;
                 }
-                let n = easing.jumps()?;
+                let jumps = if still { Some(1) } else { easing.jumps() };
+                if jumps.is_none() && both(p).into_iter().any(|p| (from..to).contains(&p)) {
+                    return None;
+                }
+                let n = jumps.unwrap_or(1);
                 for j in 0..=n {
                     let at = from + (to - from) * j as f64 / n as f64;
-                    let at = if mirrored { [at, 1.0 - at] } else { [at; 2] };
-                    at.into_iter().filter(|a| *a > p + 1e-6).for_each(|a| next = next.min(a));
+                    both(at).into_iter().filter(|a| *a > p + 1e-6).for_each(|a| next = next.min(a));
                 }
             }
         }
         // Mały zapas, żeby zaokrąglenie nie zostawiło nas tuż przed skokiem.
         Some(t + (next - p) * timing.duration + 0.01)
+    }
+}
+
+impl Track {
+    /// The parts of the way of one property: where each starts, how it runs, and whether its value stays the same.
+    fn parts(&self, name: &str, keys: &[usize]) -> Vec<(f64, &Easing, bool)> {
+        let same = |a: &Frame, b: &Frame| {
+            let value = if name.starts_with("--") { a.style.var(name) == b.style.var(name) } else { a.style.same_value(name, &b.style) };
+            value && a.stacking == b.stacking
+        };
+        let of = |(n, &i): (usize, &usize)| (self.frames[i].offset, &self.frames[i].easing, keys.get(n + 1).is_some_and(|&j| same(&self.frames[i], &self.frames[j])));
+        keys.iter().enumerate().map(of).collect()
     }
 }
 
@@ -271,8 +302,8 @@ pub(crate) trait Source {
     fn keyframes(&mut self, name: &str) -> Option<Rc<str>>;
     /// Czy właściwość ma deklarację `!important`.
     fn important(&mut self, name: &str) -> bool;
-    /// Składnia z `@property`.
-    fn syntax(&self, name: &str) -> Option<Rc<str>>;
+    /// What `@property` says that the variable accepts.
+    fn syntax(&self, name: &str) -> Option<Rc<Syntax>>;
     fn registered(&self) -> Vec<Rc<str>>;
 }
 
@@ -296,6 +327,8 @@ pub struct Motion {
     ended: Vec<(u32, Clock)>,
     /// Rośnie po każdej zmianie ze skryptu.
     pub version: u64,
+    /// What runs where nobody can see it. It stands still until its next event, a question of a script, or until it comes into view.
+    pub away: HashSet<Place>,
 }
 
 /// Sekundy ze stylu w milisekundach, bez szumu z zaokrągleń `f32`.
@@ -307,7 +340,15 @@ fn same(name: &str, a: &Style, b: &Style) -> bool {
     if name.starts_with("--") { a.var(name) == b.var(name) } else { a.same_value(name, b) }
 }
 
-/// Właściwości, których stan pośredni musi przejść przez kaskadę, bo zależą od nich inne wartości elementu.
+/// Properties that change only what is painted, in the place where it was.
+const INK: [&str; 16] = [
+    "opacity", "color", "background-color", "background-position", "background-position-x", "background-position-y", "background-size", "border-top-color", "border-right-color",
+    "border-bottom-color", "border-left-color", "outline-color", "text-decoration-color", "backdrop-filter", "clip-path", "visibility",
+];
+/// And those with which it gets elsewhere.
+const SHIFTS: [&str; 8] = ["transform", "translate", "rotate", "scale", "offset-distance", "filter", "box-shadow", "text-shadow"];
+
+/// Properties whose state in between has to go through the cascade, because other values of the element depend on them.
 fn textual(name: &str) -> bool {
     name.starts_with("--") || name == "font-size"
 }
@@ -342,12 +383,63 @@ impl Motion {
     }
 
     /// Między klatkami czas strony stoi, ale gdy nic się nie rusza, klatek nie ma i zadanie musi zastać czas bieżący.
-    pub fn catch_up(&mut self, clock: f64) {
+    /// Whether it has to be worked out what the motion that stands still looks like by now.
+    pub fn catch_up(&mut self, clock: f64) -> bool {
         const FRAME: f64 = 1000.0 / 60.0;
         let frames = ((clock - self.now) / FRAME).floor();
         if frames >= 1.0 && self.next().is_none_or(|t| t > clock) {
             self.now += frames * FRAME;
+            return !self.away.is_empty();
         }
+        false
+    }
+
+    /// Changes with every new style and every change made by a script.
+    pub fn era(&self) -> (u64, u32) {
+        (self.version, self.pass)
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = &Place> {
+        self.entries.iter().filter(|e| e.1.run.is_some() && e.1.base.is_some()).map(|e| e.0)
+    }
+
+    /// The looks that an element goes through while it moves, dense enough to tell where it gets to. `None`, when more than its
+    /// paint moves, or when too much moves at once.
+    pub fn looks(&mut self, place: &Place) -> Option<Vec<Rc<Style>>> {
+        let now = self.now;
+        let e = self.entries.get_mut(place)?;
+        let (base, run) = (e.base.clone()?, e.run.as_mut()?);
+        let mut movers = Vec::new();
+        for (i, f) in run.effects.iter().enumerate() {
+            let t = f.track.as_ref().filter(|_| !matches!(f.kind, Kind::Transition { .. }))?;
+            let has = |l: &[&str]| t.names.iter().filter(|n| l.contains(&&*n.0)).count();
+            if has(&INK) + has(&SHIFTS) < t.names.len() {
+                return None;
+            }
+            if has(&SHIFTS) > 0 {
+                movers.push(i);
+            }
+        }
+        // Each of two motions can be anywhere while the other one is at any point.
+        let steps = [0, 20, 10].get(movers.len()).copied()?;
+        let points = |f: &Effect| -> Vec<f64> {
+            let keys = f.track.iter().flat_map(|t| t.frames.iter().map(|f| f.offset));
+            // The very end of a repetition already belongs to the next one.
+            (0..=steps).map(|i| i as f64 / steps as f64).chain(keys).map(|p| f.timing.delay + f.timing.duration * p.min(1.0 - 1e-6)).collect()
+        };
+        let times: Vec<Vec<f64>> = movers.iter().map(|&i| points(&run.effects[i])).collect();
+        let kept: Vec<_> = run.effects.iter().map(|f| (f.clock, f.drawn)).collect();
+        let mut out = Vec::new();
+        for n in 0..times.iter().map(Vec::len).product() {
+            let mut n = n;
+            for (&i, t) in movers.iter().zip(&times) {
+                run.effects[i].clock = Clock { start: None, hold: Some(t[n % t.len()]), rate: 1.0, next: None, wait: Wait::No };
+                n /= t.len();
+            }
+            out.push(sample(&mut run.effects, &base, now));
+        }
+        run.effects.iter_mut().zip(kept).for_each(|(f, k)| (f.clock, f.drawn) = k);
+        Some(out)
     }
 
     /// Zaczyna przeliczanie stylów. Przy całej stronie mogły się zmienić także jednostki i arkusze, od których zależą klatki.
@@ -740,8 +832,12 @@ impl Motion {
 
     /// Kiedy obraz strony najwcześniej zmieni się od samego upływu czasu.
     pub fn next(&self) -> Option<f64> {
-        let all = self.entries.values().filter_map(|e| Some((e.base.is_some(), e.run.as_ref()?)));
-        let one = |(seen, f): (bool, &Effect)| if seen || f.clock.wait != Wait::No { f.next(self.now) } else { f.over(self.now) };
+        let all = self.entries.iter().filter_map(|(p, e)| Some(((e.base.is_some(), self.away.contains(p)), e.run.as_ref()?)));
+        let one = |((shown, away), f): ((bool, bool), &Effect)| match f.clock.wait {
+            Wait::No if away && self.listen => f.turn(self.now),
+            Wait::No if away || !shown => f.over(self.now),
+            _ => f.next(self.now),
+        };
         all.flat_map(|(seen, r)| r.effects.iter().map(move |f| (seen, f))).filter_map(one).min_by(f64::total_cmp)
     }
 
@@ -1152,7 +1248,7 @@ fn blends(name: &str, a: &Style, b: &Style, src: &dyn Source) -> bool {
         return Style::default().between(name, a, b, 0.5).is_some();
     }
     let (Some(s), Some(a), Some(b)) = (src.syntax(name), a.var(name), b.var(name)) else { return false };
-    mix_text(&s, a, b, 0.5, UNITS).is_some()
+    s.mix(a, b, 0.5).is_some()
 }
 
 /// Deklaracje właściwości, które idą przez kaskadę: zmiennych i rozmiaru pisma.
@@ -1161,7 +1257,7 @@ fn texts(effects: &[Effect], base: &Style, now: f64, src: &dyn Source) -> String
     let mut put = |name: &Rc<str>, a: &Style, b: &Style, p: f64| {
         let late = if p >= 0.5 { b } else { a };
         let value = if name.starts_with("--") {
-            let mixed = src.syntax(name).and_then(|s| mix_text(&s, a.var(name)?, b.var(name)?, p as f32, UNITS));
+            let mixed = src.syntax(name).and_then(|s| s.mix(a.var(name)?, b.var(name)?, p as f32));
             mixed.or_else(|| late.var(name).map(|v| v.to_string())).unwrap_or_else(|| "initial".into())
         } else {
             format!("{}px", (a.font_size as f64 + (b.font_size as f64 - a.font_size as f64) * p).max(0.0))
@@ -1184,98 +1280,4 @@ fn texts(effects: &[Effect], base: &Style, now: f64, src: &dyn Source) -> String
         }
     }
     out.iter().map(|(n, v)| format!("{n}:{v};")).collect()
-}
-
-/// Wartość zmiennej o typie z `@property`.
-enum Typed {
-    Number(f32),
-    Integer(f32),
-    Len(Len),
-    Percent(f32),
-    Angle(f32),
-    Time(f32),
-    Color(Paint),
-    Steps(Vec<Transform>),
-}
-
-fn typed(kind: &str, c: &mut Cur) -> Option<Typed> {
-    Some(match kind {
-        "<number>" => Typed::Number(c.number()?),
-        "<integer>" => Typed::Integer(c.integer()? as f32),
-        "<length>" => Typed::Len(Len::px(c.px()?)),
-        "<length-percentage>" => Typed::Len(c.len()?),
-        "<percentage>" => Typed::Percent(c.percent()?),
-        "<angle>" => Typed::Angle(c.angle()?),
-        "<time>" => Typed::Time(c.seconds()?),
-        "<color>" => Typed::Color(color::parse(c)?),
-        "<transform-function>" | "<transform-list>" => Typed::Steps(style::transforms(c)??.to_vec()),
-        _ => return None,
-    })
-}
-
-/// Czy wartość pasuje do składni `syntax`.
-pub(crate) fn suits(syntax: &str, value: &str) -> bool {
-    syntax.split('|').any(|kind| {
-        let kind = kind.trim();
-        let (kind, sep) = match kind.strip_suffix('#') {
-            Some(k) => (k, true),
-            None => (kind.strip_suffix('+').unwrap_or(kind), false),
-        };
-        let mut c = Cur::new(value, Units { ..UNITS });
-        let one = |c: &mut Cur| match kind {
-            "<custom-ident>" => c.ident().is_some(),
-            k if k.starts_with('<') => typed(k, c).is_some(),
-            k => c.keyword(k),
-        };
-        kind == "*" || !c.done() && one(&mut c) && std::iter::from_fn(|| (!c.done()).then(|| (!sep || c.comma()) && one(&mut c))).all(|ok| ok)
-    })
-}
-
-/// The computed value of a registered variable with lengths that depend on the element, in pixels. `None` when it has none.
-pub(crate) fn absolute(syntax: &str, value: &str, units: Units) -> Option<String> {
-    let relative = |t: Token| matches!(t, Token::Dim(_, unit) if !unit.eq_ignore_ascii_case("px"));
-    let mut l = Lexer::new(value);
-    let found = syntax.contains("<length") && std::iter::from_fn(|| l.next()).any(relative);
-    found.then(|| mix_text(syntax, value, value, 0.0, units)).flatten()
-}
-
-/// Stan pośredni dwóch wartości zmiennej zgodnych ze składnią `syntax`.
-fn mix_text(syntax: &str, a: &str, b: &str, t: f32, units: Units) -> Option<String> {
-    syntax.split('|').find_map(|kind| {
-        let kind = kind.trim().trim_matches(['"', '\'']);
-        let (kind, sep) = match kind.strip_suffix('#') {
-            Some(k) => (k, ", "),
-            None => (kind.strip_suffix('+').unwrap_or(kind), " "),
-        };
-        let read = |s: &str| {
-            let mut c = Cur::new(s, units);
-            let mut out = Vec::new();
-            while !c.done() {
-                out.push(typed(kind, &mut c)?);
-                if sep == ", " && !c.done() {
-                    c.comma().then_some(())?;
-                }
-            }
-            Some(out)
-        };
-        let (a, b) = (read(a)?, read(b)?);
-        let f = |a: f32, b: f32| a + (b - a) * t;
-        let one = |(a, b): (&Typed, &Typed)| {
-            Some(match (a, b) {
-                (Typed::Number(a), Typed::Number(b)) => number(f(*a, *b)),
-                (Typed::Integer(a), Typed::Integer(b)) => number((f(*a, *b) + 0.5).floor()),
-                (Typed::Len(a), Typed::Len(b)) => len(&a.toward(b, t)),
-                (Typed::Percent(a), Typed::Percent(b)) => number(f(*a, *b) * 100.0) + "%",
-                (Typed::Angle(a), Typed::Angle(b)) => number(f(*a, *b)) + "deg",
-                (Typed::Time(a), Typed::Time(b)) => number(f(*a, *b)) + "s",
-                (Typed::Color(Paint::Color(a)), Typed::Color(Paint::Color(b))) => {
-                    let k = crate::mix::Mixer { from: *a, to: *b, name: "", gather: false };
-                    crate::mix::Mix::mix(a, b, t, &k)?.css()
-                }
-                (Typed::Steps(a), Typed::Steps(b)) => crate::computed::matrix(&space::lists(a, b, t)),
-                _ => return None,
-            })
-        };
-        (a.len() == b.len() && !a.is_empty()).then(|| a.iter().zip(&b).map(one).collect::<Option<Vec<_>>>()).flatten().map(|v| v.join(sep))
-    })
 }

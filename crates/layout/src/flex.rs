@@ -384,7 +384,8 @@ impl Layout<'_> {
             mirrored.map_or((from, to), |m| (m - to, m - from))
         };
         let between = |a: (f32, f32), b: (f32, f32), back: bool| if back { (b.1, a.0) } else { (a.1, b.0) };
-        let count = items.len() - lines.len();
+        // An empty container has a line without items.
+        let count = items.len().saturating_sub(lines.len());
         let mut out: Vec<Gap> = Vec::new();
         let mut cuts: Vec<Vec<(f32, f32)>> = Vec::new();
         for (li, (l, &(from, to))) in lines.iter().zip(places).enumerate() {

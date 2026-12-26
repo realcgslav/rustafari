@@ -79,7 +79,7 @@ pub(crate) fn init(vm: &mut Vm) {
                 let o = target(vm, a, "getOwnPropertyDescriptor")?;
                 let k = vm.to_key(a.at(vm, 1))?;
                 Ok(match vm.get_own(o, k)? {
-                    Some(p) => object::from_desc(vm, p).into(),
+                    Some(p) => object::from_desc(vm, p.v, p.flags).into(),
                     None => Value::UNDEFINED,
                 })
             }),

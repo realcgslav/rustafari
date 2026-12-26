@@ -35,7 +35,9 @@ use std::time::{Duration, Instant};
 pub struct Fx(u64);
 impl Hasher for Fx {
     fn finish(&self) -> u64 {
-        self.0
+        // The table chooses the place by the lowest bits, and multiplying leaves them zero when those of the key are:
+        // so it is with the bits of every number with a short fraction.
+        self.0 ^ (self.0 >> 32)
     }
     fn write(&mut self, b: &[u8]) {
         b.iter().for_each(|&c| self.write_u64(c as u64));
@@ -437,6 +439,8 @@ pub struct Heap {
     /// Texts of whole numbers made lately, at the place that the lowest bits of the number point at. They keep nothing
     /// alive: the end of every marking empties the table.
     digits: Box<[(i32, u32); DIGITS]>,
+    /// Names of up to 7 letters that the parser met lately, as one number, and their unique strings. On the same terms.
+    words: Box<[(u64, u32); WORDS]>,
     /// Two strings and the short text they gave together, on the same terms. A callback given to `find` that compares with
     /// `id + ":true"` joins the same two for every element.
     joins: [(StrId, StrId, StrId); JOINS],
@@ -480,6 +484,7 @@ pub struct Heap {
 /// Places for texts of whole numbers.
 const DIGITS: usize = 256;
 const JOINS: usize = 16;
+const WORDS: usize = 512;
 const NO_JOIN: (StrId, StrId, StrId) = (StrId(NONE), StrId(NONE), StrId(NONE));
 /// The heap grows by at least that much between collections.
 const GC_MIN: usize = 4 << 20;
@@ -515,6 +520,7 @@ impl Heap {
             interned: 0,
             chars: vec![NONE; 256],
             digits: Box::new([(0, NONE); DIGITS]),
+            words: Box::new([(0, NONE); WORDS]),
             joins: [NO_JOIN; JOINS],
             temp: Vec::new(),
             debt: 0,
@@ -746,6 +752,19 @@ impl Heap {
             }
             i = (i + 1) & mask;
         }
+    }
+    /// The unique string of the name `s`, whose letters are also the bytes of `word`. The same few names make up most of
+    /// a script, and one number is quicker to compare than a text.
+    #[inline]
+    pub fn intern_short(&mut self, word: u64, s: &[u8]) -> StrId {
+        let place = (word.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize % WORDS;
+        let (w, id) = self.words[place];
+        if w == word {
+            return StrId(id);
+        }
+        let id = self.intern(View::L(s));
+        self.words[place] = (word, id.0);
+        id
     }
     pub fn intern_hashed(&mut self, v: View, hash: u32) -> StrId {
         let slot = match self.probe(v, hash) {
@@ -1465,6 +1484,7 @@ impl Heap {
         self.gc_count += 1;
         self.live_bytes = bytes;
         self.digits.fill((0, NONE));
+        self.words.fill((0, NONE));
         self.joins.fill(NO_JOIN);
         // Marks have served; what the collector itself changes from here on is no news to it.
         self.objs.watch = false;

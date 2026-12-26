@@ -95,7 +95,7 @@ pub(crate) fn setup(vm: &mut Vm) {
         if let Err(t) = import(vm, req)
             && !t.is_termination()
         {
-            let _ = vm.finish_import(&promise, Err(t.value()));
+            let _ = finish_import(vm, &promise, Err(t.value()));
         }
     });
     vm.set_import_meta_handler(|vm, meta, name| {
@@ -772,6 +772,13 @@ fn graph(vm: &mut Vm, key: &str) -> R<Graph> {
     Ok(Graph::Ready(root))
 }
 
+fn finish_import(vm: &mut Vm, promise: &rf_js::Handle, m: Result<ModuleId, Value>) -> R<()> {
+    if let Some(i) = world(vm).worker.get() {
+        _ = i.broken.set(m.is_err());
+    }
+    vm.finish_import(promise, m)
+}
+
 /// Uruchamia tych, którzy czekali na moduły, gdy te są już gotowe.
 fn wake(vm: &mut Vm) -> R<()> {
     let w = world(vm);
@@ -781,12 +788,12 @@ fn wake(vm: &mut Vm) -> R<()> {
         match (g, who) {
             (Graph::Waiting, who) => w.scripts.borrow_mut().waiters.push((key, who)),
             (Graph::Ready(m), Waiter::Script(id)) => done(&w, id, Source::Module(m)),
-            (Graph::Ready(m), Waiter::Import(p)) => vm.finish_import(&p, Ok(m))?,
+            (Graph::Ready(m), Waiter::Import(p)) => finish_import(vm, &p, Ok(m))?,
             (Graph::Failed(e), Waiter::Script(id)) => {
                 events::report(vm, Throw::new(e))?;
                 done(&w, id, Source::Failed);
             }
-            (Graph::Failed(e), Waiter::Import(p)) => vm.finish_import(&p, Err(e))?,
+            (Graph::Failed(e), Waiter::Import(p)) => finish_import(vm, &p, Err(e))?,
         }
     }
     Ok(())

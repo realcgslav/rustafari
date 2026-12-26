@@ -267,6 +267,8 @@ fn deep_styles() {
         ("layers", format!("@layer {}a {{ p {{ color: red }} }}", "a.".repeat(DEEP))),
         ("chain", (0..DEEP).map(|i| format!("p {{ --v{i}: var(--v{}) }}", i + 1)).collect::<String>() + "p { color: var(--v0) }"),
         ("doubling", (0..60).map(|i| format!("p {{ --v{i}: var(--v{0}) var(--v{0}) var(--v{0}) }}", i + 1)).collect::<String>() + "p { --v60: x; color: var(--v0) }"),
+        ("second chances", (0..60).map(|i| format!("p {{ --v{i}: var(--v{0}, var(--v{0}, var(--v{0}))) }}", i + 1)).collect::<String>() + "p { color: var(--v0) }"),
+        ("long together", format!("p {{ --a: {}; }}", "x".repeat(500_000)) + &(0..5000).map(|i| format!("p {{ --v{i}: var(--a) var(--a) }}")).collect::<String>()),
     ] {
         eprintln!("{what}");
         lives(what, format!("<!doctype html><style>{css}</style><p>text"));
@@ -341,9 +343,17 @@ fn a_page_cant_fill_the_history_of_its_tab() {
 fn a_page_on_the_whole_screen_is_named() {
     let (base, _) = serve(|_| ("", "<!doctype html><button onclick='document.documentElement.requestFullscreen()' style='position:fixed;inset:0'>x</button><script>addEventListener('keydown', () => {})</script>".into()));
     let mut d = open(&base);
-    run(&mut d, "click 200 200\nwatch 0.1");
     let sign = |d: &crate::drive::Driver| d.browser.sign.as_ref().map(|s| s.1.clone());
-    assert_eq!(sign(&d).as_deref(), Some("127.0.0.1 fills the screen. Press Esc to leave."));
+    let says = Some("127.0.0.1 fills the screen. Press Esc to leave.");
+    run(&mut d, "click 200 200\nfill\nwatch 0.1");
+    assert_eq!(sign(&d).as_deref(), says);
+    // The reader had filled the screen before the page wanted it.
+    run(&mut d, "js document.exitFullscreen(), 0\nfill off\nwatch 0.1");
+    assert_eq!(sign(&d), None);
+    run(&mut d, "fill\nwatch 0.1");
+    assert_eq!(sign(&d), None, "nobody has to be told what they did themselves");
+    run(&mut d, "click 200 200\nwatch 0.1");
+    assert_eq!(sign(&d).as_deref(), says);
     run(&mut d, "key a\nclick 200 200\nmove 10 10\nwatch 0.1");
     assert!(sign(&d).is_some(), "it stays, whatever the page and the reader do");
     run(&mut d, "watch 4.2");

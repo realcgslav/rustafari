@@ -9,8 +9,9 @@ use rf_net::Request;
 use rf_script::Field;
 
 /// Przycisk myszy w numeracji zdarzeń: numer i bit w `buttons`.
-const LEFT: (f64, f64) = (0.0, 1.0);
-const MIDDLE: (f64, f64) = (1.0, 4.0);
+pub(crate) const LEFT: (f64, f64) = (0.0, 1.0);
+pub(crate) const MIDDLE: (f64, f64) = (1.0, 4.0);
+pub(crate) const RIGHT: (f64, f64) = (2.0, 2.0);
 
 impl Page {
     /// Rozsyła zdarzenie, o ile ktoś na nie czeka. `false`, gdy skrypt zatrzymał domyślne działanie.
@@ -24,9 +25,9 @@ impl Page {
         find("body").or_else(|| find("html"))
     }
 
-    fn mouse(&mut self, n: Option<NodeId>, kind: &str, at: (f32, f32), mods: Mods, more: &[(&str, Field)]) -> bool {
+    pub(crate) fn mouse(&mut self, n: Option<NodeId>, kind: &str, at: (f32, f32), mods: Mods, more: &[(&str, Field)]) -> bool {
         let quiet = matches!(kind, "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave");
-        let pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick");
+        let pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
         let mut fields = vec![
             ("view", Field::Window),
             ("clientX", Field::Num(at.0 as f64)),
@@ -76,31 +77,37 @@ impl Page {
             self.crossed(old, new, at);
         }
         if moved && new.is_some() {
-            let held = [("buttons", Field::Num(if self.state.active.is_some() { 1.0 } else { 0.0 }))];
+            let held = [("buttons", Field::Num(self.buttons))];
             self.mouse(new, "pointermove", at, Mods::default(), &held);
             self.mouse(new, "mousemove", at, Mods::default(), &held);
         }
     }
 
     /// Wciśnięcie przycisku. `false`, gdy strona nie chce, żeby przeniosło fokus i zaczęło zaznaczanie.
-    pub(crate) fn tell_press(&mut self, n: Option<NodeId>, at: (f32, f32), clicks: u8, mods: Mods, middle: bool) -> bool {
+    pub(crate) fn tell_press(&mut self, n: Option<NodeId>, at: (f32, f32), clicks: u8, mods: Mods, (button, bit): (f64, f64)) -> bool {
         if !self.scripted() {
             return true;
         }
         self.gesture(false);
-        let (button, bit) = if middle { MIDDLE } else { LEFT };
+        self.buttons = bit;
         let fields = [("button", Field::Num(button)), ("buttons", Field::Num(bit)), ("detail", Field::Num(clicks as f64))];
         // Zatrzymanie `pointerdown` wyłącza późniejsze zdarzenia myszy, ale nie fokus. Tak rozróżniają je przeglądarki.
         !self.mouse(n, "pointerdown", at, mods, &fields) || self.mouse(n, "mousedown", at, mods, &fields)
     }
 
     /// Puszczenie przycisku nad elementem `up`.
-    pub(crate) fn tell_release(&mut self, up: Option<NodeId>, at: (f32, f32), mods: Mods, middle: bool) {
+    pub(crate) fn tell_release(&mut self, up: Option<NodeId>, at: (f32, f32), mods: Mods, (button, _): (f64, f64)) {
+        self.buttons = 0.0;
         if self.scripted() {
-            let fields = [("button", Field::Num(if middle { MIDDLE.0 } else { LEFT.0 })), ("detail", Field::Num(1.0))];
+            let fields = [("button", Field::Num(button)), ("detail", Field::Num(1.0))];
             self.mouse(up, "pointerup", at, mods, &fields);
             self.mouse(up, "mouseup", at, mods, &fields);
         }
+    }
+
+    /// A click of another button than the left one. `false` when the page has stopped it.
+    pub(crate) fn tell_aux(&mut self, n: Option<NodeId>, at: (f32, f32), mods: Mods, button: f64) -> bool {
+        self.mouse(n, "auxclick", at, mods, &[("button", Field::Num(button)), ("detail", Field::Num(1.0))])
     }
 
     /// Kliknięcie razem z domyślnym działaniem elementu. `None`, gdy strona nie ma skryptów i zrobi to sam silnik.
@@ -112,7 +119,7 @@ impl Page {
         if middle {
             // Środkowy przycisk otwiera odnośnik w nowej karcie, o ile strona go nie zatrzyma.
             let link = self.anchor_of(n);
-            let go = self.mouse(Some(n), "auxclick", at, mods, &[("button", Field::Num(1.0)), ("detail", Field::Num(1.0))]);
+            let go = self.tell_aux(Some(n), at, mods, MIDDLE.0);
             return Some(link.filter(|_| go).and_then(|n| Some(self.follows(n, self.link(n)?))).map(|r| self.leave_for(Request { activated: true, ..r }, None, true, false)));
         }
         let list = self.doc.ancestors(n).find(|&p| self.doc.is_html(n, "option") && self.doc.control(p) == Some(Control::Select));
@@ -234,6 +241,7 @@ fn names(key: &Key, mods: Mods) -> (String, String, u32) {
         Key::End => named("End", 35),
         Key::PageUp => named("PageUp", 33),
         Key::PageDown => named("PageDown", 34),
+        Key::Menu => named("ContextMenu", 93),
         Key::Text(t) if t == " " => (" ".into(), "Space".into(), 32),
         Key::Text(t) => {
             let c = t.chars().next().unwrap_or(' ');

@@ -586,7 +586,8 @@ pub(crate) fn before_click(vm: &mut Vm, path: &[NodeId]) -> Action {
         // Adres może dopisać dopiero nasłuch kliknięcia.
         .or_else(|| path.iter().copied().find(|&n| d.is_html(n, "a")))
     });
-    let Some(n) = found else { return Action::Nothing };
+    let label = path.first().copied().filter(|&n| w.host.borrow().on_label(n));
+    let Some(n) = label.or(found) else { return Action::Nothing };
     let (kind, off) = w.doc(|d| (d.control(n), d.control(n).is_some() && d.is_disabled(n)));
     if off {
         return Action::Nothing;
@@ -694,8 +695,8 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         }
         return Ok(());
     }
-    if w.doc(|d| d.is_html(n, "summary")) {
-        let details = w.doc(|d| d.parent(n).filter(|&p| d.is_html(p, "details") && d.children(p).find(|&c| d.is_html(c, "summary")) == Some(n)));
+    if w.doc(|d| d.is_html(n, "summary") || d.is_html(n, "details")) {
+        let details = w.doc(|d| if d.is_html(n, "details") { Some(n) } else { d.parent(n).filter(|&p| d.is_html(p, "details") && d.summary(p) == Some(n)) });
         if let Some(p) = details {
             let open = w.doc(|d| d.attr(p, "open").is_some());
             mutate::set_attr(vm, p, "open", (!open).then_some(""))?;
@@ -1361,6 +1362,20 @@ fn set_width(vm: &mut Vm, a: Args) -> R {
 fn set_height(vm: &mut Vm, a: Args) -> R {
     set_size_attr(vm, &a, "height")
 }
+/// Where the picture lies on the whole page.
+fn image_place(vm: &mut Vm, a: &Args, i: usize) -> R {
+    let n = this_element(vm, a)?;
+    let w = world(vm);
+    let mut h = w.host.borrow_mut();
+    let scroll = <[f32; 2]>::from(h.scroll())[i];
+    Ok(Value::num(h.rects(n).first().map_or(0.0, |r| (r[i] + scroll).round() as f64)))
+}
+fn image_x(vm: &mut Vm, a: Args) -> R {
+    image_place(vm, &a, 0)
+}
+fn image_y(vm: &mut Vm, a: Args) -> R {
+    image_place(vm, &a, 1)
+}
 fn natural(vm: &mut Vm, a: &Args, i: usize) -> R {
     let n = this_element(vm, a)?;
     let s = world(vm).host.borrow().image(n).unwrap_or_default();
@@ -1424,6 +1439,23 @@ link_parts! {
 fn rel_list(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     lists::tokens(vm, n, "rel")
+}
+fn icon_sizes(vm: &mut Vm, a: Args) -> R {
+    let n = this_element(vm, &a)?;
+    lists::tokens(vm, n, "sizes")
+}
+fn set_icon_sizes(vm: &mut Vm, a: Args) -> R {
+    set_tokens(vm, a, "sizes")
+}
+fn output_for(vm: &mut Vm, a: Args) -> R {
+    let n = this_element(vm, &a)?;
+    lists::tokens(vm, n, "for")
+}
+fn set_output_for(vm: &mut Vm, a: Args) -> R {
+    set_tokens(vm, a, "for")
+}
+fn output_type(vm: &mut Vm, _: Args) -> R {
+    Ok(vm.string("output"))
 }
 fn sandbox(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
@@ -1682,7 +1714,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
         name: "HTMLLinkElement",
         tags: "link",
         reflect: "href=u rel media hreflang type target rev integrity referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous disabled=b fetchPriority:fetchpriority imageSrcset:imagesrcset imageSizes as=e:audio,document,embed,fetch,font,image,json,manifest,object,report,script,sharedworker,style,text,track,video,worker,xslt charset",
-        attrs: &[&[("relList", rel_list, Some(set_rel_list)), ("sheet", sheet, None)]],
+        attrs: &[&[("relList", rel_list, Some(set_rel_list)), ("sizes", icon_sizes, Some(set_icon_sizes)), ("sheet", sheet, None)]],
         ..HTML
     },
     Iface { name: "HTMLStyleElement", tags: "style", reflect: "media type", attrs: &[&[("sheet", sheet, None), ("disabled", lie, Some(nothing))]], ..HTML },
@@ -1716,7 +1748,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
     Iface { name: "HTMLMarqueeElement", tags: "marquee", reflect: "behavior bgColor direction height width hspace=n vspace=n scrollAmount=n:6 scrollDelay=n:85 trueSpeed=b", ..HTML },
     Iface { name: "HTMLPictureElement", tags: "picture", ..HTML },
     Iface { name: "HTMLSourceElement", tags: "source", reflect: "src=u type srcset sizes media width=n height=n", ..HTML },
-    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", attrs: &[crate::media::TRACK], ..HTML },
+    Iface { name: "HTMLTrackElement", tags: "track", reflect: "kind=e:subtitles,captions,descriptions,chapters,metadata,^subtitles,!metadata src=u srclang label default=b", attrs: &[crate::media::TRACK], consts: "NONE=0 LOADING=1 LOADED=2 ERROR=3", ..HTML },
     Iface { name: "HTMLMapElement", tags: "map", reflect: "name", ..HTML },
     Iface { name: "HTMLParamElement", tags: "param", reflect: "name value type valueType:valuetype", ..HTML },
     Iface { name: "HTMLObjectElement", methods: &[GET_SVG], tags: "object", reflect: "data=u type name useMap width height align archive border=z code codeBase=u codeType declare=b hspace=n vspace=n standby", attrs: &[&[("form", form_owner, None), ("contentDocument", frames::content_document, None), ("contentWindow", frames::content_window, None)]], ..HTML },
@@ -1745,7 +1777,7 @@ pub(crate) const ELEMENTS: &[Iface] = &[
         reflect: "src=u alt srcset sizes crossOrigin=x:anonymous,use-credentials,!anonymous,*anonymous useMap:usemap isMap:ismap=b referrerPolicy=e:no-referrer,no-referrer-when-downgrade,same-origin,origin,strict-origin,origin-when-cross-origin,strict-origin-when-cross-origin,unsafe-url decoding=e:async,sync,auto,^auto,!auto loading=e:lazy,eager,^eager,!eager fetchPriority:fetchpriority name align hspace=n vspace=n longDesc=u lowsrc=u border=z",
         attrs: &[&[
             ("width", image_width, Some(set_width)), ("height", image_height, Some(set_height)), ("naturalWidth", natural_width, None), ("naturalHeight", natural_height, None), ("complete", complete, None),
-            ("currentSrc", current_src, None),
+            ("currentSrc", current_src, None), ("x", image_x, None), ("y", image_y, None),
         ]],
         methods: &[&[("decode", 0, decode)]],
         ..HTML
@@ -1839,7 +1871,7 @@ size=p:20 src=u switch=b step align useMap:usemap capture",
     },
     Iface { name: "HTMLFieldSetElement", tags: "fieldset", reflect: "disabled=b name", attrs: &[&[("elements", elements, None), ("type", fieldset_type, None)], VALID], methods: &[CHECK], ..HTML },
     Iface { name: "HTMLLegendElement", tags: "legend", reflect: "align", attrs: &[&[("form", form_owner, None)]], ..HTML },
-    Iface { name: "HTMLOutputElement", tags: "output", reflect: "name", attrs: &[&[("value", text_attr, Some(set_text_attr)), ("defaultValue", text_attr, Some(set_text_attr))], VALID], methods: &[CHECK], ..HTML },
+    Iface { name: "HTMLOutputElement", tags: "output", reflect: "name", attrs: &[&[("htmlFor", output_for, Some(set_output_for)), ("type", output_type, None), ("value", text_attr, Some(set_text_attr)), ("defaultValue", text_attr, Some(set_text_attr))], VALID], methods: &[CHECK], ..HTML },
     Iface { name: "HTMLProgressElement", tags: "progress", attrs: &[&[("position", position, None), ("labels", labels, None)]], setup: Some(numeric), ..HTML },
     Iface { name: "HTMLMeterElement", tags: "meter", attrs: &[&[("labels", labels, None)]], setup: Some(numeric), ..HTML },
     Iface { name: "HTMLDetailsElement", tags: "details", reflect: "open=b name", ..HTML },

@@ -652,6 +652,8 @@ pub fn failed(url: &Url, why: &str, engine: &str) -> String {
         _ if has(&["lookup", "name or service", "resolve", "no address"]) => ("No such site", "Nothing answers under this name. Check the spelling and your connection.", true),
         _ if has(&["refused"]) => ("The site refused the connection", "The server is there, but it isn't serving pages right now.", false),
         _ if has(&["timed out", "timeout"]) => ("The site takes too long", "It didn't answer in time. It may be busy, or your connection may be down.", false),
+        _ if has(&["end of file", "reset by peer"]) => ("The site closed the connection", "It hung up before saying anything. It may have trouble of its own, or turn some visitors away.", false),
+        _ if has(&["alert", "incompatible"]) => ("No secure connection", "The site and the browser didn't agree on a way to encrypt it, so nothing was sent.", false),
         _ if has(&["certificate", "tls", "handshake"]) => ("This connection can't be trusted", "The site couldn't prove that it is what it claims to be, so nothing was sent to it.", false),
         _ => ("This page can't be opened", "The connection broke before the page arrived.", false),
     };

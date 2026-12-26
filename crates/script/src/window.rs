@@ -70,7 +70,7 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
     if world(vm).made.borrow().contains(&key) {
         return Ok(false);
     }
-    let (attrs, methods) = match worker::names(world(vm).worker.get().is_some(), name) {
+    let (attrs, methods) = match worker::names(world(vm).worker.get(), name) {
         Some(own) => own,
         None => return Ok(false),
     };
@@ -393,6 +393,34 @@ fn brand(vm: &mut Vm, a: Args) -> R {
         vm.add_value(p, tag, name, false);
     }
     Ok(Value::UNDEFINED)
+}
+/// `$.attributes(class, "a b")`: read-only attributes on the prototype, where pages look for them to learn what a browser has.
+/// The values lie in hidden fields of the object, so they cost no more than ordinary ones. Gives a function that writes them, in
+/// the same order: `keep(object, a, b)`.
+fn attributes(vm: &mut Vm, a: Args) -> R {
+    let (proto, names) = (world(vm).keys.prototype, arg_text(vm, &a, 1, "attributes")?);
+    let proto = vm.get(a.at(vm, 0).as_obj().unwrap(), proto)?.as_obj().unwrap();
+    let keys: Vec<_> = names.split_ascii_whitespace().map(|n| (n.to_owned(), attribute(vm, n))).collect();
+    for (name, key) in keys.clone() {
+        let get = move |vm: &mut Vm, a: Args| match a.this.as_obj().map(|o| vm.hidden(o, key)) {
+            Some(v) if !v.is_undefined() => Ok(v),
+            _ => Err(vm.type_error("Illegal invocation")),
+        };
+        vm.define_accessor(proto, &name, get, None);
+    }
+    let keep = move |vm: &mut Vm, a: Args| {
+        let o = a.at(vm, 0).as_obj().unwrap();
+        for (i, k) in keys.iter().enumerate() {
+            let v = a.at(vm, i + 1);
+            vm.set_hidden(o, k.1, v);
+        }
+        Ok(Value::UNDEFINED)
+    };
+    Ok(vm.function("", 0, keep).into())
+}
+/// The hidden field of an attribute from [`attributes`].
+pub(crate) fn attribute(vm: &mut Vm, name: &str) -> PropKey {
+    vm.private_key(&format!("@{name}"))
 }
 fn report(vm: &mut Vm, a: Args) -> R {
     let e = a.at(vm, 0);
@@ -869,7 +897,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 }
 
 pub(crate) const PRIMITIVES: &[Method] = &[
-    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("selectedText", 0, selected_text), ("edits", 0, edits), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
+    ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("attributes", 0, attributes), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("selectedText", 0, selected_text), ("edits", 0, edits), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
     ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("socket", 0, net::socket), ("socketSend", 0, net::socket_send), ("socketClose", 0, net::socket_close), ("socketSize", 0, net::socket_size), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("later", 0, later), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
@@ -877,5 +905,5 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),
     ("worker", 0, worker::begin), ("workerStop", 0, worker::terminate), ("workerReady", 0, worker::ready), ("wait", 0, net::wait), ("shareBlob", 0, worker::share_blob), ("sharedBlob", 0, worker::shared_blob),
     ("clone", 0, messages::structured_clone), ("live", 0, live), ("unsaved", 0, unsaved), ("version", 0, version), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
-    ("contextTake", 0, canvas::context_take), ("canvasBytes", 0, canvas::encode), ("openImage", 0, canvas::open), ("fontsReady", 0, canvas::fonts_ready), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector),
+    ("contextTake", 0, canvas::context_take), ("canvasBytes", 0, canvas::encode), ("openImage", 0, canvas::open), ("fontsReady", 0, canvas::fonts_ready), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector), ("registered", 0, style::registered), ("word", 0, style::word), ("registrable", 0, style::registrable),
 ];

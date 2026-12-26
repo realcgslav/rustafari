@@ -13,15 +13,15 @@ use crate::{
     shelf::{self, Shelves},
 };
 use rf_dom::{Document, NodeId};
-use rf_js::{Args, Value, Vm};
+use rf_js::{Args, Throw, Value, Vm};
 use rf_net::{Credentials, Redirects, Response, Url};
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashSet,
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
     sync::{
-        Arc, OnceLock,
+        Arc, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -83,8 +83,16 @@ impl Control {
     }
 }
 
-/// A worker seen by the page that started it. It stops together with the page.
+/// A worker seen by the page that started it. It stops together with the page, and a shared one with the last of its pages.
 pub(crate) struct Outside(Arc<Control>);
+
+/// A shared worker as the pages of its site find it.
+pub(crate) struct Meeting {
+    worker: Weak<Outside>,
+    /// Pages leave their ends of pipes here, in ordinary parcels.
+    door: End,
+    module: bool,
+}
 
 impl Outside {
     /// The thread holds the other copy.
@@ -107,14 +115,27 @@ pub(crate) struct Inside {
     module: bool,
     /// The top module hasn't been asked for yet.
     top: Cell<bool>,
+    /// Whether the top module could not be read, together with all that it imports. Known before it runs.
+    pub broken: OnceCell<bool>,
     /// The script called `close`.
     pub closing: Cell<bool>,
+    /// It serves all pages of its site, and `port` is where they come in.
+    pub shared: bool,
 }
 
 impl Inside {
     /// Whether the module asked for now is the top one. Only the first is.
     pub fn takes_top(&self) -> bool {
         self.top.replace(false)
+    }
+    /// Says what went wrong to the page. A shared worker has no one page, and only those that wait to get in learn that
+    /// there is nothing to wait for.
+    pub fn tell(&self, agent: &Agent, p: Parcel) {
+        match p {
+            Parcel::Failed if self.shared => messages::refuse(agent, self.port),
+            _ if self.shared => {}
+            p => messages::send(agent, self.port, p),
+        }
     }
 }
 
@@ -125,6 +146,7 @@ struct Start {
     source: Option<Response>,
     name: String,
     module: bool,
+    shared: bool,
     origin: String,
     /// Where the site keeps its data, and the shelves with it.
     site: Option<String>,
@@ -138,11 +160,12 @@ struct Start {
     console: bool,
 }
 
-/// `$.worker(object, address, name, module)`.
+/// `$.worker(object, address, name, module)`, and for a shared one also its `port`.
 pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
     let object = a.at(vm, 0).as_obj().unwrap();
     let (address, name, module) = (arg_text(vm, &a, 1, "Worker")?, arg_text(vm, &a, 2, "Worker")?, a.at(vm, 3));
     let module = vm.truthy(module);
+    let guest = a.at(vm, 4).as_obj();
     let w = world(vm);
     let agent = w.agent.upgrade().expect("the engine runs");
     let Some(url) = Url::parse(&address) else { return Ok(Value::UNDEFINED) };
@@ -158,15 +181,17 @@ pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
     let (outer, inner) = End::pair();
     let port = messages::settle(vm, outer, object, false);
     messages::start(vm, port);
-    let started = net.filter(|_| near).is_some_and(|net| {
+    let site = w.host.borrow().place().filter(|_| url.scheme != "data");
+    let key = (site.clone().unwrap_or_else(|| format!("only {port}")), address, name.clone());
+    let launch = |end: End| {
+        let net = net.filter(|_| near)?;
         let inbox = Inbox::new(Arc::new(|| {}));
         let control = Arc::new(Control { stop: AtomicBool::new(false), interrupt: OnceLock::new(), inbox });
         // A worker from `data:` belongs to no server.
         let origin = if url.scheme == "data" { url.origin() } else { mine.to_string() };
-        let site = w.host.borrow().place().filter(|_| url.scheme != "data");
         let secure = w.host.borrow().secure();
-        let s = Start { url, source, name, module, origin, secure, site, shelves: shelf::mine(), net, hub: agent.hub.clone(), end: inner, control: control.clone(), console: w.console };
-        let Some(seat) = Seat::take(&agent.hub) else { return false };
+        let s = Start { url, source, name, module, shared: guest.is_some(), origin, secure, site, shelves: shelf::mine(), net, hub: agent.hub.clone(), end, control: control.clone(), console: w.console };
+        let seat = Seat::take(&agent.hub)?;
         let made = std::thread::Builder::new().name("worker".into()).stack_size(STACK).spawn(move || {
             // Until the last word is said, the worker counts as running.
             let (_seat, _runs, alarm) = (seat, s.control.clone(), s.end.alarm());
@@ -177,11 +202,34 @@ pub(crate) fn begin(vm: &mut Vm, a: Args) -> R {
                 Err(_) => alarm.send(Parcel::Error(Failure::plain("The worker was stopped: an error in the browser"))),
             }
         }).is_ok();
-        if made {
-            w.workers.borrow_mut().insert(port, Outside(control));
+        made.then(|| Outside(control))
+    };
+    let started = match guest {
+        None => launch(inner).map(|o| w.workers.borrow_mut().insert(port, o)).is_some(),
+        Some(guest) => {
+            let (own, theirs) = End::pair();
+            messages::settle(vm, own, guest, true);
+            let all = shelf::mine();
+            let mut all = lock(&all.workers);
+            all.retain(|_, m| m.worker.upgrade().is_some_and(|o| o.runs() && !o.0.stopped()));
+            // With the lock held, two pages that come at the same time meet in one worker.
+            let worker = match all.get(&key) {
+                Some(m) => m.worker.upgrade().filter(|_| m.module == module),
+                None => {
+                    let (door, inside) = End::pair();
+                    launch(inside).map(Arc::new).inspect(|o| drop(all.insert(key.clone(), Meeting { worker: Arc::downgrade(o), door, module })))
+                }
+            };
+            match worker {
+                Some(o) => {
+                    w.shared.borrow_mut().push(o);
+                    messages::enter(vm, &all[&key].door, [theirs, inner])?;
+                    true
+                }
+                None => false,
+            }
         }
-        made
-    });
+    };
     if !started {
         let f = vm.native_fn("", 1, |vm, a| {
             let target = a.at(vm, 0);
@@ -222,14 +270,15 @@ fn run(s: Start) -> usize {
     }
     let place = Place { doc: Document::new(), url: s.url.clone(), origin: s.origin.into(), secure: s.secure, site: s.site, net: s.net, inbox: s.control.inbox.clone(), sent: HashSet::new() };
     let host: Shared = Rc::new(RefCell::new(place));
-    let (end, control, module, name) = (s.end, s.control.clone(), s.module, s.name);
+    let (end, control, module, shared, name) = (s.end, s.control.clone(), s.module, s.shared, s.name);
     let w = agent.vm.borrow_mut().scope(|vm| {
-        let w = frames::attach_as(vm, &agent, host, |vm| window::dress(vm, "DedicatedWorkerGlobalScope", "WorkerGlobalScope"));
+        let dress: fn(&mut Vm) = if shared { |vm| window::dress(vm, "SharedWorkerGlobalScope", "WorkerGlobalScope") } else { |vm| window::dress(vm, "DedicatedWorkerGlobalScope", "WorkerGlobalScope") };
+        let w = frames::attach_as(vm, &agent, host, dress);
         vm.in_realm(w.realm, |vm| {
             w.receive_in(control.inbox.clone());
             let global = vm.global();
             let port = messages::settle(vm, end, global, false);
-            _ = w.worker.set(Inside { port, control, module, top: Cell::new(module), closing: Cell::new(false) });
+            _ = w.worker.set(Inside { port, control, module, top: Cell::new(module), broken: OnceCell::new(), closing: Cell::new(false), shared });
             let name = vm.string(name);
             vm.define_value(global, "name", name, true);
         });
@@ -245,7 +294,7 @@ fn run(s: Start) -> usize {
         // The worker speaks for the page, so no other server may give it its script.
         let came = s.source.or_else(|| fetch(&w, address.clone(), true).filter(|r| net::near(&address.to_string(), r)));
         let Some(r) = came.filter(good) else {
-            messages::send(&agent, inside.port, Parcel::Failed);
+            inside.tell(&agent, Parcel::Failed);
             return 0;
         };
         // From now on the worker is where the script really came from.
@@ -264,7 +313,7 @@ fn run(s: Start) -> usize {
             // A script that can't be read is the same as one that isn't there.
             Err(t) => {
                 world(vm).print("error", &events::describe(vm, t).shown);
-                messages::send(&agent, inside.port, Parcel::Failed);
+                inside.tell(&agent, Parcel::Failed);
                 return Ok(());
             }
         };
@@ -291,7 +340,7 @@ fn run(s: Start) -> usize {
     if !alive && !over() {
         // It ran out of memory, and nothing more can be asked of it.
         let f = Failure::plain("The worker was stopped: out of memory");
-        messages::send(&agent, inside.port, Parcel::Error(f));
+        inside.tell(&agent, Parcel::Error(f));
     }
     // Its workers stop with it, and the page sees that nothing more will come.
     w.workers.take();
@@ -334,10 +383,23 @@ pub(crate) fn good(r: &Response) -> bool {
     !r.url.is_http() || (200..300).contains(&r.status) && r.is_script()
 }
 
-/// `$.workerReady()`: the script is done, so messages can come.
-pub(crate) fn ready(vm: &mut Vm, _: Args) -> R {
-    let port = world(vm).worker.get().unwrap().port;
-    messages::start(vm, port);
+/// `$.workerReady(done, error)`: the module is done, so messages can come. An error in it changes nothing about that,
+/// unless it could not be read at all.
+pub(crate) fn ready(vm: &mut Vm, a: Args) -> R {
+    let w = world(vm);
+    let inside = w.worker.get().unwrap();
+    let done = a.at(vm, 0);
+    if !vm.truthy(done) {
+        let e = Throw::new(a.at(vm, 1));
+        if inside.broken.get() == Some(&true) {
+            w.print("error", &events::describe(vm, e).shown);
+            inside.tell(&w.agent.upgrade().expect("the engine runs"), Parcel::Failed);
+            inside.closing.set(true);
+            return Ok(Value::UNDEFINED);
+        }
+        events::report(vm, e)?;
+    }
+    messages::start(vm, inside.port);
     Ok(Value::UNDEFINED)
 }
 
@@ -376,7 +438,13 @@ fn post_message(vm: &mut Vm, a: Args) -> R {
     messages::post(vm, port, data, list)
 }
 fn close(vm: &mut Vm, _: Args) -> R {
-    world(vm).worker.get().unwrap().closing.set(true);
+    let w = world(vm);
+    let inside = w.worker.get().unwrap();
+    inside.closing.set(true);
+    // The next page that asks for a shared worker gets a new one.
+    if inside.shared {
+        inside.control.stop.store(true, Ordering::SeqCst);
+    }
     Ok(Value::UNDEFINED)
 }
 fn import_scripts(vm: &mut Vm, a: Args) -> R {
@@ -423,10 +491,12 @@ const ATTRS: &[Attr] = &[("location", location, None), ("navigator", navigator, 
 const METHODS: &[Method] = &[("postMessage", 1, post_message), ("close", 0, close), ("importScripts", 0, import_scripts)];
 
 /// Interfaces that pages don't have. Scripts ask for them to learn where they run.
-const INSIDE: &str = "WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator FileReaderSync";
+const INSIDE: &str = "WorkerGlobalScope DedicatedWorkerGlobalScope SharedWorkerGlobalScope WorkerLocation WorkerNavigator FileReaderSync onconnect";
+/// What only workers of one page have, and what only shared ones have.
+const KINDS: [&str; 2] = ["DedicatedWorkerGlobalScope onmessage onmessageerror postMessage", "SharedWorkerGlobalScope onconnect"];
 /// What a worker has in common with a page.
 const COMMON: &str = "self origin isSecureContext crossOriginIsolated setTimeout setInterval clearTimeout clearInterval queueMicrotask structuredClone atob btoa console \
-onmessage onmessageerror onerror onunhandledrejection onrejectionhandled onlanguagechange ononline onoffline \
+onerror onunhandledrejection onrejectionhandled onlanguagechange ononline onoffline \
 EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent ProgressEvent CloseEvent DOMException AbortController AbortSignal URL URLSearchParams webkitURL \
 DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \
 ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest \
@@ -436,10 +506,12 @@ TextEncoder TextDecoder ImageData Worker Lock LockManager \
 indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory IDBVersionChangeEvent";
 
 /// Names of the global object that differ from those of a window, or `None` when it has no such name.
-pub(crate) fn names(worker: bool, name: &str) -> Option<(&'static [Attr], &'static [Method])> {
+pub(crate) fn names(worker: Option<&Inside>, name: &str) -> Option<(&'static [Attr], &'static [Method])> {
     let has = |list: &str| list.split_ascii_whitespace().any(|n| n == name);
-    if !worker {
-        return (!has(INSIDE)).then_some((&[], &[]));
+    let Some(worker) = worker else { return (!has(INSIDE)).then_some((&[], &[])) };
+    let [own, other] = [worker.shared, !worker.shared].map(|s| has(KINDS[s as usize]));
+    if own || other {
+        return own.then_some((&[], METHODS));
     }
     let own = ATTRS.iter().any(|a| a.0 == name) || METHODS.iter().any(|m| m.0 == name);
     (own || has(COMMON) || has(INSIDE)).then_some((ATTRS, METHODS))

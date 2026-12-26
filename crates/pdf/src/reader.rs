@@ -7,10 +7,11 @@ use std::{
     cell::RefCell,
     collections::VecDeque,
     io::{self, Read},
+    ops::Range,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -23,6 +24,12 @@ const REST: Duration = Duration::from_secs(20);
 
 /// The program to start and its arguments, when it isn't this one. Tests need it.
 pub static PROGRAM: OnceLock<(PathBuf, Vec<String>)> = OnceLock::new();
+
+/// At most so many questions to the server for the first page, each for several parts.
+const ROUNDS: usize = 12;
+
+/// Fetches parts of a file.
+pub type Fetch<'a> = dyn FnMut(&[Range<usize>]) -> Option<Vec<Vec<u8>>> + 'a;
 
 /// Why a file can't be shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +45,8 @@ pub enum News {
     Sheet(u32, Sheet),
     /// `None` for a page that couldn't be drawn.
     Picture(View, Option<Arc<Pixels>>),
+    /// The rest of a file that was opened early has come, or it never will.
+    Whole(Result<Book, Trouble>),
 }
 
 #[derive(Default)]
@@ -46,6 +55,9 @@ struct State {
     read: VecDeque<u32>,
     news: Vec<News>,
     child: Option<Child>,
+    /// The whole file, and whether it is still to be opened. `Some(None)` when it won't come.
+    whole: Option<Option<Arc<[u8]>>>,
+    fresh: bool,
     over: bool,
 }
 
@@ -72,7 +84,6 @@ impl Shared {
 /// An open PDF file. When it is dropped, so is everything behind it.
 pub struct Reader {
     shared: Arc<Shared>,
-    data: Arc<[u8]>,
     /// Works from the first question on.
     work: Mutex<Option<Work>>,
 }
@@ -80,10 +91,36 @@ pub struct Reader {
 impl Reader {
     /// Opens the file, which takes a moment, so not on the thread that paints.
     pub fn open(data: Arc<[u8]>) -> Result<(Reader, Book), Trouble> {
-        let shared = Arc::new(Shared { state: Mutex::default(), moved: Condvar::new() });
-        let mut work = Work { shared: shared.clone(), data: data.clone(), line: None };
+        let (reader, mut work) = Reader::new();
+        reader.shared.lock().whole = Some(Some(data));
         let book = work.open()?;
-        Ok((Reader { shared, data, work: Mutex::new(Some(work)) }, book))
+        Ok((reader.with(work), book))
+    }
+
+    fn new() -> (Reader, Work) {
+        let shared = Arc::new(Shared { state: Mutex::default(), moved: Condvar::new() });
+        (Reader { shared: shared.clone(), work: Mutex::default() }, Work { shared, line: None })
+    }
+
+    fn with(self, work: Work) -> Reader {
+        *self.work.lock().unwrap() = Some(work);
+        self
+    }
+
+    /// Opens a file of which only the first page can be shown so far. Every page of the book has the size of the first one, and
+    /// only that one may be asked for until [`News::Whole`]. Nothing when it has to come whole.
+    pub fn early(len: usize, first: &[Range<usize>], fetch: &mut Fetch) -> Option<(Reader, Book)> {
+        let (reader, mut work) = Reader::new();
+        let book = work.early(len, first, fetch);
+        if book.is_none() {
+            work.end();
+        }
+        Some((reader.with(work), book?))
+    }
+
+    /// Where the rest of the file goes when it has come.
+    pub fn rest(&self) -> Rest {
+        Rest(Arc::downgrade(&self.shared))
     }
 
     /// Starts to answer. `news` is called from another thread whenever [`Reader::news`] has something.
@@ -94,8 +131,8 @@ impl Reader {
     }
 
     /// The file as it came.
-    pub fn data(&self) -> &Arc<[u8]> {
-        &self.data
+    pub fn data(&self) -> Option<Arc<[u8]>> {
+        self.shared.lock().whole.clone()?
     }
 
     /// Replaces what waits to be painted, the most urgent first. What nobody wants any more is never painted.
@@ -117,6 +154,21 @@ impl Reader {
     /// The number of the process, while there is one.
     pub fn process(&self) -> Option<u32> {
         self.shared.lock().child.as_ref().map(Child::id)
+    }
+}
+
+/// The other end of a file that was opened early.
+pub struct Rest(Weak<Shared>);
+
+impl Rest {
+    /// Hands over the whole file, or says that it won't come.
+    pub fn come(self, data: Option<Arc<[u8]>>) {
+        if let Some(s) = self.0.upgrade() {
+            let mut state = s.lock();
+            (state.whole, state.fresh) = (Some(data), true);
+            drop(state);
+            s.moved.notify_all();
+        }
     }
 }
 
@@ -145,11 +197,11 @@ impl Read for Timed<'_> {
 enum Job {
     Draw(View),
     Read(u32),
+    Whole,
 }
 
 struct Work {
     shared: Arc<Shared>,
-    data: Arc<[u8]>,
     line: Option<UnixStream>,
 }
 
@@ -170,6 +222,10 @@ impl Work {
                     };
                     News::Picture(v, px)
                 }
+                Job::Whole => {
+                    self.end();
+                    News::Whole(self.open())
+                }
                 Job::Read(n) => News::Sheet(n, if let Some(Answer::Read(s)) = self.ask(&Ask::Read(n)) { s } else { Sheet::default() }),
             };
             self.shared.lock().news.push(news);
@@ -186,16 +242,22 @@ impl Work {
             if s.over {
                 return None;
             }
+            // The first page is painted before the rest is looked at.
+            if s.fresh && s.draw.is_empty() {
+                s.fresh = false;
+                return Some(Job::Whole);
+            }
             if let Some(job) = s.draw.pop_front().map(Job::Draw).or_else(|| s.read.pop_front().map(Job::Read)) {
                 return Some(job);
             }
-            if self.line.is_none() {
+            // Half a file couldn't be opened again.
+            if self.line.is_none() || s.whole.is_none() {
                 s = shared.moved.wait(s).unwrap();
                 continue;
             }
             let (back, time) = shared.moved.wait_timeout(s, REST).unwrap();
             s = back;
-            if time.timed_out() && s.draw.is_empty() && s.read.is_empty() {
+            if time.timed_out() && !s.fresh && s.draw.is_empty() && s.read.is_empty() {
                 drop(s);
                 self.end();
                 s = shared.lock();
@@ -209,8 +271,8 @@ impl Work {
         self.shared.stop();
     }
 
-    /// Starts the process and gives it the file.
-    fn open(&mut self) -> Result<Book, Trouble> {
+    /// Starts the process.
+    fn begin(&mut self) -> Result<(), Trouble> {
         let line = self.start().map_err(|_| Trouble::Unsafe)?;
         let until = Instant::now() + LIMIT;
         match Answer::read(&mut Timed(&line, until)) {
@@ -221,9 +283,38 @@ impl Work {
             }
         }
         _ = line.set_write_timeout(Some(LIMIT));
-        let sent = wire::open(&self.data, &mut &line);
         self.line = Some(line);
-        let answer = if sent.is_ok() { self.hear() } else { None };
+        Ok(())
+    }
+
+    fn early(&mut self, len: usize, first: &[Range<usize>], fetch: &mut Fetch) -> Option<Book> {
+        self.begin().ok()?;
+        Ask::Begin(u32::try_from(len).ok()?).send(&mut self.line.as_ref()?).ok()?;
+        let mut wanted = first.to_vec();
+        for _ in 0..ROUNDS {
+            for (r, d) in wanted.iter().zip(fetch(&wanted)?) {
+                Ask::Put(r.start as u32, d).send(&mut self.line.as_ref()?).ok()?;
+            }
+            Ask::Try.send(&mut self.line.as_ref()?).ok()?;
+            match self.hear()? {
+                Answer::Opened(Some(Some(book))) if !book.pages.is_empty() => return Some(book),
+                // The process may say anything, so the browser sees to it that these are parts of this file.
+                Answer::Missing(m) if !m.is_empty() => wanted = m.into_iter().map(|(a, b)| a as usize..(b as usize).min(len)).filter(|r| r.start < r.end).collect(),
+                _ => return None,
+            }
+            if wanted.is_empty() {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Starts the process and gives it the file.
+    fn open(&mut self) -> Result<Book, Trouble> {
+        let data = self.shared.lock().whole.clone().flatten().ok_or(Trouble::Broken)?;
+        self.begin()?;
+        let sent = self.line.as_ref().map(|mut l| wire::open(&data, &mut l));
+        let answer = if matches!(sent, Some(Ok(()))) { self.hear() } else { None };
         let why = match answer {
             Some(Answer::Opened(Some(Some(book)))) if !book.pages.is_empty() => return Ok(book),
             Some(Answer::Opened(Some(None))) => Trouble::Locked,

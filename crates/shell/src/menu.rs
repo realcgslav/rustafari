@@ -6,8 +6,8 @@ use crate::{
     popup::{Kind, Popup},
     ui,
 };
-use rf_engine::{Key, Mods, Rect, Request};
-use rf_net::Url;
+use rf_engine::{Act, Key, Mods, Page, Rect, Request, Under};
+use rf_net::{Url, percent_decode};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Do {
@@ -18,6 +18,8 @@ pub enum Do {
     /// Opens in a new tab, in front or in the background.
     Open(Url, bool),
     Copy(String),
+    /// Saves a file to the folder with downloads.
+    Save(Box<Act>),
     PasteAndGo,
     /// Closes every tab but this one.
     CloseOthers(u64),
@@ -52,6 +54,7 @@ pub fn keys(s: &str) -> Option<(Mods, Key)> {
         "End" => Key::End,
         "PageUp" => Key::PageUp,
         "PageDown" => Key::PageDown,
+        "Menu" => Key::Menu,
         "Space" => Key::Text(" ".into()),
         // A function key keeps its capital letter, so it is never mistaken for typed text.
         f if f.len() > 1 && f.starts_with('F') => Key::Text(f.into()),
@@ -102,7 +105,8 @@ impl Browser {
         self.open_menu(items, (self.size.0, self.top() + 4.0));
     }
 
-    pub fn tab_menu(&mut self, id: u64) {
+    /// The menu of a tab, at `at` or under the tab.
+    pub fn tab_menu(&mut self, id: u64, at: Option<(f32, f32)>) {
         let mut items = vec![press("New tab", "Ctrl+T")];
         if self.can_reopen() {
             items.push(press("Reopen closed tab", "Ctrl+Shift+T"));
@@ -113,11 +117,12 @@ impl Browser {
             items.extend([line(), ("Reload".into(), Do::Reload(id)), ("Duplicate".into(), Do::Open(url, true))]);
         }
         items.extend([line(), ("Close other tabs".into(), Do::CloseOthers(id))]);
-        self.open_menu(items, self.mouse);
+        let below = self.locate(&format!("t{id}")).map_or(0.0, |p| p.0);
+        self.open_menu(items, at.unwrap_or((below, self.top())));
     }
 
     /// The menu of a field in the interface or on the page.
-    pub fn field_menu(&mut self) {
+    pub fn field_menu(&mut self, at: (f32, f32)) {
         let chosen = self.focused_page().is_some_and(|p| !p.selected_text().is_empty());
         let mut items = if chosen { vec![press("Cut", "Ctrl+X"), press("Copy", "Ctrl+C")] } else { vec![] };
         items.push(press("Paste", "Ctrl+V"));
@@ -125,29 +130,79 @@ impl Browser {
             items.push(("Paste and go".into(), Do::PasteAndGo));
         }
         items.push(press("Select all", "Ctrl+A"));
-        self.open_menu(items, self.mouse);
+        self.open_menu(items, at);
     }
 
-    pub fn page_menu(&mut self) {
+    /// The menu of what lies on the page at `at`.
+    pub fn page_menu(&mut self, under: Under, at: (f32, f32)) {
+        if under.field {
+            return self.field_menu(at);
+        }
         let Some(p) = self.page() else { return };
-        let (link, text, url) = (p.hovered_link(), p.selected_text(), p.url.clone());
+        let (text, url) = (p.selected_text(), p.url.clone());
         let mut items = vec![];
-        if let Some(to) = link.filter(Url::is_http) {
-            items.extend([("Open link in new tab".into(), Do::Open(to.clone(), false)), ("Copy link address".into(), Do::Copy(to.to_string())), line()]);
+        if let Some(to) = under.link {
+            if to.is_http() {
+                items.push(("Open link in new tab".into(), Do::Open(to.clone(), false)));
+            }
+            items.extend(under.file.map(|act| ("Save link".into(), Do::Save(act.into()))));
+            // The reader wants to write to the address and not to `mailto:`.
+            let (name, bare) = match &*to.scheme {
+                "mailto" => ("Copy e-mail address", to.path.split('?').next()),
+                "tel" => ("Copy phone number", Some(&*to.path)),
+                _ => ("Copy link address", None),
+            };
+            items.extend([(name.into(), Do::Copy(bare.map_or_else(|| to.to_string(), |s| String::from_utf8_lossy(&percent_decode(s)).into_owned()))), line()]);
+        }
+        if let Some((from, act)) = under.picture {
+            if from.is_http() && from != url {
+                items.push(("Open picture in new tab".into(), Do::Open(from.clone(), false)));
+            }
+            items.push(("Save picture".into(), Do::Save(act.into())));
+            if from.is_http() {
+                items.push(("Copy picture address".into(), Do::Copy(from.to_string())));
+            }
+            items.push(line());
         }
         if !text.trim().is_empty() {
             items.push(press("Copy", "Ctrl+C"));
             items.extend(ui::search(&text, self.engine()).map(|u| (format!("Search for “{}”", brief(&text)), Do::Open(u, true))));
             items.push(line());
         }
-        if self.can_go(-1) {
-            items.push(press("Back", "Alt+Left"));
+        // A menu is about one thing: the page has its rows only where there is nothing more exact.
+        if items.pop().is_none() {
+            if self.can_go(-1) {
+                items.push(press("Back", "Alt+Left"));
+            }
+            if self.can_go(1) {
+                items.push(press("Forward", "Alt+Right"));
+            }
+            items.extend([press("Reload", "Ctrl+R"), line(), press("Select all", "Ctrl+A"), press(if self.store.starred(&url.to_string()) { "Remove bookmark" } else { "Bookmark this page" }, "Ctrl+D"), ("Copy page address".into(), Do::Copy(url.to_string()))]);
         }
-        if self.can_go(1) {
-            items.push(press("Forward", "Alt+Right"));
+        self.open_menu(items, at);
+    }
+
+    /// The menu of whatever has the keyboard. Its first row is picked, so that Enter works at once.
+    pub fn menu_by_key(&mut self) {
+        self.close_list();
+        match self.focus {
+            Focus::Bar if matches!(&*self.ring, "star" | "back" | "forward" | "reload") || self.ring.starts_with('x') => self.tab_menu(self.tab().id, None),
+            Focus::Bar => {}
+            Focus::Page => {
+                let (top, zoom) = (self.top(), self.tab().zoom);
+                if let Some((under, (x, y))) = self.busy_seen(Page::menu_by_key).flatten() {
+                    self.page_menu(under, (x * zoom, y * zoom + top));
+                }
+            }
+            Focus::Field | Focus::Find => {
+                let o = if self.focus == Focus::Find { self.find.as_ref() } else { self.field() };
+                let at = o.and_then(|o| Some((o.page.focus_rect()?, o.rect))).map_or((0.0, self.top()), |(r, o)| (o.x0 + r.x0, o.y0 + r.y1 + 4.0));
+                self.field_menu(at);
+            }
         }
-        items.extend([press("Reload", "Ctrl+R"), line(), press("Select all", "Ctrl+A"), press(if self.store.starred(&url.to_string()) { "Remove bookmark" } else { "Bookmark this page" }, "Ctrl+D"), ("Copy page address".into(), Do::Copy(url.to_string()))]);
-        self.open_menu(items, self.mouse);
+        if self.popup.is_some() {
+            self.point_at(Some(0));
+        }
     }
 
     pub fn choose_item(&mut self, act: Do) {
@@ -168,6 +223,7 @@ impl Browser {
                 self.wants.push(Want::Copy(text));
                 self.say("Copied".into());
             }
+            Do::Save(act) => self.act(self.at, Some(*act), false),
             Do::PasteAndGo => self.wants.push(Want::PasteAndGo),
             Do::CloseOthers(id) => self.close_others(id),
             Do::Reload(id) => {

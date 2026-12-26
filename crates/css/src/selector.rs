@@ -33,12 +33,15 @@ pub enum Pseudo {
     TargetText,
     /// Ranges that scripts keep under a name in `CSS.highlights`.
     Highlight,
+    /// The part of `<details>` that opens and closes.
+    DetailsContent,
     /// Rozpoznany, ale jeszcze nieobsługiwany pseudoelement.
     Other,
 }
 
 impl Pseudo {
-    const NAMES: [(&'static str, Pseudo); 10] = [
+    const NAMES: [(&'static str, Pseudo); 11] = [
+        ("::details-content", Pseudo::DetailsContent),
         ("::target-text", Pseudo::TargetText),
         ("::selection", Pseudo::Selection),
         ("::before", Pseudo::Before),
@@ -457,7 +460,7 @@ fn combinator(t: &Token) -> Option<Comb> {
 
 /// Pseudoelementy, które rozumiemy tylko jako poprawny selektor.
 const PSEUDO_ELEMENTS: &[&str] = &[
-    "spelling-error", "grammar-error", "search-text", "cue", "cue-region", "details-content", "checkmark", "picker", "picker-icon", "column",
+    "spelling-error", "grammar-error", "search-text", "cue", "cue-region", "checkmark", "picker", "picker-icon", "column",
     "scroll-marker", "scroll-marker-group", "scroll-button", "interest-hint", "view-transition", "view-transition-group", "view-transition-image-pair", "view-transition-old", "view-transition-new",
 ];
 
@@ -552,6 +555,7 @@ fn parse_relative(src: &str, parent: Option<&Rc<[Selector]>>) -> Option<(Option<
                         "first-letter" => Pseudo::FirstLetter,
                         "first-line" => Pseudo::FirstLine,
                         "backdrop" => Pseudo::Backdrop,
+                        "details-content" => Pseudo::DetailsContent,
                         "selection" => Pseudo::Selection,
                         "target-text" => Pseudo::TargetText,
                         "highlight" => {

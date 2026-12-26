@@ -256,6 +256,10 @@
     get anchorOffset() { return at() ? back ? picked.endOffset : picked.startOffset : 0; }
     get focusNode() { return at() && (back ? picked.startContainer : picked.endContainer); }
     get focusOffset() { return at() ? back ? picked.startOffset : picked.endOffset : 0; }
+    get baseNode() { return this.anchorNode; }
+    get baseOffset() { return this.anchorOffset; }
+    get extentNode() { return this.focusNode; }
+    get extentOffset() { return this.focusOffset; }
     getRangeAt(i) { if (i !== 0 || !at()) throw err(`${i} is not a valid index.`, 'IndexSizeError'); return picked; }
     addRange(r) { if (!at() && r.startContainer.isConnected) { picked = r; back = false; tell(); } }
     removeRange(r) { if (r !== at()) throw err('The given range isn\'t in document.', 'NotFoundError'); picked = null; tell(); }
@@ -299,8 +303,10 @@
     });
   };
   class Highlight {
-    #set = new Set(); #priority = 0; type = 'highlight';
+    #set = new Set(); #priority = 0; #type = 'highlight';
     constructor(...ranges) { ranges.forEach((r) => this.add(r)); }
+    get type() { return this.#type; }
+    set type(v) { if (['highlight', 'spelling-error', 'grammar-error'].includes(`${v}`)) this.#type = `${v}`; }
     get priority() { return this.#priority; }
     set priority(v) { this.#priority = v | 0; renew(); }
     get size() { return this.#set.size; }
@@ -460,6 +466,11 @@
     detach() {}
   }
 
+  // Each of the two has the common attributes as its own.
+  for (const C of [TreeWalker, NodeIterator]) {
+    for (const k of ['root', 'whatToShow', 'filter']) Object.defineProperty(C.prototype, k, Object.getOwnPropertyDescriptor(Walk.prototype, k));
+    Object.setPrototypeOf(C.prototype, Object.prototype);
+  }
   const { skip } = NodeIterator;
   delete NodeIterator.skip;
 

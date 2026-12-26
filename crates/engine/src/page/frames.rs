@@ -941,12 +941,12 @@ impl Page {
         self.frames().and_then(|f| f.base.as_ref()).unwrap_or(&self.url)
     }
 
-    pub(super) fn within(&self) -> Arc<[Url]> {
+    pub(crate) fn within(&self) -> Arc<[Url]> {
         self.frames().map(|f| f.within.clone()).unwrap_or_default()
     }
 
     /// Adres, którym strona podpisuje żądania.
-    pub(super) fn sender(&self) -> Url {
+    pub(crate) fn sender(&self) -> Url {
         sender(&self.origin(), &self.site())
     }
 
@@ -1452,6 +1452,17 @@ impl Page {
         let (_, k, p) = self.grabbed(at)?;
         self.frames.as_mut()?.grab = None;
         self.into(&k, |c| c.release(p, mods, middle).1)
+    }
+
+    /// The frame under the pressed button won't hear about its release.
+    pub(crate) fn let_go(&mut self) {
+        self.frames.iter_mut().for_each(|f| f.grab = None);
+    }
+
+    pub(crate) fn release_right_kid(&mut self, at: (f32, f32), mods: Mods) -> bool {
+        let Some((_, k, p)) = self.grabbed(at) else { return false };
+        self.let_go();
+        self.into(&k, |c| c.release_right(p, mods)).is_some()
     }
 
     /// Kółko nad ramką. `true`, gdy ramka je wykorzystała.

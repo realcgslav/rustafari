@@ -1,7 +1,9 @@
 //! `Function` i pokrewne konstruktory.
 
 use super::*;
+use crate::ErrKind;
 use crate::ast::FnKind;
+use crate::code::Template;
 use crate::props::Desc;
 
 pub(crate) fn init(vm: &mut Vm) {
@@ -70,11 +72,21 @@ fn create(vm: &mut Vm, a: Args, head: &str, proto: I) -> JsResult {
     let body = if n > 0 { vm.to_js(a.at(vm, n - 1))?.view().to_utf8() } else { String::new() };
     let params = params.join(",");
     // The parameters and the body have to be correct separately, so that they don't close each other.
-    let check = |vm: &mut Vm, p: &str, b: &str| vm.compile_check(&format!("({head} anonymous({p}\n) {{\n{b}\n}})"));
-    check(vm, "", &body)?;
-    check(vm, &params, "")?;
-    let src = format!("({head} anonymous({params}\n) {{\n{body}\n}})");
-    let f = vm.indirect_eval_text(&src)?;
+    let compile = |vm: &mut Vm, p: &str, b: &str| -> JsResult<Template> {
+        let src = format!("({head} anonymous({p}\n) {{\n{b}\n}})");
+        let t = vm.compile_eval(src.as_bytes().into())?;
+        // Nothing has run yet. The first function reaches to the last parenthesis, unless `}), (function () {` in the
+        // text closed it earlier.
+        let whole = t.code.borrow().as_ref().is_some_and(|c| c.funcs.first().is_some_and(|f| f.func.end as usize == src.len() - 1));
+        if whole { Ok(t) } else { Err(vm.error(ErrKind::Syntax, "Unexpected token '}'")) }
+    };
+    // Without parameters the whole is the same text as the check would be.
+    if !params.is_empty() {
+        compile(vm, "", &body)?;
+        compile(vm, &params, "")?;
+    }
+    let t = compile(vm, &params, &body)?;
+    let f = vm.run_eval(t)?;
     if a.is_new()
         && a.new_target != Value::obj(a.callee)
         && let Some(o) = f.as_obj()
@@ -159,21 +171,6 @@ fn to_string(vm: &mut Vm, a: Args) -> JsResult {
 }
 
 impl Vm {
-    /// Checks only the syntax.
-    fn compile_check(&mut self, src: &str) -> JsResult<()> {
-        let opt = crate::parser::Options {
-            module: false,
-            eval: false,
-            ctx: Default::default(),
-            private_names: &[],
-            stack_limit: self.stack_limit,
-        };
-        self.compile_source(src.as_bytes().into(), "anonymous", opt, None).map(|_| ())
-    }
-    fn indirect_eval_text(&mut self, src: &str) -> JsResult {
-        let s = self.string(src);
-        self.indirect_eval(s)
-    }
     pub(crate) fn length_of(&mut self, o: ObjId) -> JsResult<f64> {
         if let Some(n) = self.array_len(o) {
             return Ok(n as f64);

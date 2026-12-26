@@ -696,6 +696,20 @@ fn arguments_without_an_object() {
     ]);
 }
 
+/// An ordinary object is copied as a whole. Whatever makes a difference to that has to be noticed.
+#[test]
+fn copies_of_ordinary_objects() {
+    check(&[
+        ("var a = { x: 1, y: 2 }, b = Object.assign({}, a); b.x = 5; b.z = 3; JSON.stringify([a, b])", r#"[{"x":1,"y":2},{"x":5,"y":2,"z":3}]"#),
+        ("var seen = 0; Object.defineProperty(Object.prototype, 'q', { set() { seen++ }, configurable: true }); var o = Object.assign({}, { q: 1 }); delete Object.prototype.q; seen + ',' + ('q' in o)", "1,false"),
+        ("var t = Object.freeze({}); try { Object.assign(t, { a: 1 }) } catch (e) { e.name + ('a' in t) }", "TypeErrorfalse"),
+        ("var n = 0; var s = { get a() { n++; return 7 }, b: 1 }; var o = Object.assign({}, s); o.a + ',' + n + ',' + typeof Object.getOwnPropertyDescriptor(o, 'a').value", "7,1,number"),
+        ("var d = Object.getOwnPropertyDescriptors({ a: 1, get b() { return 2 } }); JSON.stringify(d.a) + typeof d.b.get + String(d.b.set) + Object.keys(d)", r#"{"value":1,"writable":true,"enumerable":true,"configurable":true}functionundefineda,b"#),
+        ("var d = Object.getOwnPropertyDescriptors({ a: 1, b: [] }); d.a.value = 3; JSON.stringify(Object.defineProperties({}, d))", r#"{"a":3,"b":[]}"#),
+        ("var log = []; var p = new Proxy({ a: { value: 1 } }, { getOwnPropertyDescriptor(t, k) { log.push('d'); return Reflect.getOwnPropertyDescriptor(t, k) }, get(t, k) { log.push('g'); return t[k] } }); Object.defineProperties({}, p).a + log.join('')", "1dg"),
+    ]);
+}
+
 /// On a busy computer a script waits for its turn, and that isn't its fault.
 #[test]
 fn only_work_counts_to_the_limit() {
@@ -711,4 +725,101 @@ fn only_work_counts_to_the_limit() {
     CLOCK.store(1, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(5));
     assert!(vm.eval("for (;;);", "a.js").is_err());
+}
+
+/// Long literals of nothing but data are read straight from the source, and nobody may see any difference.
+#[test]
+fn long_data() {
+    let pad = format!("'pad':\"{}\"", "p".repeat(300)).replace('\'', "\"");
+    let long = |s: &str| s.replace("PAD", &pad);
+    let cases = [
+        // All kinds of values, names without quotes and numbers as names.
+        (r#"const o = {PAD, a: 1, "b c": [-0, 1.5e3, "x\n\u0041", !0, !1, null, true, false, {}, []], $_1: {}, 7: "s", "3": "t"}; [Object.keys(o).join(), Object.is(o["b c"][0], -0), JSON.stringify(o["b c"]), o[7] + o[3]].join("|")"#,
+            "3,7,pad,a,b c,$_1|true|[0,1500,\"x\\nA\",true,false,null,true,false,{},[]]|st"),
+        (r#"const o = {PAD, a: "żółw \u{1F981}", "ключ": "値"}; [o.a, o["ключ"], o.a.length].join()"#, "żółw 🦁,値,7"),
+        (r#"const o = {PAD, a: "żółw", "ключ": "値"}; [o.a, o["ключ"]].join()"#, "żółw,値"),
+        // The same name twice, and names that mean something else in a script than in JSON.
+        (r#"const o = {PAD, a: 1, b: 2, a: 3}; Object.keys(o).join() + o.a"#, "pad,a,b3"),
+        (r#"const o = {PAD, "__proto__": {"q": 5}}; [o.q, Object.keys(o).join()].join()"#, "5,pad"),
+        (r#"const o = {PAD, "__\u0070roto__": {"q": 5}}; [o.q, Object.keys(o).join()].join()"#, "5,pad"),
+        // Every run gives a new object with the prototypes of the page.
+        (r#"const f = () => ({PAD, l: [1, 2]}); const a = f(), b = f(); a.l.push(3); [a !== b, b.l.length, Object.getPrototypeOf(a) === Object.prototype, a.l instanceof Array].join()"#, "true,2,true,true"),
+        (r#"let n = 0; for (let i = 0; i < 50; i++) { const o = [{PAD, k: 1}, {PAD, k: 2}]; n += o[0].k + o[1].k; } n"#, "150"),
+        // What comes after it, and data inside of code.
+        (r#"[{PAD}, 1].length / 2 + {PAD, a: [4]}.a[0] / 1"#, "5"),
+        (r#"const x = 6, o = {x, m() { return x; }, d: {PAD, a: [1, 2]}, e: [x, {PAD, b: 3},], }; [o.m(), o.d.a[1], o.e[1].b, o.e.length].join()"#, "6,2,3,2"),
+        (r#"const o = {PAD, a: 1 + 1, b: 0x10, c: 'q', d: .5, e: 1_0, f: 010}; [o.a, o.b, o.c, o.d, o.e, o.f].join()"#, "2,16,q,0.5,10,8"),
+        (r#"function f(a = {PAD, z: 1}) { return a.z; } class C { static p = {PAD, z: 2}; } f() + C.p.z"#, "3"),
+        (r#"const f = () => {PAD: 1}; typeof f()"#, "undefined"),
+    ];
+    for (src, want) in cases {
+        let src = if want == "undefined" { src.replace("PAD", "pad") } else { long(src) };
+        assert_eq!(run(&src), want, "{src}");
+        // Also in a function, which is compiled when it is called, and with a longer piece of data.
+        let src = src.replace(&"p".repeat(300), &"p".repeat(5000));
+        assert_eq!(run(&format!("(function () {{ return eval({src:?}); }})()")), want);
+    }
+    let mut vm = Vm::new();
+    // Lists that hold nothing may be the target of an assignment, and wrong ones are still errors.
+    let holes = "[],".repeat(200);
+    assert_eq!(text(&mut vm, &format!("[{holes}{{}}] = Array(201).fill([]); 'ok'")), "ok");
+    for bad in ["{PAD, a}}", "{PAD} = 1", "[{PAD}, 01x]", "{PAD, \"a\nb\": 1}", "{PAD, a: 1 b: 2}", "[{PAD]}", "{PAD, a: \"\\u12\"}"] {
+        let src = long(&format!("({bad})"));
+        assert_eq!(text(&mut vm, &format!("try {{ (0, eval)({src:?}); 'fine' }} catch (e) {{ e.name }}")), "SyntaxError", "{src}");
+    }
+}
+
+/// The text of a function has to be the body of one function by itself, not only together with what is put around it.
+#[test]
+fn functions_made_of_text() {
+    let mut vm = Vm::new();
+    text(&mut vm, "var ran = 0; var bad = (...a) => { try { Function(...a); return 'made'; } catch (e) { return e.name; } }");
+    let bad = [
+        r#""}),(function(){""#,
+        r#""}), ran++, (function () {""#,
+        r#""}); ran++; (function () {""#,
+        r#""}); function q() {} (function () {""#,
+        r#""})(function () {""#,
+        r#""} + function () {""#,
+        r#""a", "}),(function(){""#,
+        r#""){}),(function(", """#,
+        r#""a", "}, function () {""#,
+        r#""/*", "*/){""#,
+        r#""}""#,
+        r#""/*""#,
+    ];
+    for args in bad {
+        assert_eq!(text(&mut vm, &format!("bad({args}) + ran")), "SyntaxError0", "{args}");
+    }
+    let good = [
+        (r#"Function("return (function () { return 1; })() + 1")()"#, "2"),
+        (r#"Function("function q() { return 3; } return q()")()"#, "3"),
+        (r#"Function("a", "b = () => { return 2; }", "return a + b() // end")(1)"#, "3"),
+        (r#"Function()() + ''"#, "undefined"),
+        (r#"[...(function* () {}).constructor("yield 1; yield 2")()].join()"#, "1,2"),
+        (r#"typeof (async () => {}).constructor("await 1")().then"#, "function"),
+        (r#"Function("a", "return a").toString()"#, "function anonymous(a\n) {\nreturn a\n}"),
+    ];
+    for (src, want) in good {
+        assert_eq!(text(&mut vm, src), want, "{src}");
+    }
+}
+
+/// `x["name"]` is the same as `x.name`, also with letters written as escapes, and numbers in quotes are still indices.
+#[test]
+fn names_in_brackets() {
+    check(&[
+        (r##"const o = {a: 1, "b c": 2, "#p": 3, "": 4}; o["d"] = 5; o["d"]++; [o["a"], o["b c"], o["#p"], o[""], o["\x61"], o["\u{64}"], delete o["a"], "a" in o].join()"##, "1,2,3,4,1,6,true,false"),
+        (r##"const a = [1, 2, 3]; a["1"] = 7; a["length"] = 2; a["01"] = 8; [a["0"], a[1], a["01"], a["length"], "xyz"["length"], "xyz"["1"], a["-0"], a["1.0"]].join()"##, "1,7,8,2,3,y,,"),
+        (r##"const p = Object.getPrototypeOf(Int8Array.prototype); p["-0"] = p["1.1"] = p["2"] = p["NaN"] = p["Infinity"] = p["x"] = 9; const t = new Int8Array([4]); [t["-0"], t["1.1"], t["2"], t["NaN"], t["Infinity"], t["x"], t["0"]].join()"##, ",,,,,9,4"),
+        (r##"const o = {f() { return this === o; }}; [o["f"](), o?.["f"](), null?.["f"]["g"], o["g"]?.()].join()"##, "true,true,,"),
+        (r##"class A { get v() { return this.w; } m() { return "m"; } } class B extends A { w = 4; t() { return super["v"] + super["m"](); } } new B().t()"##, "4m"),
+        (r##"class P { #p = 1; t() { this["#p"] = 2; return this.#p + this["#p"]; } } new P().t()"##, "3"),
+        (r##"let x = {}; [x["a"], x["b"]] = [1, 2]; ({ q: x["c"] = 3 } = {}); for (x["d"] of [4]); JSON.stringify(x)"##, r##"{"a":1,"b":2,"c":3,"d":4}"##),
+        (r##"function f(a) { return arguments["length"] + arguments["0"]; } f(5, 6)"##, "7"),
+        (r##"const o = {}; o["__proto__"] = {z: 1}; [o.z, Object.keys(o).length].join()"##, "1,0"),
+        (r##"try { undefined["abc"] } catch (e) { e.message }"##, "Cannot read properties of undefined (reading 'abc')"),
+        (r##"try { ({})["abc"]() } catch (e) { e.name }"##, "TypeError"),
+        (r##""use strict"; try { Object.freeze({a: 1})["a"] = 2; } catch (e) { e.name }"##, "TypeError"),
+    ]);
 }

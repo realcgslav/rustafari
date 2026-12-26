@@ -1,9 +1,18 @@
 //! Ruch strony między klatkami: przesuwa czas, podmienia style w gotowym układzie i mówi, kiedy znów się obudzić.
 
 use super::Page;
-use rf_css::{cascade::Known, motion::Handle};
+use rf_css::{cascade::Known, motion::Place};
+use rf_dom::FastMap;
+use rf_layout::{Id, Kind};
+use rf_render::{Rect, roaming};
 use rf_script::Note;
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
+
+/// Letters stick out of their lines a little, and rounding moves edges.
+const SLACK: f32 = 100.0;
 
 /// Zegar strony bez skryptów. Ze skryptami czas podaje ich środowisko, żeby zgadzał się z `performance.now()`.
 pub(super) struct Clock {
@@ -12,11 +21,13 @@ pub(super) struct Clock {
     ahead: f64,
     /// Whose boxes in the present layout the time moves.
     pub(super) moving: rf_layout::Moving,
+    /// How far those boxes get, for one `Motion::era`. `None`: nobody knows.
+    ways: RefCell<((u64, u32), FastMap<Place, Option<Vec<(Id, Rect)>>>)>,
 }
 
 impl Default for Clock {
     fn default() -> Clock {
-        Clock { start: Instant::now(), ahead: 0.0, moving: Default::default() }
+        Clock { start: Instant::now(), ahead: 0.0, moving: Default::default(), ways: Default::default() }
     }
 }
 
@@ -33,10 +44,40 @@ impl Page {
     }
 
     fn own_move(&self) -> Option<Duration> {
+        self.rest_unseen();
         let m = self.motion.borrow();
         let wait = if m.has_events() { 0.0 } else { m.next()? - self.clock() };
         // Bardzo odległą chwilę i tak poprzedzi jakieś inne przebudzenie.
         Some(Duration::from_secs_f64(wait.clamp(0.0, 1e7) / 1e3))
+    }
+
+    /// Finds the motion that doesn't get into the window. Drawing it would keep the processor busy for nothing.
+    fn rest_unseen(&self) {
+        let m = &mut *self.motion.borrow_mut();
+        let running: Vec<Place> = m.running().copied().collect();
+        m.away.clear();
+        // Fingers that zoom out show more than the window.
+        let Some((tree, list)) = self.view.as_ref().filter(|_| !running.is_empty() && self.loupe.is_none() && !self.dirty) else { return };
+        let mut ways = self.clock.ways.borrow_mut();
+        if ways.0 != m.era() {
+            *ways = (m.era(), FastMap::default());
+        }
+        for p in running {
+            let Some(ids) = self.clock.moving.get(&p) else { continue };
+            let way = ways.1.entry(p).or_insert_with(|| {
+                let looks = m.looks(&p)?;
+                let boxes = ids.iter().filter(|&&i| !matches!(tree.boxes[i].kind, Kind::Text(_)));
+                boxes.map(|&i| Some((i, roaming(tree, i, &looks)?))).collect()
+            });
+            let out = |&(id, r): &(Id, Rect)| {
+                let r = list.placed(tree, id, r, self.scroll);
+                let far = |from: f32, to: f32, size: f32| to < -SLACK || from > size + SLACK;
+                !list.is_carried(tree, id) && (far(r.x0, r.x1, self.size.0) || far(r.y0, r.y1, self.size.1))
+            };
+            if way.as_ref().is_some_and(|w| !w.is_empty() && w.iter().all(out)) {
+                m.away.insert(p);
+            }
+        }
     }
 
     /// Czy trwa ruch, na którego koniec warto poczekać ze zrzutem.
@@ -65,14 +106,18 @@ impl Page {
 
     /// Przesuwa ruch do bieżącej chwili.
     pub(super) fn animate(&mut self) {
-        let now = self.clock();
-        let motion: Handle = self.motion.clone();
-        let changes = motion.borrow_mut().tick(now);
-        self.shift(changes);
-        let events = motion.borrow_mut().take_events();
+        self.advance();
+        let events = self.motion.borrow_mut().take_events();
         if let Some(l) = &mut self.live {
             l.notes.extend(events.into_iter().map(Note::Motion));
         }
+    }
+
+    /// The same, but the events wait for the next frame.
+    pub(super) fn advance(&mut self) {
+        let now = self.clock();
+        let changes = self.motion.borrow_mut().tick(now);
+        self.shift(changes);
     }
 
     /// Podmienia style w układzie. Zmiana, która rusza układ albo potomków, idzie zwykłą drogą.
@@ -111,7 +156,7 @@ impl Page {
 mod tests {
     use super::*;
     use crate::page::live::Live;
-    use crate::{Frame, Glyphs, Loader};
+    use crate::{Frame, Glyphs, Key, Loader, Mods};
     use rf_net::Url;
     use rf_text::Fonts;
 
@@ -532,6 +577,104 @@ mod tests {
         assert_eq!(p.eval(code).as_deref(), Ok("true,true,true"));
     }
 
+    /// A place in a text is a number of bytes, and the text under a selection may change.
+    #[test]
+    fn a_selection_in_a_text_that_changes() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted("<!doctype html><body><p id=t>abc</p><script></script>", &loader);
+        p.run(SIZE, &fonts, &loader);
+        p.select_page();
+        assert_eq!(p.selected_text(), "abc");
+        p.eval("t.firstChild.data = 'zażółć'; document.body.offsetHeight").unwrap();
+        assert_eq!(p.selected_text(), "za");
+        p.key(&Key::Right, Mods { shift: true, ..Mods::default() });
+        assert_eq!(p.selected_text(), "zaż");
+    }
+
+    /// Whatever scripts and the reader do to a page between two layouts, nothing may look for a box or a letter of the old one.
+    /// `FROM` and `SEEDS` choose the seeds.
+    #[test]
+    fn nothing_outlives_its_layout() {
+        const PAGE: &str = r"<!doctype html><style>body { margin: 0 } .s { overflow: auto; height: 60px; width: 200px } .k { position: sticky; top: 0 } .f { position: fixed; top: 5px } .h { display: none } .c { columns: 2 } .t { transform: translate(3px, 4px) }
+            ::selection { color: red } ::highlight(x) { background: lime } .g { display: grid; scroll-snap-type: y mandatory } .w { container-type: inline-size } @container (width > 150px) { p { letter-spacing: 1px } } .n { transition: height .05s, opacity .05s } .z { height: 90px; opacity: .4 }</style><body><script>
+            let seed = SEED, kept = [];
+            const next = n => (seed = (seed * 1103515245 + 12345) % 2147483648) >> 8 ? seed % 9973 % n : 0, any = l => l[next(l.length)];
+            const all = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script');
+            const words = () => any(['alpha beta ', 'żółw \u{1F980} x', '\u05d0\u05d1 abc', 'a', '', ' long words that take a line or two of the page ', 'e\u0301\n q']);
+            const make = () => { const e = document.createElement(any(['p', 'div', 'div', 'span', 'b', 'a', 'input', 'textarea', 'select', 'button', 'iframe', 'details', 'table', 'canvas', 'img', 'svg', 'input', 'label']));
+                e.className = any(['', 's', 'k', 'f', 'h', 'c', 't', 'g', 'w', 'n', 's c']); if (e.localName == 'a') e.href = '#' + next(9);
+                if (e.localName == 'input') { e.type = any(['text', 'password', 'range', 'checkbox', 'number', 'text']); e.value = words() } else if (e.localName == 'iframe') e.srcdoc = any(['<p>in', '<input autofocus>abc', '<script>parent.kept.push(document.body)<\/script><p>q']);
+                else if (e.localName == 'img') { e.loading = any(['lazy', 'eager']); e.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=='; }
+                else if (e.localName == 'select') e.innerHTML = '<option>a<option>b'; else if (!next(3)) e.innerHTML = '<p>one <b>two</b></p><div><i>three</i></div>'.repeat(1 + next(12)); else e.textContent = words();
+                if (!next(6)) e.contentEditable = true; if (!next(6)) e.tabIndex = 0; if (!next(9)) e.autofocus = true; if (!next(6)) e.id = next(9); return e };
+            const at = n => [n, next((n.data ?? n.childNodes).length + 1)];
+            const deep = () => { let n = any(all()); while (n.firstChild && next(4)) n = any([...n.childNodes]); return n };
+            const ask = n => [() => n.getBoundingClientRect().y, () => n.offsetTop, () => n.offsetParent, () => n.getClientRects().length, () => getComputedStyle(n).width, () => getComputedStyle(n).color, () => n.scrollHeight, () => n.innerText, () => document.elementFromPoint(next(300), next(200)),
+                () => { const r = new Range(); r.setStart(...at(deep())); return r.getBoundingClientRect().x }, () => document.caretRangeFromPoint?.(next(300), next(200)), () => getSelection().toString(), () => n.checkVisibility()][next(13)]();
+            const change = () => { const n = any(all()), m = any(all()), top = n == document.body;
+                [() => n.append(make()), () => n.append(make()), () => n.prepend(make()), () => !top && n.before(make()), () => !top && n.remove(), () => !top && n.replaceWith(make()), () => { if (!next(20)) document.body.innerHTML = words() }, () => { kept.push(n) }, () => { kept = [] },
+                 () => n.className = any(['', 's', 'k', 'f', 'h', 'c', 't', 'n', 'n z', 'z']), () => { const t = deep(); if (t.data !== undefined) t.data = words() }, () => { const t = deep(); if (t.data !== undefined) t.splitText(next(t.length + 1)) }, () => n.normalize(),
+                 () => !n.contains(m) && !m.contains(n) && m.append(n), () => n.focus(), () => n.focus(), () => n.blur(), () => n.scrollIntoView({ block: any(['start', 'end', 'nearest', 'center']) }), () => scrollTo(0, next(2000)), () => n.scrollTop = next(300), () => n.scrollBy?.({ top: next(300), behavior: 'smooth' }),
+                 () => { const s = getSelection(), a = at(deep()), b = at(deep()); s.setBaseAndExtent(...a, ...b) }, () => getSelection().removeAllRanges(), () => { const r = new Range(); r.setStart(...at(deep())); r.setEnd(...at(deep())); CSS.highlights.set('x', new Highlight(r)) }, () => { if ('value' in n) n.value = words() }, () => { n.setSelectionRange?.(next(9), next(20)) },
+                 () => n.animate({ opacity: [0, 1] }, 30), () => n.toggleAttribute('open'), () => n.toggleAttribute('disabled'), () => n.contentEditable = any(['true', 'false']), () => document.execCommand(any(['insertText', 'delete', 'bold', 'selectAll', 'undo']), false, 'zz'), () => location.hash = next(9),
+                 () => { if (!n.shadowRoot && n.localName == 'div') n.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><p>shade</p>' }, () => n.shadowRoot && (n.shadowRoot.innerHTML = '<p>other</p>'), () => { new IntersectionObserver(() => ask(n)).observe(n); new ResizeObserver(() => { try { change() } catch {} }).observe(n) }][next(35)]() };
+            const turn = k => { while (all().length < 9) document.body.append(make()); for (let i = 0; i < k; i++) try { next(2) ? change() : ask(any(all())) } catch {} };
+            for (const e of ['focusin', 'blur', 'scroll', 'input', 'selectionchange', 'pointerdown', 'keydown']) document.addEventListener(e, () => next(4) || turn(2), true);
+            turn(50);
+            </script>";
+        let number = |name: &str, or: u32| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+        let (fonts, loader, from) = (Fonts::system(), Loader::new(|| {}), number("FROM", 1));
+        let mut bad = vec![];
+        for seed in from..from + number("SEEDS", 60) {
+            let run = std::panic::AssertUnwindSafe(|| {
+                let mut state = seed.wrapping_mul(7919);
+                let mut next = |n: u32| {
+                    state = state.wrapping_mul(1103515245).wrapping_add(12345) % (1 << 31);
+                    (state >> 8) % n
+                };
+                let mut p = scripted(&PAGE.replace("SEED", &seed.to_string()), &loader);
+                p.run(SIZE, &fonts, &loader);
+                assert_eq!(p.eval("typeof turn").as_deref(), Ok("function"));
+                for _ in 0..60 {
+                    let at = (next(SIZE.0 as u32) as f32, next(SIZE.1 as u32) as f32);
+                    let mods = Mods { shift: next(4) == 0, ctrl: next(9) == 0, alt: false };
+                    match next(22) {
+                        0..=5 => _ = p.eval(&format!("turn({})", 1 + next(8))),
+                        6 => _ = p.press(at, 1 + next(3) as u8, mods),
+                        7 => _ = p.release(at, mods, false),
+                        8 | 9 => _ = p.moved(Some(at)),
+                        10 => _ = p.wheel(at, 0.0, next(200) as f32 - 100.0),
+                        11..=13 => {
+                            let keys = [Key::Text("ą".into()), Key::Text("a".into()), Key::Enter, Key::Tab, Key::Backspace, Key::Delete, Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageDown, Key::Escape];
+                            _ = p.key(&keys[next(14) as usize], mods);
+                        }
+                        14 => _ = p.find(["a", "one", "", "\u{5d0}"][next(4) as usize]),
+                        15 => _ = p.find_step(next(3) as isize - 1),
+                        16 => _ = (p.selected_text(), p.cursor(), p.on_bar(at), p.hovered_link()),
+                        17 => p.tick(0.016),
+                        18 => {
+                            if next(6) == 0 {
+                                p.sleep();
+                            }
+                        }
+                        19 => _ = (p.paste("in\nto"), next(3) == 0 && { p.cut(); true }),
+                        _ => {
+                            p.work(SIZE, &fonts);
+                            p.update(SIZE, &fonts, Some(&loader));
+                            p.frame();
+                            whole(&mut p, &fonts, false);
+                        }
+                    }
+                }
+            });
+            if std::panic::catch_unwind(run).is_err() {
+                eprintln!("seed {seed}");
+                bad.push(seed);
+            }
+        }
+        assert!(bad.is_empty(), "{} seeds: {bad:?}", bad.len());
+    }
+
     /// Making the paint commands must not ask for another layout, or the page never rests.
     #[test]
     fn a_follower_of_a_sticky_box_rests() {
@@ -661,6 +804,61 @@ mod tests {
             let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
             assert!(got.lines().count() > 5 && got == want, "seed {seed}: {bad:?}\n{body}");
         }
+    }
+
+    #[test]
+    fn motion_out_of_the_window_rests() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let frames = "@keyframes turn { to { transform: rotate(360deg) } } @keyframes come { 50% { transform: translateY(-2900px) } } @keyframes shine { to { opacity: 0 } }
+            @keyframes grow { to { height: 99px } } @keyframes slide { to { left: 9px } }";
+        let open = |css: &str, inside: &str| {
+            let html = format!("<!doctype html><style>{frames} #a {{ width: 50px; height: 50px; margin-top: 3000px; margin-bottom: 3000px }} {css}</style><body><div id=a>{inside}</div><script></script>");
+            let mut p = scripted(&html, &loader);
+            p.run(SIZE, &fonts, &loader);
+            for _ in 0..3 {
+                p.update(SIZE, &fonts, Some(&loader));
+                std::thread::sleep(Duration::from_millis(20));
+                p.frame();
+            }
+            p.update(SIZE, &fonts, Some(&loader));
+            p
+        };
+        let runs = |p: &Page| p.moves_in() == Some(Duration::ZERO);
+        for css in ["turn 100s", "shine 100s", "turn 100s infinite, shine 90s infinite"] {
+            let mut p = open(&format!("#a {{ animation: {css} linear }}"), "x");
+            assert!(!runs(&p) && p.moves_in().is_some_and(|t| t > Duration::from_secs(80)), "{css}: {:?}", p.moves_in());
+            // It moves as soon as it can be seen, and for a script it has never stood still.
+            p.scroll_to((0.0, 2900.0));
+            assert!(runs(&p), "{css}");
+            p.scroll_to((0.0, 0.0));
+            assert!(!runs(&p), "{css}");
+            let look = "getComputedStyle(a).opacity + getComputedStyle(a).transform";
+            let before = p.eval(look).unwrap();
+            std::thread::sleep(Duration::from_millis(60));
+            assert_ne!(p.eval(look).unwrap(), before, "{css}");
+        }
+        // These get into the window, change the layout or are moved by something else.
+        for (css, inside) in [
+            ("#a { animation: come 100s }", ""),
+            ("#a { animation: grow 100s }", ""),
+            ("#a { animation: turn 100s, slide 100s }", ""),
+            ("#a { animation: turn 100s; position: fixed; top: 0; margin: 0 }", ""),
+            ("#a { animation: turn 100s } #b { position: fixed; top: 0 }", "<p id=b>x"),
+            ("#a { animation: turn 100s; box-shadow: 0 -3000px red }", ""),
+            ("#a { animation: turn 100s } #b { margin-top: -2990px }", "<p id=b>x"),
+            ("#a { animation: come 100s } #b { animation: turn 100s }", "<p id=b>x"),
+            ("#a { opacity: .5; transition: opacity 100s } #a.on { opacity: 1 }", "<script>document.body.offsetTop; a.className = 'on'</script>"),
+        ] {
+            assert!(runs(&open(css, inside)), "{css}");
+        }
+        // Its events come in time.
+        let mut p = open("#a { animation: turn .1s 3 }", "<script>said = ''; for (const t of ['start', 'iteration', 'end']) a.addEventListener('animation' + t, () => said += t[0])</script>");
+        let start = Instant::now();
+        while p.moves_in().is_some() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(p.moves_in().unwrap());
+            p.frame();
+        }
+        assert_eq!(p.eval("said").as_deref(), Ok("siie"));
     }
 
     #[test]

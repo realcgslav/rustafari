@@ -540,23 +540,7 @@ impl Vm {
         Ok(false)
     }
     pub(crate) fn type_of(&self, v: Value) -> PropKey {
-        if v.is_object() {
-            if self.is_callable(v) { atoms::function } else { atoms::object }
-        } else if v.is_string() {
-            atoms::string
-        } else if v.is_number() {
-            atoms::number
-        } else if v.is_undefined() || v.as_ghost().is_some() {
-            atoms::undefined
-        } else if v.is_null() {
-            atoms::object
-        } else if v.is_bool() {
-            atoms::boolean
-        } else if v.is_symbol() {
-            atoms::symbol
-        } else {
-            atoms::bigint
-        }
+        self.heap.type_of(v)
     }
     /// The name of the type, like the operator `typeof`.
     pub fn type_name(&self, v: Value) -> String {
@@ -616,7 +600,7 @@ impl Vm {
         }
         out
     }
-    pub(crate) fn compile_error(&mut self, script: &Rc<Script>, e: SyntaxError) -> Throw {
+    pub(crate) fn compile_error(&mut self, script: &Rc<Script>, e: Box<SyntaxError>) -> Throw {
         if e.msg.starts_with("Maximum call stack") {
             return self.range_error(&e.msg);
         }
@@ -862,3 +846,25 @@ pub(crate) fn error_proto(kind: ErrKind) -> I {
     }
 }
 
+
+impl crate::heap::Heap {
+    pub(crate) fn type_of(&self, v: Value) -> PropKey {
+        if v.is_object() {
+            if self.is_callable(v) { atoms::function } else { atoms::object }
+        } else if v.is_string() {
+            atoms::string
+        } else if v.is_number() {
+            atoms::number
+        } else if v.is_undefined() || v.as_ghost().is_some() {
+            atoms::undefined
+        } else if v.is_null() {
+            atoms::object
+        } else if v.is_bool() {
+            atoms::boolean
+        } else if v.is_symbol() {
+            atoms::symbol
+        } else {
+            atoms::bigint
+        }
+    }
+}

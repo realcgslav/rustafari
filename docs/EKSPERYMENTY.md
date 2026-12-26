@@ -1400,7 +1400,7 @@ The first picture comes clearly sooner on GitHub and MDN. `load` is better only 
 
 ## 91. JavaScript: objects without an allocation, faster built-ins, JetStream 3, and what a JIT would bring
 
-Measured with other programs running, so instructions count more than times. Node is version 24.12; "no JIT" means `--jitless`, which is V8's interpreter alone. Before = `9b17a90`.
+Measured with other programs running, so instructions count more than times. Node is version 24.12; "no JIT" means `--jitless`, which is V8's interpreter alone. Before = `267e8b8`.
 
 | Microbenchmarks, `--profile pomiar` | before | after | V8, no JIT | V8 with JIT |
 |---|---:|---:|---:|---:|
@@ -1543,7 +1543,7 @@ Not built. V8 with and without its JIT shows how much there is to win; whether o
 
 ## 93. Smoothness: painting only what changed, scrolling that moves the finished picture, zooming that stays sharp, and settings
 
-Saved copies of Wikipedia ("Polska"), GitHub (rust-lang/rust) and BBC News, 1280×860, `--profile pomiar`, one computer shared with other work. Times moved by up to half between runs, so where a table has instructions, trust those. "Before" is commit c2340eb.
+Saved copies of Wikipedia ("Polska"), GitHub (rust-lang/rust) and BBC News, 1280×860, `--profile pomiar`, one computer shared with other work. Times moved by up to half between runs, so where a table has instructions, trust those. "Before" is commit b0b4dc0.
 
 **Hover.** The page keeps the last picture and the list of what was painted, and compares it with the new one. Rules are found by the kind of state they look at (`:hover`, `:active`, `:focus`, form values, `:target`), so moving the mouse never touches a rule with `:focus`. An underline that appears is written into the finished display list.
 
@@ -1585,7 +1585,7 @@ No frame had a missing picture. At 400 px a frame BBC used to miss some in about
 
 ## 94. JavaScript: the garbage collector in steps, so that scripts stop for 4 ms and not for 57
 
-`--profile pomiar`, one computer shared with other work (load 8 to 20). Pauses are therefore given in the thread's own CPU time, which the system counts in steps of about 1 ms. "Before" is `main` at e07bd08 for the two portals, Speedometer and the program size. The other numbers were taken earlier, on the code of section 92.
+`--profile pomiar`, one computer shared with other work (load 8 to 20). Pauses are therefore given in the thread's own CPU time, which the system counts in steps of about 1 ms. "Before" is `main` at cf3e1b3 for the two portals, Speedometer and the program size. The other numbers were taken earlier, on the code of section 92.
 
 **Needless work first.** Every function noted the names of all scopes around it for `eval` and the debugger, and marking walked the whole chain again for each of them. On a YouTube video's page that was 422 million visits in one collection, and pauses of up to 655 ms. A scope now keeps the number of the collection that marked it: at most 75 ms, and 71 → 42 billion instructions for the page.
 
@@ -1713,7 +1713,7 @@ A page used to be laid out whole whenever a size changed: Wikipedia ("Polska", a
 
 B stayed. 71% of its building time is matching selectors, so the rest is a matter of styles. The times were taken under load.
 
-**Against `main` (8e956f6), `--profile pomiar`, live pages, median of 3:**
+**Against `main` (2a34ec1), `--profile pomiar`, live pages, median of 3:**
 
 | | instructions, millions | peak memory, MB |
 |---|---:|---:|
@@ -1725,7 +1725,7 @@ B stayed. 71% of its building time is matching selectors, so the rest is a matte
 
 The specification is laid out 2 or 3 times depending on timing, and each row has only one or two runs. Memory at rest (PSS, median of 5): Wikipedia 112.9 → 108.3 MB, GitHub 107.4 → 106.9 MB.
 
-**The `load` event, release builds, median of 5 (range), ms.** "Before" is e07bd08. The computer was busy with other work (load average 10 to 17), so compare only within a row.
+**The `load` event, release builds, median of 5 (range), ms.** "Before" is cf3e1b3. The computer was busy with other work (load average 10 to 17), so compare only within a row.
 
 | | before | after | Chromium |
 |---|---:|---:|---:|
@@ -1762,7 +1762,7 @@ Only Wikipedia is clearly better. The other differences are smaller than the spr
 
 The aim was half the script time. It was **not reached**: 11% less on gazeta.pl, 17% less on wp.pl. The longest stop is 26% and 33% shorter.
 
-`--profile pomiar`, on a busy computer. Processor time of the thread, not the clock. Four runs of each program in turns against the live pages, averages; the consent dialog is hidden by a local script and nothing is accepted. "Before" is f356c41. "After" also holds what others merged since then. The pages and their ads differ from run to run, so the spread is large: on gazeta.pl the fourth run after was slower than the one before (9,543 against 8,604 ms).
+`--profile pomiar`, on a busy computer. Processor time of the thread, not the clock. Four runs of each program in turns against the live pages, averages; the consent dialog is hidden by a local script and nothing is accepted. "Before" is d3cd0e3. "After" also holds what others merged since then. The pages and their ads differ from run to run, so the spread is large: on gazeta.pl the fourth run after was slower than the one before (9,543 against 8,604 ms).
 
 | CPU, ms | gazeta.pl before | after | wp.pl before | after |
 |---|---:|---:|---:|---:|
@@ -2021,7 +2021,7 @@ Matching takes about 3 µs an element. Building the style took 60 to 70 µs, so 
 | gazeta.pl | 1871 → 857 | 258 → 142 | 100 → 26 |
 | Wikipedia ("Polska") | 2672 → 1702 | none | none |
 
-Styles alone, `pomiar` with counters, one run each: wp.pl 883 → 141 ms until `load` and 807 → 109 ms after it, gazeta.pl 570 → 236 ms and 56 → 14 ms. "Before" there is 3361f33, so it lacks the shared sets of variables that came from `main` in the meantime.
+Styles alone, `pomiar` with counters, one run each: wp.pl 883 → 141 ms until `load` and 807 → 109 ms after it, gazeta.pl 570 → 236 ms and 56 → 14 ms. "Before" there is 0424855, so it lacks the shared sets of variables that came from `main` in the meantime.
 
 **The aim, no restyle over 8 ms after a small change:** 1 of 62 on wp.pl was longer (58 ms, a sheet that registers new `@property` names) and 0 of 21 on gazeta.pl. The others took at most 5 ms.
 
@@ -2281,7 +2281,7 @@ What was still open here, hidden pages that don't know it and the old picture af
 
 ## 110. JavaScript: no single thing makes the collector stop scripts for long, and cheaper promises
 
-`--profile pomiar` on the shared computer, load 10 to 22, so stops are in the processor time of the thread. "Before" is `main` at 7b775d3.
+`--profile pomiar` on the shared computer, load 10 to 22, so stops are in the processor time of the thread. "Before" is `main` at 8012877.
 
 **The question.** Section 94 cut the collector's work into steps, but a step could not end inside one object. An array of millions of elements was read whole, and read again after every `push`.
 
@@ -2499,7 +2499,7 @@ The goal was no task over 500 ms on these three pages. **gazeta.pl misses it**: 
 
 `--profile pomiar`, a shared computer with a load of 6 to 10, processor time of the page's thread, the sampler switched on. Both builds ran in turns, three rounds. A load of more programs than cores makes these times longer than on a computer at rest. The release build was not measured. Consent dialogs were only hidden by a local script.
 
-| Two longest tasks, ms | before (7f127ee) | after |
+| Two longest tasks, ms | before (c80f240) | after |
 |---|---|---|
 | gazeta.pl | 2544 + 1102, 1743 + 806, 2562 + 1117 | 963 + 852, 700 + 675, 1052 + 913 |
 | wp.pl | 637 + 523, 469 + 455, 310 + 272 | 505 + 316, 392 + 260, 462 + 425 |
@@ -2715,7 +2715,7 @@ WPT `xhr`, with the server of WPT: 194 → 273 of 416 files pass whole, 1,465 of
 
 **Frames that keep their page.** geoportal.gov.pl was said to stop at 40% for want of synchronous requests. That was wrong: with them it stopped at 37%. Its application is made with GWT, which puts a frame with `src="javascript:''"` into the page, opens its document with `document.open()`, and keeps all its code there. We went to the `javascript:` address later and threw that document away, code included. Now `document.open()` ends any way to another page, as the standard says. The map, the menus and the tools appear.
 
-The map of Poland itself stayed white even then; section 121 tells why. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
+The map of Poland itself stayed white even then; section 122 tells why. And it starts slowly. The page adds 100 boxes to the list of layers and asks for a size, about 280 times in one task, and each time we lay out again and compute the places of all boxes, up to 17,000. With a load of 15 two tasks reached the limit of 10 s, 7.9 s of it layout, and the list stayed empty. With a load of 9 the longest took 5.5 s and the list appeared. One run each.
 
 ## 120. Everyday pages once more, and signing in to a router
 
@@ -3271,6 +3271,399 @@ Wall time wasn't fit for judging this: under the same load the medians of one pr
 **The last searches, on the final code.** 6,000 seeds compared by pixels (51000000 to 51005999) and 6,000 compared by layout, with three documents to a seed (52000000 to 52005999): no difference and no hang. The round before it, on almost the same code, had other seeds, as many of them, and was clean too. The round before that still had three faults in 12,000 seeds, so a clean round means rare, not none.
 
 **Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
+
+## 134. Twenty-four everyday pages, shared workers, typed variables, and what outlives a layout
+
+**The survey.** 24 pages (news, shops, maps, front pages of mail, video) were opened here and in Chromium, with the names a page
+touches counted there. Nothing was accepted, logged into or worked around; shops behind a wall against bots were left alone.
+What was broken, by what it touched:
+
+- Listeners that are objects (`handleEvent`, so every page made with Lit) were dead when the collector ran before a page had first
+  used that name: the key was held only by the browser and nothing marked it. Reddit showed it.
+- `border-radius: calc(infinity * 1px)`, which is `rounded-full` of Tailwind 4: the sum of two such radii overflowed and the pill
+  came out square (proton.me).
+- `sendBeacon` with JSON has to ask the server first (booking.com), and `PerformanceNavigation` was missing (reddit).
+
+Candidates that turned out not to matter on these pages: `progress` of `XMLHttpRequest` 0 pages, `SharedWorker` 0,
+`OffscreenCanvas` 1, `createImageBitmap` 1. WebGL is asked for by 6 of 24 and is the largest missing piece. AES-CBC is
+asked for by one page (amazon.pl) and still rejected.
+
+**The longest tasks of gazeta.pl, in instructions** (the load of the computer doesn't matter then): 6,038 M, 3,818 M, 587 M. The first is
+a loop of the consent dialog: 13,320 calls of `findIndex` over up to 665 vendors, 4.4 million rounds of a callback at about 1,240
+instructions each. Tuning would take an estimated 4 to 5% off the page, so it was left alone; only compiled code would shrink it.
+The second copies objects through descriptors. For 100,000 objects with 12 fields, in millions of instructions:
+
+| | before | after |
+|---|---|---|
+| `Object.assign({}, a)` | 756 | 300 |
+| `getOwnPropertyDescriptors` | 2,561 | 886 |
+| `defineProperties` with those | 4,500 | 2,650 |
+| `getOwnPropertyDescriptor` | 212 | 156 |
+| Babel's `_objectSpread2`, odd arguments | 5,430 | 5,430 |
+
+The tasks of the page itself were not counted again after this.
+
+**`SharedWorker`.** Pages of one site meet in one worker through a table shared by all tabs, by site, address and name. Every page
+holds the worker, so it outlives the one that started it and ends with the last. WPT `workers` and `webmessaging`: 730 of 994
+subtests before, 906 of 1,007 after. Not done: `extendedLifetime`, and different `credentials` as a reason to refuse.
+
+**`@property`.** The type used to matter only for lengths and for motion between two values. Now a registered variable checks every
+value, falls back to the inherited or the initial one, and is computed where it is written. One measured in the font of its element
+has no value while that font is being worked out. The syntax is read once per sheet; the result is shared by elements with the same
+rules unless it depends on the element. `calc()` with percentages alone also works as a percentage now. WPT
+`css-properties-values-api`: 443 of 1,029 before, 812 after. Left: adding animations of variables, `lh`, colours other than
+plain ones as text. A sheet with new `@property` names still restyles the whole page (58 ms on wp.pl when it was last measured).
+
+**What outlives a layout.** The survey also crashed the browser, on ceneo.pl. The table from nodes to boxes, which `rect` has used
+since section 122, was cleared at the end of an update, but focus is brought into view before that, so a page that had shrunk was
+read past its end. Everything kept by box number was gone through:
+
+| kept | why it can't be stale |
+|---|---|
+| the table of boxes | goes in `take_view`, the only place where a page gives its layout away |
+| `marks`, hits of the search | made again by `remark` after each layout, before anything is painted |
+| `lazy` | dropped unless the list of commands stays, and that stays only when no box was renumbered |
+| clips, sticky boxes, scrolling areas | inside the list, which is replaced or kept together with the tree |
+| the still picture shown during a layout | takes the old tree, the old list and the old marks together |
+| rows, letters, pieces of text, hits of the mouse | live for one call |
+
+Focus, selection, `reveal`, offsets, the drag of a scrollbar and frames go by node. A test now does random things to random pages:
+scripts ask for places, change, shrink, focus, select and scroll, and the reader clicks, types, searches and lets the tab sleep.
+Without the clearing it fails in 3 of the first 100 seeds, in two readers of the table other than the one that crashed. With it, one of 3,000
+seeds found another fault: a place in a text is a number of bytes, and when a page replaced selected text by one with Polish
+letters, the place fell inside a letter and the browser crashed. Now it goes back to the letter that is there. After that 6,000 other seeds
+ran without a panic. The suite runs 60 (`SEEDS` and `FROM` choose others).
+
+## 135. Google's editors, and attributes in the wrong place
+
+**A document of Google stopped after 10 s.** The place in the error was the call of the one function that holds the whole file, 8.4 MB
+with 45,000 `var` and 58,000 functions, so the time went to compiling it, before its first line ran. Three searches walked through
+everything around, once for each small thing inside:
+
+- the parser threw away uses of `this` and repeated names by walking the list of uses of all the functions around, for each function;
+- the compiler looked through all variables of all open scopes for each `[...]` and `{...}`, to learn whether its register holds one;
+- the hash of numbers with a fraction, or above 2^31, had only zeros in the bits that choose a place in the table. 80,000 such
+  constants in one array took 13.2 s, and now take 0.18 s. The same hash in the DOM crate had the missing line.
+
+| s of the processor to compile that file | |
+|---|---|
+| before | 7.3 |
+| the parser | 1.0 |
+| the variables | 0.6 |
+
+**One big drawing with a thousand icons.** 36% of the samples of the same page were in curves: every icon is cut from one drawing, and all
+of the drawing was turned into lines for each icon. Now a path whose control points all lie on one side of the clip is left out.
+**The caret** of the document stands still for three quarters of its animation, between keyframes with equal values, and woke the
+page 60 times a second anyway. Now only a change wakes it.
+
+| the same document, profile `pomiar`, one run each | before | after |
+|---|---|---|
+| processor for the load and 18 s of rest, s | 18.9 | 11.7 |
+| at rest, of a core | 20.8% | 5.0% |
+
+Documents and Sheets open, and a document takes text and saves it. Slides stopped without a word, on `unsuspendRedraw` of an `<svg>`, a method that the
+specification keeps and defines as doing nothing. Now it opens, but its words lie on top of each other: we give no place to anything inside
+an `<svg>`. `getBBox`, `getBoundingClientRect` and `getComputedTextLength` say 0 there, and a click hits the whole drawing. That is the
+next thing to do, because every chart with labels asks the same. Gmail does come to rest: 69%, 32%, 16%, 0.55% and 0.10% of a core in the
+five stretches of 10 s after its load.
+
+**Attributes in the wrong place.** After section 127 the lists of members of all prototypes were compared again. Values that we
+had, but on the object, went to the prototype: records of mutations, entries of `performance`, points, matrices, sheets, fonts, subtitles, the
+orientation of the screen. The values lie in hidden fields of the same object, so a record takes no more memory. `DOMMatrix` is now a real matrix of
+four by four with all its methods; before, it flattened everything and said `is2D`. Missing from Chromium's list: 806 members before,
+567 after. The rest are mostly things we don't have (`Navigator.gpu`, `requestPictureInPicture`), and those stay missing: a false yes is
+worse than a no. A test goes through 50 kinds of objects and fails when one keeps an attribute for itself. It found three more on its first runs.
+
+What it costs: an attribute behind a getter takes about 0.14 us to read and a plain field 0.03, so reading 100,000 coordinates of points went
+from 3 ms to between 20 and 33. Making a point went from 1.1 to 1.7 us. Records of mutations and marks stayed within the noise, which was large (load 20 to 30).
+
+## 136. The first page of a long PDF before the rest
+
+A PDF keeps its table of what is where at the end, so a reader that waits for the whole file shows nothing until then.
+
+**Waiting only for the start doesn't work.** For most of the pdf.js test files the first page needs 80-100% of the bytes counted from
+the start, because fonts and tables are written last. So the parts have to be asked for by range.
+
+**Finding what is missing.** pdf.js throws an exception at the first missing byte and starts over, which costs a round for each gap.
+Here the file is a buffer of its full length with gaps, and a walk from the root over everything that page 1 leads to collects all
+gaps it can see at once. An incremental update with a root of our own is appended to the partial file, so the parser always opens it.
+
+Simulated with 128 kB of the start and 32 kB of the end: of 261 files over 60 kB, 242 open this way. The other 19 (encrypted or damaged
+among them) go the old way. Share of bytes needed: 2% of issue3188 (8 MB), 12% of freeculture (352 pages), 24% of tracemonkey, 47% of
+TAMReview. Files with a single page need nearly everything and gain nothing.
+
+**Two faults that only the pictures showed.** Page 1 painted from the file with gaps was compared byte for byte with the whole file.
+In issue3188 the letter "A" was gone. The walk skips keys that lead away from a page (`/A` is what a link does), and in a font `/A` is
+the letter. They are now skipped only in pages and notes. Before that I had blamed the parser guessing in gaps, and gave the painted file
+an update with a root that knows only page 1, and the walk the true length of streams. Neither cured it; both stayed as safeguards.
+Now 241 of 242 are the same. The last one, issue19517, has no picture either way.
+
+**Time to the first page**, local server, 2 MB/s shared by all requests, 40 ms delay, `pomiar` profile, 3 runs each, median:
+
+| file | whole file first | parts |
+|---|---:|---:|
+| issue3188, 8 MB | 4302 ms | 338 ms |
+| freeculture, 2.5 MB | 1403 ms | 381 ms |
+| big (own, many pages) | 1077 ms | 680 ms |
+| tracemonkey, 1 MB | 578 ms | 551 ms |
+
+Chromium on the same server showed its final picture after about 4.7 s, 2.0-6.1 s, 1.5-2.4 s and 0.9 s. That is only a rough comparison:
+it was read from screenshots taken every 30 ms or slower, which hold the browser up, and two files had 2 usable runs instead of 3.
+
+**The price.** The parts are fetched twice, once by range and once by the download that runs on, and on a full line they slow it down. Nothing is
+asked for in files under 512 kB, or when a round would need more than half of the file. Without `Accept-Ranges`, a length and a version (`ETag` or
+`Last-Modified`) everything works as before.
+
+Until the rest is here only page 1 can be seen and searched, and the corner says "loading". If the connection breaks, page 1 stays and the corner says so.
+1500 damaged files, each also opened in parts: no reader process ended.
+
+## 137. Reading scripts: fewer steps for a name, and data that never becomes code
+
+GitHub, the BBC and gazeta.pl send 10.2 MB of scripts in 112 files (saved once, so every run reads the same). Before a page can do anything, each of them has to be read. Counted in instructions, one pass over all of them, `pomiar`:
+
+| | before | after | V8 without its JIT |
+|---|---:|---:|---:|
+| all 112 scripts | 1,686 M | 1,215 M | about 1,260 M |
+| a page's state written as an object, 0.8 MB | 116 M, 11.8 MB | 51 M, 9.3 MB | about 174 M |
+| the same through `JSON.parse('...')` | 103 M | 101 M | about 99 M |
+
+V8's column is node with `--jitless --single-threaded`, less what an empty program costs it.
+
+On live pages, processor time of a screenshot in samples, two runs each in turns. "Before" is an earlier build of main, which also lacks other changes, so only the columns for reading are a comparison of this work:
+
+| | all, before | all, after | reading, before | reading, after |
+|---|---:|---:|---:|---:|
+| YouTube | 674 | 532 | 216 | 68 |
+| GitHub | 404 | 399 | 43 | 29 |
+| Naver | 341 | 347 | 59 | 53 |
+| BBC | 453 | 410 | 23 | 15 |
+| Al Jazeera | 976 | 960 | 43 | 36 |
+| Flipkart | 720 | 716 | 97 | 77 |
+
+Only on YouTube is the difference big enough to feel; elsewhere reading was between a twentieth and a sixth of the work. The table was measured before "Two more of the same kind in the compiler" below.
+
+**A quadratic walk.** Closing a function removed the uses of `this` by going through the uses of all functions around it too, from the first one. In a script where everything sits in one big function, that is every function times every name. It took a sixth of the processor time of YouTube's start page. Now one pass over the function's own uses answers all five questions at once.
+
+**Two more of the same kind in the compiler.** Before every array, object and condition it asked whether a register belongs to a variable, by going through all variables of the function. And a function that looks for a name in the scopes around it went through all their variables one by one. In a bundle wrapped in one function both are thousands. The registers of a scope follow one another, so the first is now a comparison with two numbers. For the second a big scope keeps its places sorted by name, 2 bytes each, from the first time somebody looks. A bundle of 6,000 variables and 6,000 functions that each run once: 2,302 M instructions before, 378 M after, about 540 M in V8 without its JIT. On YouTube these walks were two thirds of the time of compiling, which itself was a fifth of the whole.
+
+**Results that fit in registers.** Every small function of the parser returned a result with room for an error message in it, through memory. The error is in a box now, and the next token is written over the old one instead of being carried up through four functions.
+
+**Short names as numbers.** Most names in minified scripts have fewer than 8 letters. Eight bytes are read at once, their length comes out of a few additions, and the name itself is a number that a table of 8 kB turns into the unique string. Simdjson finds the ends of strings in a similar way ([Langdale, Lemire](https://arxiv.org/abs/1902.08318)); here ordinary 64-bit numbers do.
+
+**No list of its own for each list.** Arguments, elements and statements that aren't finished yet lie in one vector shared by all constructions.
+
+**Data stays text.** Pages carry their state as an object written in the script: `var ytInitialData = {...}`, `window.__STATE__ = {...}`. We made a node of every number in it, then an instruction, then a value, and threw the first two away after one use. V8's authors [advise](https://v8.dev/blog/cost-of-javascript-2019#json) pages to write `JSON.parse('...')` instead, since JSON is simpler to read. The engine can see that by itself: a literal that is JSON all the way through is checked once, and the only thing left of it is its place in the source. When the code gets there, the reader of JSON builds the object from the source. It needs half of what `JSON.parse` of the same text does, because nobody has to unpack the string first. Names without quotes, `!0` and `!1` count as data too, since minifiers write them.
+
+Where that could go wrong:
+
+- `__proto__` is an ordinary name in JSON and sets the prototype in a script, so such an object is read as code. So are names with escapes, which could hide it.
+- `[[], {}] = x` is an assignment. A literal without a single string or number is never data.
+- Looking for data in every bracket could be quadratic in nested ones. What stopped one look would stop every one that begins before that place, so no piece is looked at twice.
+- Code of a function may run many times, and then ready instructions are quicker than reading. There data starts at 4 kB, elsewhere at 256 bytes.
+
+`new Function(text)` without parameters read the text three times: to check the body, to check the parameters, and to use it. The first two say nothing new when there are no parameters.
+
+**A measurement that misled.** The first program for this measured `new Function` on every script. Two thirds of it was turning text from one form into another and reading it again, which no page does. It showed the parser at 2.8 times V8's cost when the truth was 1.3.
+
+**Checked.** The parts of test262 for the language, `Function`, `JSON` and annex B give the same three failures as before (25,141 passed), and a new test covers the cases above.
+
+## 138. WebAssembly: the engine, without the browser yet
+
+The design of section 122 is built, up to the point where JavaScript begins: `crates/wasm` reads and checks modules and runs them. No page can use it yet. Pages lose and gain nothing so far.
+
+**What changed against the design, and why.**
+
+- *A crate of its own.* The plan put it into `rf-js`, because functions, errors, the collector and `ArrayBuffer` are shared. But a call to JavaScript is not a call back here. The interpreter stops and says what it needs, like it does when its time is up. So the core needs nothing from the JavaScript engine, borrows nothing while scripts run, and is built and tested in seconds.
+- *Operations of 16 bytes instead of 8.* See below. Code that has run takes more memory for it, code that hasn't still takes none.
+- *SIMD and exceptions came with the rest*, because the official tests made it cheap to check them. So did tail calls.
+- *Atomic operations.* ffmpeg's build for one thread is full of them. On memory that isn't shared they are ordinary operations, so they are here, and shared memory still isn't.
+
+**What the others teach.** [Titzer's interpreter in place](https://arxiv.org/abs/2205.01183) and JavaScriptCore's IPInt run the module's own bytes, which starts at once and takes little memory, but both are written in assembler, which is where their speed comes from. [Whose baseline compiler is it anyway?](https://arxiv.org/abs/2305.13241) and [Copy-and-Patch](https://arxiv.org/abs/2011.13127) make machine code in one walk; that needs memory that can be executed, so `unsafe` and a much larger target for attacks. [wasmi's change to registers](https://wasmi-labs.github.io/blog/posts/wasmi-v0.32) and wasm3 stay within reach of plain code. The one trick of wasm3 that seemed out of reach was the last step of every operation: a jump to the next one, with the state of the machine in registers. Rust has no guaranteed tail calls yet (`become` is not stable). But an optimised build does turn a last call into a jump, if nothing is left on the stack.
+
+**Speed.** Millions of processor instructions (`tools/licznik.py`), which don't depend on the load. Six small programs from C, `clang -O2`. The same results as node in all of them.
+
+| | fib 32 | SHA | sieve | matrices | sorting | n-body |
+|---|---:|---:|---:|---:|---:|---:|
+| one loop with a `match`, 8 bytes | 1410 | 4563 | 3471 | 3266 | 5516 | 2070 |
+| a function for each operation | 1062 | 2840 | 2128 | 2051 | 3530 | 1291 |
+| 16 bytes, with the function in it and constants of 32 bits | 977 | 2347 | 1508 | 1810 | 3070 | 1134 |
+| pairs of operations in one | 977 | 2183 | 1508 | 1471 | 2934 | 1035 |
+| wasm3 | 766 | 1503 | 1029 | 1033 | 2538 | 620 |
+
+So wasm3, in C, is still ahead: by time 1.0 to 1.5 times. We check every access to code and memory, and count jumps so that a page can be stopped. Next to a compiler every interpreter is slow: node needs 28 ms for the first and we about 130, for the matrices 35 and 205.
+
+- The loop with a `match` lost its time around the operations, about 20 instructions for each: the compiler kept the state in memory and took all fields of an operation apart before it knew which it was. With a function for each operation the state is in its arguments, and there are only as many as a call passes in registers.
+- *Nothing says when a last call isn't a jump.* The stack just grows until the program dies. A long loop on a small stack found it in the first run: an array of lanes read at a variable place, and a function that gave its result back through memory. Now a test runs each of the about 470 operations 40,000 times on 128 KB of stack. Builds without optimisation go back to a loop after every operation.
+- `Option<u64>` comes back in registers and `Result<u64, Trap>` doesn't. That alone decided whether one operation could jump.
+
+**Start.** Everything is checked when the module is read, since `compile` has to report errors, and a function gets its code at its first call. Checking goes through several threads when there is much of it.
+
+| | MB | one thread, ms | several, ms | node, ms |
+|---|---:|---:|---:|---:|
+| sql.js | 0.7 | 13 | 5–8 | 3 |
+| ffmpeg | 32 | 448 | 98–103 | 72 |
+| OpenCASCADE | 66 | 874 | 228–229 | 157 |
+
+In memory such a module takes its own size and 32 bytes for each function until something runs.
+
+**Tests.**
+
+- The official suite of version 2.0: 52,732 passed, 6 failed. The six expect an error where version 3.0, and Chrome, allow a constant to read a global variable of the same module.
+- The suite of version 3.0: 58,176 passed, 63 failed and 3,954 not read by the parser of the test. That is what isn't built: several memories, memory with 64-bit addresses, types with a garbage collector, references to functions with a type.
+- The older form of exceptions, which compilers still write: 88 of 88. Atomic operations: 305 of 307, and the two wait on shared memory.
+- 85,680 damaged modules, of which about 8,000 were still valid and were run: no panic. Another 16,060 with overflow checks on, the same.
+
+**Not yet:** JavaScript, a comparison on CoreMark, several memories.
+
+## 139. Menus under the right button
+
+A page now hears the right button: `pointerdown`, `mousedown` and `contextmenu`, and when it stops the last one, our menu stays away and the page gets `mouseup` and `auxclick` as well. While the button is down, `buttons` is 2, which maps that turn under the right button need. The middle button used to be reported as the left one there.
+
+- **Shift and the right button** always open our menu, as in Firefox. In Chrome a page can take the menu away for good.
+- Chrome opens the menu on the press and then doesn't tell the page about the release. We do the same, so a page doesn't get events that no other browser sends.
+- The menu is about what lies under the mouse in the page or in a frame of another site. The old code asked for the link that was lit up, so it knew nothing when the keyboard asked.
+- A picture that a script made (`blob:`) can be saved: its bytes come from the page the moment the menu opens. A picture from the network is asked for again, with the page as its sender.
+- What is selected stays only when the button was pressed on it. Before, "Copy" and "Search for" about words elsewhere on the page came up under a link.
+
+**Order.** [Split menus (Sears and Shneiderman, 1994)](https://drum.lib.umd.edu/handle/1903/386) cut the time in the field by 17 to 58 %, because the frequent items stood on top. [A later comparison (Findlater and McGrenere, 2004)](https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf) found that a menu which rearranges itself by use is slower than one that stays put. So nothing in our menus moves by itself, and a menu is only about what was pointed at: the rows of the page (back, reload, bookmark) come up where there is no link, picture or selected text. A picture inside a link would have at least 10 rows with them and has 6 without.
+
+**Beside a short word.** The first version kept the selection only when the mouse was exactly on it. A paragraph is as wide as the page and a selected word is not, so the button pressed a little to the side lost it. Now the whole line beside the selection counts, unless something else lies there.
+
+**What it costs.** Nothing measurable. An empty window shows its first frame after 29.7 ms (before 30.8) and holds 26.1 MB (before 26.8), medians of 10 starts each in turns, old and new on the same loaded computer. The program is 40 KB larger.
+
+## 140. The interpreter on live pages: where its caches miss, and what machine code could bring
+
+Before building better property caches, the engine counted what it does on five start pages (BBC, YouTube, GitHub, Al Jazeera, Flipkart).
+
+| Reads of a property the cache at that place couldn't answer | BBC | YouTube | GitHub | Al Jazeera | Flipkart |
+|---|---:|---:|---:|---:|---:|
+| the object had another class than last time | 181 k | 292 k | 275 k | 556 k | 220 k |
+| some prototype had changed since | 0.1 k | 23 k | 3 k | 2 k | 1.8 k |
+
+**One number for all prototypes is enough.** Any change of any prototype makes all caches that go through prototypes ask again. It looked wasteful, and caches that depend on names were planned instead. They would save almost nothing: see the second row.
+
+**`x["name"]` had no cache at all.** A text in brackets went the long way through a search in the class, although it is as constant as a name after a dot. Obfuscated code writes everything that way: the check for robots on Flipkart is a hash made of small functions that pass their state in `this["..."]`, more than 70% of the operations on that page. Now the parser makes the same thing of both. Numbers in quotes stay indices.
+
+**Operations that end the loop.** The short loop started its frame again after each object literal, `typeof`, `in`, joined text or property under a computed key. They work on the heap alone, so they get just that, and the loop goes on. It also no longer looks up the realm and `this` at the start of every call.
+
+| Instructions | before | after | V8 without its JIT |
+|---|---:|---:|---:|
+| a hash like the one on Flipkart, with names in brackets | 1,551 M | 840 M | about 610 M |
+| 40 programs (JetStream, microbenchmarks, our own), geometric mean, from the change of the loop alone | 1 | 0.984 | |
+
+The time of those 40 programs did not change measurably. Live pages, three pairs in turns, medians. "Before" is a build of section 137 without its "Two more of the same kind in the compiler", so a part of the difference, on YouTube probably most of it, comes from there:
+
+| | instructions before | after | processor time before | after |
+|---|---:|---:|---:|---:|
+| Flipkart | 28.3 G | 23.4 G | 7.1 s | 6.3 s |
+| YouTube | 17.9 G | 14.4 G | 5.2 s | 4.6 s |
+| BBC | 14.4 G | 13.9 G | 4.6 s | 4.5 s |
+| Al Jazeera | 32.1 G | 32.2 G | 9.5 s | 9.1 s |
+| GitHub | 14.5 G | 14.5 G | 4.6 s | 4.9 s |
+
+Al Jazeera and GitHub did not change; their times differ no more than single runs do. Memory did not change either.
+
+**Tried and dropped: a miss answered inside the loop.** A place that meets objects of many classes searched the class by itself instead of leaving the loop. A test made of nothing else took 12% fewer instructions and `splay` 10%, but most other programs took 0.1 to 2.4% more, because the loop grew. V8 keeps a table of (class, name) for such places. Ours was not built: on the BBC and YouTube the searches that come from such misses take under 2% of the time, and the table would take memory in every tab and worker.
+
+**What is left in the loop** is about 9 machine instructions to get from one operation to the next, a quarter of its work. Joining pairs of operations could save some of them; the most frequent pair on the BBC, a move before a call, is 7% of the operations there. Not tried. [Deegen](https://arxiv.org/abs/2411.11469) generates an interpreter where each operation jumps straight to the next, which needs guaranteed tail calls. Stable Rust has none.
+
+### Machine code: numbers from real pages
+
+Time in scripts that Chromium itself reports, mean of two runs on a busy computer, with and without its JIT. The last column is from our own profile: how much faster the whole page would be if the interpreter's loop, calls and rare operations took no time at all.
+
+| | Chromium without JIT | with JIT | gain in scripts | ours, whole page, at the very most |
+|---|---:|---:|---:|---:|
+| BBC | 3.9 s | 2.7 s | 1.5 times | 1.5 times |
+| YouTube | 4.7 s | 3.5 s | 1.4 | 1.2 |
+| GitHub | 1.8 s | 1.2 s | 1.5 | 1.1 |
+| Al Jazeera | 3.3 s | 1.8 s | 1.8 | 1.3 |
+| Flipkart | 6.1 s | 3.2 s | 1.9 | 1.7 |
+
+Two runs of the same page differed by up to 1.9 times, so the gains are rough. The costs from section 91 stand: 10 to 17 MB more in V8, `unsafe` that can't be avoided, a second way to get memory on Windows. The size of the program was not measured. Reading and compiling scripts takes 6 to 20% of the same pages, and a part of it could be saved on a second visit without any of those costs, so that comes first.
+
+## 141. Pages in other scripts, motion nobody sees, `<details>` and `white-space-trim`
+
+**Every Hindi news page crashed.** `swash`, the library that turns letters into glyphs, loses count when a syllable has a sign that goes above it from the front (reph), as in पार्टी (party) or शर्मा (Sharma). System fonts weren't guarded, so the whole page went down. Web fonts were, but one such word switched the font off for the whole page. Now such a word is shaped again without the rules of its script, and the page stays.
+
+How often the library is wrong without crashing was measured with a separate program: words from the front pages of the BBC in eleven languages, shaped by `swash` 0.2.11 and by HarfRust 0.3.2, a port of the HarfBuzz that Chrome uses.
+
+| language, font | words | look different | of them other glyphs | panics | ns a word: `swash` | HarfRust |
+|---|---|---|---|---|---|---|
+| Hindi, FreeSerif | 1359 | 1177 | 103 | 3 | 7619 | 9650 |
+| Bengali, Noto Serif | 1205 | 286 | 255 | 3 | 7323 | 8411 |
+| Gujarati, Noto Sans | 1527 | 77 | 64 | 2 | 10321 | 12228 |
+| Telugu, Noto Sans | 1617 | 545 | 390 | 0 | 9782 | 14928 |
+| Sinhala, Noto Serif | 1368 | 110 | 110 | 0 | 7520 | 10409 |
+| Burmese, Padauk | 924 | 872 | 614 | 0 | 5843 | 145687 |
+| Punjabi, FreeSerif | 1346 | 46 | 39 | 0 | 2867 | 3018 |
+| Thai, FreeSerif | 614 | 6 | 0 | 0 | 11277 | 8369 |
+| Tamil, Noto Sans | 1742 | 0 | 0 | 0 | 8171 | 8267 |
+| Amharic, FreeSerif | 1936 | 0 | 0 | 0 | 2105 | 1343 |
+| Arabic, the site's own | 1816 | 4 | 4 | 0 | 6183 | 3716 |
+| Arabic, FreeSerif | 1816 | 177 | 1 | 0 | 3730 | 2959 |
+
+Other glyphs mean a misspelled word: the front page of the BBC in Hindi opens now, but रिकॉर्ड (record) in its headline reads रिकॉडड. Where the glyphs are the same, they stand in other places: Hindi comes out about 4% too tight. The times are one run on a busy computer, with HarfRust's plan kept between words, as a browser would. Changing the shaper is the next step. It isn't clear yet why Burmese takes it so long.
+
+**Al Jazeera's front page was blank.** It fades its articles in and out with `animation-timeline: view()`. We don't have animations driven by scrolling: such an animation stands at its end, which was fine for fading in and hid everything as soon as a page faded out too. But `@supports` said that we have them. Now it says no, and pages show what they keep for such browsers.
+
+**A picture kept the width from its attributes.** `<img width=1470 height=1131 style="width:100%;height:auto">` holds a place before the file comes. When the file had the same proportions, the layout wasn't done again. But in a column that is as wide as its content the file's own width counts, so a story on haaretz.co.il had 78 pixels for its text and Chrome gave it 390. The layout already remembers which boxes were asked for the width of their content, and now only a picture in such a box has it done again, so the hundreds of others still cost nothing.
+
+**Motion that nobody can see doesn't wake the page.** The Guardian has two endless animations on a play button 4,250 pixels down the page. With the window at the top they cost 59 frames a second and 18 to 20% of a core, and now the page draws 6 to 7 frames and takes 2.2 to 2.4% (three pairs, old and new in turns, on a busy computer). An animation rests when none of the places it passes through, with a margin of 100 pixels, is in the window. It has to change only colours or the transform, it mustn't be a transition, and its events still come on time. Scripts that ask get the state of this moment. Firefox slows such animations down instead of stopping them.
+
+**`<details>`** has `::details-content`, one box for everything but the summary, which `content-visibility` hides. Without a `<summary>` there is a "Details" label that can be clicked. **`white-space-trim`** has all its values, with `discard-inner` of a block taking away whole lines only. One test stopped passing on the way, because it uses `white-space-collapse`, which we didn't have, and it had passed only since nothing was trimmed. That property works now, and so do `grid-row`, `grid-column` and `grid-area` in `getComputedStyle`, which used to be empty. In the ten folders of WPT that all this touches 24 more reference tests pass and none is lost. In the script tests of parsing for text and grid 73 more parts pass.
+
+**The zoom test** failed under load because the driver moved the clock before it handed over the movement of the fingers, and the window does it the other way round. With the order of the window it passed 24 times out of 24 with eight copies at once.
+
+**The plain dev build checks for overflow and is slow, and both showed something.** A flex container without items but with a line in its gaps counted to minus one. And a test of scrolling during a layout assumed how fast the layout is: without optimisation the reader got 1,313 pixels down and out of sight of what the test looks at.
+
+**gov.pl doesn't open, and it isn't us.** `curl`, `openssl` and Chrome get the same: the server takes the connection, says nothing for about 12 seconds and hangs up. The error page used to say that the site couldn't prove who it is. Now it says that the site closed the connection.
+
+## NN. What a hostile page could do, part one: other sites and the line
+
+A review of our own code from the side of a page that means harm. Every fault below was found by reading, has a test, and is closed.
+
+**Between sites**
+
+- *A secure page took scripts over an open line.* Nothing stopped `http:` parts of an `https:` page, so anybody on the way could put a script into it. All its parts and frames now go to HTTPS. Other browsers refuse such scripts and move only pictures. One rule is as safe and mends more pages.
+- *A frame of another site could send the reader away.* `top.location` worked at any moment. Now the frame has to be touched first, or be of the same site, or have `allow-top-navigation`.
+- *A frame could act with the reader's login.* A foreign frame that moved itself to our server counted as a followed link, and cookies with `SameSite=Lax` went along. Now only those with `SameSite=None` do.
+- *A page saved on the disk could read other files* through a canvas, `cssRules` or a JSON module. It still shows them, but gets nothing from them.
+- *A picture could run as a script*, and `X-Content-Type-Options: nosniff` was ignored. A sheet from another server has to be called a sheet, or a private page could be read in pieces as CSS.
+- `Referrer-Policy`, in the header, in `<meta>`, on links and in `fetch`. It can only hide more than we do ourselves: `unsafe-url` counts as the usual policy.
+
+**The line**
+
+- `Strict-Transport-Security`. The rule lives among the cookies, under a path that no address can have, so it got the match of domains, the file and the merging of several windows for nothing. Only a page opened by the reader may set it, and third parties don't use it, because hosts that are or aren't in the list can carry a number that names the reader.
+- Two different `Content-Length` end the answer, and a connection with bytes left over is not used again. Before, the rest passed for the answer to the next request.
+- WebSocket: a length close to 2^64 after a first fragment got past the limit; pongs piled up for a server that sends pings and doesn't read; thousands of tiny frames in one read were each paid for with a copy of the rest.
+
+**Names of servers.** The network and the scripts read them in two ways. `http://2130706433/` was this computer for one and a stranger for the other, and a link to `bücher.example` led to a path on the page's own server. Now one function does it for both. Addresses always show Punycode, so letters of another alphabet can't pose as a known name.
+
+**Regular expressions.** A dear pattern ended with an error after 300 million steps. Now, after the first million, the matching remembers which choices have failed at which place, and doesn't try them again. That is right only when the past of a choice doesn't matter, so not with references to groups, inside of counted loops or inside of lookarounds. `^(a+)+$` on 3,000 letters gets its answer instead of an error. 60,000 random patterns give the same answers with the memory and without. Sources: Davis, Servant and Lee, *Using Selective Memoization to Defeat Regular Expression Denial of Service* (IEEE S&P 2021); Barrière and Pit-Claudel, *Linear Matching of JavaScript Regexes* (PLDI 2024).
+
+**Looked at and found sound:** HTTP/2 against floods and broken frames, HPACK, limits of unpacked data, CORS, names of downloads, files of the profile (rights, saving in one move, a lock between windows).
+
+**What a page can nest, part two.** Section 126 left more ways to end or hang the whole program, each a few lines long. A screenshot of the page, program start included, stopped after 30 s:
+
+| Page | Before | Now |
+|---|---:|---:|
+| 50,000 elements put into one another by a script | stack overflow, the program ends | 0.4 s |
+| `:has(` 50,000 times | over 30 s | 2.2 s |
+| `columns: 2` in 100 levels: every container tries several heights, and lays out all inside it for each | over 30 s | 0.6 s |
+| 60 variables, each `var(--next, var(--next))`, and the last one missing | over 30 s | 1.8 s |
+| 60 variables, each using the next one three times | 8.9 s | 0.3 s |
+| `var(--a,` 50,000 times | over 30 s | 0.5 s |
+| One tag with 100,000 attributes: each name was compared with all before it | over 30 s | 3.8 s |
+
+- An element inside of more than 640 others has no boxes. The HTML parser stops at 512, so only scripts and XHTML get that far. Firefox has a limit of the same kind (`MAX_REFLOW_DEPTH`). The deepest page allowed needs 2 to 4 MB of stack in 26 kinds of boxes, and a little over 4 in one; the window has 8. The linker is told to give as much on Windows too, where the default is 1 (not tried there).
+- Columns inside of four other columns aren't divided. This is less than other browsers do.
+- The value of a variable is remembered while the others are looked for, and all values of one element that are put together from others may have 16 MB.
+
+**The window**
+
+- A page could make the history of its tab grow for ever with `pushState`, and push everybody else out of the 10,000 places of the browser's history. A tab keeps 50 steps, as in Chrome, and one server gets at most a quarter of the places.
+- The name of a server too long for the tab or for a question lost its end, which is the part that tells whose it is. Now it loses its beginning.
+- A page that takes the whole screen could draw a browser with any address on it. It is named there for 4 seconds, and can't take that away.
 
 ## Do zbadania
 

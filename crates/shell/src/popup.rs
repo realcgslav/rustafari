@@ -148,16 +148,23 @@ impl Browser {
         let Some(p) = &self.popup else { return false };
         let (next, n) = (p.at.map_or(0, |a| a + 1), p.count);
         let free = |i: &usize| p.free(*i);
+        let menu = matches!(p.kind, Kind::Menu(_));
         let back = 0..p.at.unwrap_or(0);
         let to = match key {
             Key::Down => (next..n).find(free),
             Key::Up => back.rev().find(free),
             Key::PageDown => (next..n).filter(free).take(10).last(),
             Key::PageUp => back.rev().filter(free).take(10).last(),
-            Key::Home if p.is_select() => (0..n).find(free),
-            Key::End if p.is_select() => (0..n).rev().find(free),
+            Key::Home if p.is_select() || menu => (0..n).find(free),
+            Key::End if p.is_select() || menu => (0..n).rev().find(free),
             _ => return false,
         };
+        // A menu is short, so its end leads back to its beginning.
+        let to = to.or_else(|| match key {
+            Key::Down if menu => (0..n).find(free),
+            Key::Up if menu => (0..n).rev().find(free),
+            _ => None,
+        });
         match to {
             None => {}
             to => self.point_at(to),
