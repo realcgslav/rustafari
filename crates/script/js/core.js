@@ -19,8 +19,9 @@
     toString() { return this.#message ? `${this.#name}: ${this.#message}` : this.#name; }
   }
   Object.setPrototypeOf(DOMException.prototype, Error.prototype);
-  for (const [name, code] of Object.entries(codes)) {
-    const key = name.replace(/Error$/, '').replace(/URL/, 'Url').replace(/[A-Z]/g, (c) => '_' + c).toUpperCase().slice(1) + '_ERR';
+  // The last three have a number, but no exception has had their name for years.
+  for (const [name, code] of [...Object.entries(codes), ['DomstringSizeError', 2], ['NoDataAllowedError', 6], ['ValidationError', 16]]) {
+    const key = name.replace(/Error$/, '').replace(/URL/, 'Url').replace('InUse', 'Inuse').replace(/[A-Z]/g, (c) => '_' + c).toUpperCase().slice(1) + '_ERR';
     for (const o of [DOMException, DOMException.prototype]) Object.defineProperty(o, key, { value: code, enumerable: true });
   }
 
@@ -92,6 +93,8 @@
 
   // --- MutationObserver ---
   class MutationRecord { constructor() { throw new TypeError('Illegal constructor'); } }
+  // The engine writes the values, see `RECORD` in mutate.rs.
+  $.attributes(MutationRecord, 'type target addedNodes removedNodes previousSibling nextSibling attributeName attributeNamespace oldValue');
   class MutationObserver {
     #callback;
     constructor(callback) {

@@ -13,7 +13,7 @@
   if (!window.document) openBlobs();
 
   class Worker extends EventTarget {
-    constructor(url, o) {
+    constructor(url, o = undefined) {
       if (!arguments.length) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
       url = `${url}`;
       const type = o?.type === undefined ? 'classic' : `${o.type}`, name = o?.name === undefined ? '' : `${o.name}`;
@@ -31,6 +31,25 @@
     terminate() { $.workerStop(this); }
   }
   $.handlers(Worker.prototype, 'message messageerror error');
+
+  class SharedWorker extends EventTarget {
+    #port;
+    constructor(url, o = undefined) {
+      if (!arguments.length) throw new TypeError("Failed to construct 'SharedWorker': 1 argument required, but only 0 present.");
+      url = `${url}`;
+      if (typeof o !== 'object') o = { name: o };
+      o ??= {};
+      const type = o.type === undefined ? 'classic' : `${o.type}`, name = o.name === undefined ? '' : `${o.name}`;
+      if (type !== 'classic' && type !== 'module') throw new TypeError(`Failed to construct 'SharedWorker': The provided value '${type}' is not a valid enum value of type WorkerType.`);
+      super();
+      const p = $.url(url, $.baseURL());
+      if (!p) throw err(`Failed to construct 'SharedWorker': '${url}' is not a valid URL.`, 'SyntaxError');
+      openBlobs();
+      $.worker(this, p[0], name, type === 'module', this.#port = $.use('newPort')());
+    }
+    get port() { return this.#port; }
+  }
+  $.handlers(SharedWorker.prototype, 'error');
 
   const only = (key) => { if (key !== $) throw new TypeError('Illegal constructor'); };
   class WorkerLocation {
@@ -52,7 +71,7 @@
     readAsBinaryString(b) { return atob($.use('base64')($.use('blobBytes')(b))); }
   }
 
-  const loadModule = (url) => { import(url).then($.workerReady, (e) => { $.report(e); $.workerReady(); }); };
-  $.brand(Worker, WorkerLocation, WorkerNavigator, FileReaderSync);
-  return { Worker, WorkerLocation, WorkerNavigator, FileReaderSync, workerLocation: new WorkerLocation($), workerNavigator: new WorkerNavigator($), loadModule };
+  const loadModule = (url) => { import(url).then(() => $.workerReady(true), (e) => $.workerReady(false, e)); };
+  $.brand(Worker, SharedWorker, WorkerLocation, WorkerNavigator, FileReaderSync);
+  return { Worker, SharedWorker, WorkerLocation, WorkerNavigator, FileReaderSync, workerLocation: new WorkerLocation($), workerNavigator: new WorkerNavigator($), loadModule };
 })
