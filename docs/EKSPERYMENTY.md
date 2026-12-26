@@ -3636,6 +3636,8 @@ A page with 462 questions was asked in Chromium and here. 327 answers were diffe
 and each layout made the whole scene again: 89% of the samples, a third of them in outlines of letters. But the answer doesn't come from the scene. Now a layout
 forced by a script only marks the drawing as changed, and it is made once, when a frame or the pointer needs it. A drawing with an animation or a transition
 from CSS is still made at once, because the start of a transition is found there.
+A script that asks about motion, as `getAnimations` does, has it made too. That was missing at first: an animation in a drawing nobody had made yet
+didn't exist, the script got an empty list, and two reference tests of `clip-path` waited for a frame that never came.
 
 | ms, the best of three rounds in turns, on a busy computer | before | after | Chromium |
 |---|---|---|---|

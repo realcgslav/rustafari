@@ -1432,6 +1432,10 @@ impl Host for Stage {
     }
     fn flush(&mut self) {
         self.0.fresh();
+        // Parts of a drawing have no motion before their styles are computed, and a new drawing may have been put off.
+        if let (Some(fonts), Some(loader)) = (self.0.fonts.clone(), self.0.nest().map(|n| n.loader.clone())) {
+            self.0.draw_late(&fonts, Some(&loader));
+        }
     }
 
     fn position(&mut self, n: NodeId) -> Option<(Position, bool)> {
