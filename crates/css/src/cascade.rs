@@ -1726,7 +1726,8 @@ pub fn defined(sheets: &[Rc<Sheet>], kind: Kind, viewport: (f32, f32)) -> Vec<(&
 
 fn layer_ranks(sheets: &[Rc<Sheet>]) -> Vec<Vec<u32>> {
     let sorted = layer_names(sheets);
-    let rank = |n: String| sorted.iter().position(|s| *s == n).unwrap() as u32;
+    let ranks: FastMap<&str, u32> = sorted.iter().zip(0..).map(|(n, i)| (&**n, i)).collect();
+    let rank = |n: String| ranks[&*n];
     sheets.iter().map(|s| s.layers.iter().map(|l| rank(layer_name(s, l))).collect()).collect()
 }
 
@@ -1737,28 +1738,21 @@ fn layer_name(s: &Rc<Sheet>, layer: &str) -> String {
 
 /// All layers of the sheets, from the weakest.
 fn layer_names(sheets: &[Rc<Sheet>]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+    let mut names: FastMap<String, usize> = FastMap::default();
     for s in sheets {
         for l in &s.layers {
             let l = layer_name(s, l);
             for (i, _) in l.match_indices('.').chain([(l.len(), "")]) {
-                if !names.iter().any(|n| *n == l[..i]) {
-                    names.push(l[..i].to_owned());
+                let next = names.len();
+                if !names.contains_key(&l[..i]) {
+                    names.insert(l[..i].to_owned(), next);
                 }
             }
         }
     }
-    let key = |n: &str| -> Vec<usize> {
-        let mut k: Vec<usize> = n
-            .match_indices('.')
-            .chain([(n.len(), "")])
-            .map(|(i, _)| names.iter().position(|m| *m == n[..i]).unwrap())
-            .collect();
-        k.push(usize::MAX);
-        k
-    };
-    let mut sorted = names.clone();
-    sorted.sort_by_key(|n| key(n));
+    let key = |n: &String| -> Vec<usize> { n.match_indices('.').chain([(n.len(), "")]).map(|(i, _)| names[&n[..i]]).chain([usize::MAX]).collect() };
+    let mut sorted: Vec<String> = names.keys().cloned().collect();
+    sorted.sort_by_cached_key(key);
     sorted
 }
 

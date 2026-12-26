@@ -7,6 +7,9 @@
 /// relokacji przy starcie i zajmowałaby prywatną pamięć każdego procesu.
 static ENTITIES: &str = include_str!("entities.bin");
 
+/// Up to so many attributes a name is looked for one by one.
+const MANY: usize = 32;
+
 #[derive(Debug, Clone, Default)]
 pub struct Tag {
     pub name: String,
@@ -234,6 +237,7 @@ impl Tokenizer {
     fn tag(&mut self) -> Option<Tag> {
         let name = no_nul(self.take_until(ends_name)).to_ascii_lowercase();
         let mut tag = Tag { name, ..Tag::default() };
+        let mut seen = std::collections::HashSet::new();
         loop {
             self.skip_ws();
             match self.peek()? {
@@ -271,7 +275,16 @@ impl Tokenizer {
                     _ => decode(self.take_until(|b| is_ws(b) || b == b'>'), true),
                 };
             }
-            if tag.attr(&name).is_none() {
+            // Among many names one is found by its hash, or a hundred thousand of them would take half a minute.
+            let new = if tag.attrs.len() < MANY {
+                tag.attr(&name).is_none()
+            } else {
+                if seen.is_empty() {
+                    seen.extend(tag.attrs.iter().map(|a| a.0.clone()));
+                }
+                seen.insert(name.clone())
+            };
+            if new {
                 tag.attrs.push((name, no_nul(&value)));
             }
         }

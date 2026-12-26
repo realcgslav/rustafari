@@ -907,8 +907,8 @@ impl Vm {
         }
         self.check_limits()
     }
-    /// The rest of a safepoint: time, memory and interruption.
-    pub(crate) fn check_limits(&mut self) -> JsResult<()> {
+    /// The rest of a safepoint: time, memory and interruption. The host calls it between slow steps of a function of its own.
+    pub fn check_limits(&mut self) -> JsResult<()> {
         self.heap.fuel = self.heap.fuel.max(if self.gc_stress { 5 } else { FUEL });
         // The time the host takes for itself is not the script's fault.
         if let Some(began) = self.deadline.map(|_| Instant::now())

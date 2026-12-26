@@ -712,12 +712,10 @@ fn pseudo_class(name: &str, args: Option<&str>, parent: Option<&Rc<[Selector]>>)
         "is" | "-webkit-any" | "matches" => non_empty(parse_forgiving(args, parent)),
         // `:where()` ma zerową wagę: rozpoznajemy ją po wyzerowanych selektorach.
         "where" => non_empty(parse_forgiving(args, parent).iter().map(|s| Selector { specificity: 0, ..s.clone() }).collect()),
-        "has" => Simple::Has(
-            split(args)
-                .into_iter()
-                .map(|s| parse_relative(s.trim(), parent).map(|(c, s, _)| (c.unwrap_or(Comb::Descendant), s)))
-                .collect::<Option<_>>()?,
-        ),
+        "has" => Simple::Has(within(|| {
+            let one = |s: &str| parse_relative(s.trim(), parent).map(|(c, s, _)| (c.unwrap_or(Comb::Descendant), s));
+            split(args).into_iter().map(one).collect()
+        })?),
         "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
             let of_type = name.ends_with("type");
             let mut l = Lexer::new(args);

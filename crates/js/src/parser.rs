@@ -127,6 +127,8 @@ pub struct Parser<'a> {
     big_scopes: FxMap<(u32, PropKey), u32>,
     ctx: Ctx,
     labels: Vec<(PropKey, bool)>,
+    /// From where to where several labels stand in a row, and whether there is a loop behind them.
+    row: (usize, usize, bool),
     /// Miejsce konstrukcji dozwolonej tylko we wzorcu, np. `{a = 1}`.
     cover_err: u32,
     /// Ostatnie `yield`/`await`, zabronione w parametrach strzałki.
@@ -187,6 +189,7 @@ impl<'a> Parser<'a> {
             big_scopes: FxMap::default(),
             ctx: Ctx::default(),
             labels: Vec::new(),
+            row: (0, 0, false),
             cover_err: NO_POS,
             last_await: 0,
             await_name: 0,
@@ -2869,13 +2872,16 @@ impl<'a> Parser<'a> {
         }
         // Etykieta pętli może stać za innymi etykietami.
         let mut is_loop = matches!(self.tok.kind, Tok::For | Tok::While | Tok::Do);
-        if self.tok.kind == Tok::Ident {
+        if (self.row.0..self.row.1).contains(&self.lx.pos) {
+            is_loop = self.row.2;
+        } else if self.tok.kind == Tok::Ident {
             let (p, t, e) = (self.lx.pos, self.tok, self.prev_end);
             while self.tok.kind == Tok::Ident && self.peek().kind == Tok::Colon {
                 self.advance()?;
                 self.advance()?;
             }
             is_loop = matches!(self.tok.kind, Tok::For | Tok::While | Tok::Do);
+            self.row = (p, self.lx.pos, is_loop);
             self.lx.pos = p;
             self.tok = t;
             self.prev_end = e;
