@@ -728,10 +728,17 @@ impl Vm {
     pub(crate) fn indirect_eval(&mut self, src: Value) -> JsResult {
         let Some(s) = src.as_str() else { return Ok(src) };
         let bytes: Rc<[u8]> = self.heap.flat(s).to_wtf8().into();
+        let t = self.compile_eval(bytes)?;
+        self.run_eval(t)
+    }
+    /// Code of a global `eval`, ready to run.
+    pub(crate) fn compile_eval(&mut self, src: Rc<[u8]>) -> JsResult<code::Template> {
         let ctx = Ctx::default();
         let opt = Options { module: false, eval: true, ctx, private_names: &[], stack_limit: self.stack_limit };
         let outer = compiler::Outer { scope: None, ctx, eval: true };
-        let (t, _) = self.compile_source(bytes, "eval", opt, Some(outer))?;
+        Ok(self.compile_source(src, "eval", opt, Some(outer))?.0)
+    }
+    pub(crate) fn run_eval(&mut self, t: code::Template) -> JsResult {
         let f = self.program_closure(t, heap::NONE, ObjId::NONE);
         let this = Value::obj(self.global());
         self.call(Value::obj(f), this, &[])

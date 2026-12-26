@@ -487,7 +487,7 @@ fn assign_plain(vm: &mut Vm, to: ObjId, from: ObjId) -> bool {
         let Some(&(key, _)) = vm.heap.fields(from).and_then(|f| f.get(i)) else { return false };
         let v = vm.heap.objs[from.0].slots[i];
         // What was written so far is written again by the ordinary way, with the same values.
-        if !vm.quick_set(to, key, v) {
+        if !vm.heap.quick_set(to, key, v) {
             return false;
         }
     }
