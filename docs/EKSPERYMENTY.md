@@ -3178,7 +3178,101 @@ With that, gazeta.pl in seven rides at normal priority: longest wait for the whe
 
 **What is left.** Wikipedia's long article lays itself out again while it scrolls, about 45 ms each time, 92 times in half a minute. On a busy computer the collector's cost is measured by the clock on the wall, so it comes more rarely than it could. The holes in the tables of objects stay as they are.
 
-## 132. The first page of a long PDF before the rest
+## 132. Ten pages from around the world, next to Chromium
+
+A shop, a map, a drawing editor, a WordPress blog, two sites with documentation, the weather, a news site with a live blog, a booking site, a forum. Same size of window in both browsers; the computer was busy (load 25), so this section counts instructions, not seconds, unless it says otherwise.
+
+**Stack Overflow is a bot check, not a slow page.** One traced load: 403 for the document, about 20 s of the check's own scripts on the main thread (tasks of 9.0, 6.8, 2.4 and 1.6 s), then the document again, by then with 429, because we had loaded it some 16 times that day. We stopped there and leave it alone. Whether the check looks at `Sec-Fetch-*` stays unknown. Local copies of pages answer the other question: the build with section 124 costs the same as the one before it (Wikipedia 2245 and 2245 M instructions, MDN 332 and 332, Hacker News 130 and 130), and a made-up page with 520 requests costs 2% more, about 30 thousand instructions a request.
+
+**Airbnb could not be used**: tasks of 5 to 18 s, still busy after 80 s, only grey boxes. Three causes, none of them the site's own:
+
+- *Rules under one class.* Its rules look like `.dir.atm_1k_y6tde7`, and every element has the class `dir`. The index filed a rule under its first class, so every element was tested against all of them. A rule now goes under the class with the fewest rules so far. 87% of the time was in matching; `load` came after 4.0 s instead of 23.8 s.
+- *A filter that was full.* The filter of names above an element had 512 bits. With tens of classes on every element it let 30% of the tested selectors through; with 4096 bits, 13%. Other pages: Wikipedia 2245 → 2210 M instructions, MDN 331 → 333, Hacker News 130 → 131.
+- *`:has()` asked by every ancestor.* `.x :has(.wrapper > *)` has no other condition on the element, so after a change each of some 30 ancestors searched everything inside it. One search from the topmost of them now answers for all. This part of a layout went from 32% to 5%.
+
+What stays: opening the calendar still cost about 10 thousand million instructions before the third fix, most of it in the page's own scripts, and it hasn't been counted alone since.
+
+**Pictures.** `sizes="auto"`, which WordPress gives to lazy pictures, was ignored, so a place of 254 pixels got a file of 1536. The file is now chosen when the picture comes near the window and its place is known. The front page of wordpress.org/news fetches 139 KB of pictures instead of 675 KB. `currentSrc` told the `src` whatever was shown, and `naturalWidth` ignored the density.
+
+**Frames for nothing.** `getComputedStyle` on an element inside `display: none` started its CSS animation, and the page then drew 59 frames a second for ever. The quick path knew this rule, the other one didn't.
+
+**Text beside an inline element with a block inside.** `AAAA<a>bbbb<div>x</div>cccc</a>DDDD` broke the line before `bbbb` and after `cccc`. Only a split element inside another split one shared its lines. Now any does, also underlined and with `position: relative`. An absolutely positioned child of such an element can still lie elsewhere than in Chrome.
+
+**A closed `<details>` showed its bare text**, and any `display` from the page brought back the rest, because it was a rule of the style sheet. It is now a matter of the tree.
+
+**Boxes looked up by their number.** Once parts of a split element could lie outside its container, "the last box of an element is its own" stopped being true after a partial layout, and `getBoundingClientRect` told the size of a part. Two tests with random changes caught it.
+
+A forum thread on Discourse: the same height as in Chromium, 228 MB (PSS) for the whole program against 578 MB for all of Chromium's processes, 0 frames a second at rest.
+
+Smaller: form controls name `Arial`, `performance.navigation` has its interface.
+
+**Left out on purpose:** `OffscreenCanvas` in workers. WordPress uses it to test for emoji. Without the system's fonts in the worker the answer would be a false "no", and a download of replacements; with them every visit would load the fonts twice.
+
+**Broken in WPT:** `white-space-trim-block-in-inline`. We don't have `white-space-trim`; the test passed only because of the wrong line break.
+
+**Wrong tracks.** yr.no never finished loading, which looked like our fault, since two older builds loaded it. It was one tracker's server that had just stopped answering; minutes later the older builds waited too. A freehand line in Excalidraw ended before the pointer did; in Chrome it ends at the same pixel. Differences in `currentSrc` on the Guardian were pictures that Chrome had not loaded yet.
+
+**A page that couldn't stop its own worker.** Messages nobody has taken count as the sender's memory. A page that flooded a worker
+was interrupted at its limit of 512 MB, and because the messages still lay there, so was its next script, even one that only wanted to
+call `terminate()`. Whether that happened depended on how fast the worker took them: `greedy_workers` failed 2 times out of 6 on one
+tree and 0 out of 4 on another. Now `postMessage` throws a `DataCloneError` once 256 MB are waiting, and `terminate()` throws the
+messages away itself. The test takes 3 s instead of 49 and passed 20 times out of 20.
+
+## 133. Changes that can't get out of their element
+
+A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although the field is a fixed box and nothing around it can tell what is written there. A script that moved a hidden element of its own (`div.imeselector`, several times per letter) cost as much.
+
+**What others tripped over.** Chromium and WebKit decide by the style of an element whether a change stops at it ("relayout boundary"), and had to take cases back one by one: widths in percent that a shrinking ancestor reads from the content ([Chromium](https://codereview.chromium.org/2643703002), [WebKit](https://lists.webkit.org/pipermail/webkit-changes/2022-November/278956.html), whose fix was itself [reverted](https://lists.webkit.org/pipermail/webkit-changes/2022-December/279685.html) because pages loaded slower), heights in percent that turn into `auto`, [baselines](https://bugs.webkit.org/show_bug.cgi?id=288421), [lines](https://bugs.webkit.org/show_bug.cgi?id=290359). About Servo nothing was found.
+
+**Here the style only proposes, and the result decides.** `layout/src/local.rs` takes boxes out of the flow, text fields, and boxes of a fixed size with a context of their own. It lays out the inside, then compares what the surroundings read from it: both baselines and the height of the text. When they differ, the page goes the usual way. So it does with columns, vertical text, anchors, first letters and clamped lines. The plan of the display list is mended for that box too, and a page that shrinks because of it gets a new plan. A change of the list alone no longer makes a new plan either, unless something that moves has changed its style meanwhile: commands are filled into the old one.
+
+"War" and then "sza" typed in the search on "Polska", five pairs in turns, `pomiar`, load average 6 to 11, against main with 117 in it; median and largest layout in ms:
+
+| | before | after |
+|---|---:|---:|
+| a letter in the field | 58.1 (112) | 6.3 (9) |
+| styles only | 40.9 (64) | 2.3 (61) |
+| suggestions coming and changing, and mixed changes | 48.4 (92) | 14.1 (49) |
+| list only, about once in a run | 27.7 (29) | 21.1 (26) |
+| all layouts from the first letter on, median of the sums | 1449 | 360 |
+
+Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The two are not quite the same work: our figures include the plan of the list, and Chromium's are its counters of layout and style. What we have left per letter is mostly walks over all boxes to find a few. The menu that appears still takes the usual way, up to 49 ms, because the element around it gets a new child.
+
+**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The first searches, with 3,600 documents, were not enough (see below). The last ones, on the final code, are at the end of this section. On the way there were, among others:
+
+- `display: none` taken for a new colour. The quick way for colours put the old `display` into the new style before comparing, so a menu that closed stayed open. That was possible before on pages with vertical text; the new code would have brought it to all pages.
+- A `::first-letter` that goes away leaves no trace in the new style.
+- An element with `display: contents` has no box, but what it generates does.
+- Lines between columns get their colour from the layout, so a new `currentColor` didn't reach them. WPT found this one (two tests), not the random changes: they didn't compare those colours, and now they do.
+- A block with `text-box: trim-both` cuts the last line even deep inside an element of a fixed size. It showed only in the last search, once in 900 documents.
+- `<img style="display: contents">` and controls were still drawn. By the specification nothing is left of them.
+
+A search on other seeds, run before the merge, still found two differences, so 3,600 documents were too few:
+
+- Two changes at once, one of which stayed in its element while the other turned out to need the whole page. The first was then already in the tree, the new tree came out equal to it, and equal means that only colours are to be repainted. What had changed was never painted. It depended on the random order of a set, so the same seed failed in 25 of 60 runs. The order is now fixed, and a tree changed halfway counts as different.
+- An element that moved into a `@container` kept the old styles inside. That was the test, on main too: it said of the moved element that what is in it stays as it was, while the browser has always looked at all of it again. The browser's own test now has such a move.
+
+While these were checked, a third one turned up, once in about 10,000 documents: an element whose `::after` appeared was taken for one that already had it, because a child with `display: contents` had the same one, and what such a child generates lies in the parent's box.
+
+Wider and wider searches followed, with tens of thousands of documents. Most of what they found was on main too, and section 128 lists it. Two more came with this work. A `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
+
+The other was a `<body>` with `position: absolute`. It counted as an element that nothing around can look into, but the page takes its background and scrolling from it, so a new background stayed inside. Now `<html>` and `<body>` are never such elements.
+
+The pixel test used to compare the list only after a change inside an element. Now it does so after changes of colours alone too, and that showed a fault that main has too: a `<body>` that got its first background between the plan of the list and its commands left the page white.
+
+**The first whole layout** of the same article (saved without scripts and pictures, loaded four times): 12.71 to 12.84 billion instructions before, 11.13 to 11.14 after, for the whole program, so 12.5 % fewer.
+
+- Of 1.13 million rules tried, 845,000 were turned down because of the ancestors, with the same answer for each of the siblings. Mostly rules without names, like `.wikiflex > *`. A long list is now sifted once per parent.
+- Quick conditions of a selector go first: `a:not([role=button]):hover` asks for the mouse before the attribute.
+- A font remembers its glyphs for the characters below U+0250.
+
+Wall time wasn't fit for judging this: under the same load the medians of one program differed by a third between rounds, and the first of these steps once looked like 20 % when it was 2 to 3.
+
+**The last searches, on the final code.** 6,000 seeds compared by pixels (51000000 to 51005999) and 6,000 compared by layout, with three documents to a seed (52000000 to 52005999): no difference and no hang. The round before it, on almost the same code, had other seeds, as many of them, and was clean too. The round before that still had three faults in 12,000 seeds, so a clean round means rare, not none.
+
+**Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
+
+## NN. The first page of a long PDF before the rest
 
 A PDF keeps its table of what is where at the end, so a reader that waits for the whole file shows nothing until then.
 

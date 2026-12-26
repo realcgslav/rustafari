@@ -17,9 +17,11 @@ impl Tree {
     }
 
     /// Pudełko elementu. Tekst w polu formularza ma ten sam węzeł, ale jest treścią, a nie pudełkiem elementu.
-    /// Szukamy od końca, bo tam trafiają pudełka przeliczone później niż reszta.
+    /// The last one counts, because boxes worked out later than the rest go to the end. But the container of a split inline
+    /// element may stay from the old tree while its parts are new.
     pub fn box_of(&self, n: NodeId) -> Option<Id> {
-        self.boxes.iter().rposition(|b| b.node == Some(n) && !is_text(b))
+        let own = self.boxes.iter().enumerate().filter(|(_, b)| b.node == Some(n) && !is_text(b));
+        own.max_by_key(|(i, b)| (b.opened, *i)).map(|(i, _)| i)
     }
 
     /// Rodzic każdego pudełka. Korzeń i pudełka odcięte od drzewa wskazują na siebie.

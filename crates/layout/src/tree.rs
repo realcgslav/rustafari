@@ -314,12 +314,18 @@ pub struct Tree {
     pub margins: usize,
     /// Set when the last change didn't touch the layout: the boxes that only got a new look, with their previous styles.
     pub painted: Option<Vec<(Id, Rc<Style>)>>,
+    /// The boxes that were laid out anew by a change that stayed inside them. The rest of the tree is as it was.
+    pub anew: Vec<Id>,
+    /// A box that looks different from the outside than the boxes around it think.
+    pub(crate) torn: Option<Id>,
     /// What the next layout of the page may use again.
     pub(crate) notes: Notes,
     /// Czy na stronie jest pismo pionowe. Bez niego nie działa nic z modułu `turn`.
     pub(crate) vertical: bool,
     /// Czy na stronie jest ruby albo `text-emphasis`. Bez nich nikt nie liczy wolnego miejsca między wierszami.
     pub(crate) annotated: bool,
+    /// Elements with `display: contents`, now or before: what is in them has boxes, though they have none.
+    pub(crate) boxless: HashSet<NodeId>,
     /// Kierunek pisma całej strony.
     pub flow: Turn,
     /// Czy treść strony rośnie w lewo i w górę.
@@ -363,18 +369,21 @@ impl Tree {
         matches!(self.boxes[id].style.position, Position::Absolute | Position::Fixed) && !matches!(self.boxes[id].kind, Kind::Text(_) | Kind::Break)
     }
 
-    /// Pudełko `<body>`, jeśli jego tło i `overflow` mogą przejść na całą stronę.
+    /// The box of `<body>`, when its background and `overflow` can go over to the whole page.
     pub fn body(&self) -> Option<Id> {
+        let open = |i: &Id| !self.boxes[*i].style.rare.contain.any;
+        self.trunk().filter(open).filter(|_| open(&self.root))
+    }
+
+    /// The box of `<body>`.
+    pub(crate) fn trunk(&self) -> Option<Id> {
         let mut at = &self.boxes[self.root];
-        if at.style.rare.contain.any {
-            return None;
-        }
-        // Śródliniowe `<body>` leży w anonimowym pudełku wierszy.
+        // A `<body>` that is an inline element lies in an anonymous box of lines.
         loop {
             let c = at.children.iter().copied().find(|&c| self.boxes[c].node.is_some() || !self.boxes[c].children.is_empty())?;
             at = &self.boxes[c];
             if at.node.is_some() {
-                return (!at.style.rare.contain.any).then_some(c);
+                return Some(c);
             }
         }
     }
@@ -466,6 +475,7 @@ pub struct Builder<'a> {
     leads: Leads,
     vertical: bool,
     annotated: bool,
+    boxless: HashSet<NodeId>,
     quotes: usize,
     counters: Vec<Counter>,
     /// Liczniki sprzed tego miejsca można czytać, ale zmiana zakłada nowy (`contain: style`).
@@ -518,7 +528,8 @@ struct Counter {
 pub struct Changes {
     /// Elements to look at again. The ones inside them come out as before.
     pub nodes: HashSet<NodeId>,
-    /// Elements to look at again with everything inside.
+    /// Elements to look at again with everything inside. Among them have to be those that came from another place, because
+    /// other rules can reach into them there.
     pub deep: HashSet<NodeId>,
     /// Whether only their styles could have changed, and not what is in them.
     pub looks: bool,
@@ -534,7 +545,7 @@ struct Kept<'a> {
 }
 
 impl Kept<'_> {
-    fn new<'a>(doc: &Document, tree: &Tree, changes: &'a Changes) -> Kept<'a> {
+    fn new<'a, 'b>(doc: &Document, old: impl Iterator<Item = (Id, &'b Box)>, changes: &'a Changes) -> Kept<'a> {
         let mut open: HashSet<NodeId> = HashSet::new();
         for &n in changes.nodes.iter().chain(&changes.deep) {
             // Above an element that is already there everything is.
@@ -542,7 +553,7 @@ impl Kept<'_> {
             path.take_while(|&n| open.insert(n)).for_each(drop);
         }
         let mut boxes = Vec::new();
-        for (i, b) in tree.boxes.iter().enumerate() {
+        for (i, b) in old {
             if let Some(n) = b.node.filter(|_| !matches!(b.kind, Kind::Text(_))) {
                 if n.index() >= boxes.len() {
                     boxes.resize(n.index() + 1, None);
@@ -562,22 +573,36 @@ impl Kept<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, natural: NaturalOf, changes: Option<&Changes>, most: usize, rest: Option<Rest>, aside: &mut Option<Tree>) -> Option<()> {
     let html = doc.children(NodeId::ROOT).find(|&n| doc.element_name(n).is_some())?;
-    let kept = changes.map(|c| Kept::new(doc, tree, c));
-    let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
-    let mut b = Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most, rest: None, behind: aside.is_none() };
+    let kept = changes.map(|c| Kept::new(doc, tree.boxes.iter().enumerate(), c));
+    let mut b = Builder::over(tree, doc, cascade, state, natural, kept);
+    (b.most, b.behind) = (most, aside.is_none());
     if let Some(r) = rest {
         b.rest = Some((aside.as_mut().unwrap_or(tree), r));
     }
     let mut out = Vec::new();
     b.child(html, None, &mut out);
-    let Builder { boxes, counts, odd, leads, vertical, annotated, .. } = b;
-    (tree.boxes, tree.counts, tree.odd, tree.leads, tree.vertical, tree.annotated) = (boxes, counts, odd, leads, vertical, annotated);
+    let made = b.made();
+    tree.take(made);
     let [root] = out[..] else { return None };
     tree.root = root;
     if tree.boxes[root].kind == Kind::Inline {
         tree.boxes[root].kind = Kind::Lines;
     }
     Some(())
+}
+
+/// Builds the box of `n` behind those already in the tree, to take the place of the box `was`.
+pub(crate) fn rebuild(tree: &mut Tree, ask: &mut crate::Ask, changes: &Changes, n: NodeId, parent: Option<&Rc<Style>>, was: Id) -> Option<Id> {
+    let inside = tree.descendants(was);
+    let kept = Kept::new(ask.doc, inside.into_iter().map(|i| (i, &tree.boxes[i])), changes);
+    let item = tree.boxes[was].item;
+    let mut b = Builder::over(tree, ask.doc, ask.cascade, ask.state, ask.natural, Some(kept));
+    b.item = item;
+    let mut out = Vec::new();
+    b.child(n, parent, &mut out);
+    let made = b.made();
+    tree.take(made);
+    if let [id] = out[..] { Some(id) } else { None }
 }
 
 fn hex(s: &str) -> Option<Color> {
@@ -588,6 +613,27 @@ fn hex(s: &str) -> Option<Color> {
 /// Przenosi wartość z klona stylu, gdy trzeba zmienić pojedyncze pole.
 pub(crate) fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
     if style.display == display { style.clone() } else { Rc::new(Style { display, ..(**style).clone() }) }
+}
+
+/// What a builder leaves for the tree.
+type Made = (Vec<Box>, HashMap<Id, Vec<(Rc<str>, i32)>>, Odd, Leads, bool, bool, HashSet<NodeId>);
+
+impl Tree {
+    fn take(&mut self, made: Made) {
+        (self.boxes, self.counts, self.odd, self.leads, self.vertical, self.annotated, self.boxless) = made;
+    }
+}
+
+impl<'a> Builder<'a> {
+    /// Takes the boxes out of the tree and builds behind them.
+    fn over(tree: &mut Tree, doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, natural: NaturalOf<'a>, kept: Option<Kept<'a>>) -> Self {
+        let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
+        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
+    }
+
+    fn made(self) -> Made {
+        (self.boxes, self.counts, self.odd, self.leads, self.vertical, self.annotated, self.boxless)
+    }
 }
 
 impl Builder<'_> {
@@ -671,7 +717,7 @@ impl Builder<'_> {
             }
         } else {
             let doc = self.doc;
-            for c in doc.flat_children(n) {
+            for c in doc.flat_children(n).filter(|&c| !doc.is_folded(c)) {
                 if self.elements >= self.most {
                     break;
                 }
@@ -753,7 +799,7 @@ impl Builder<'_> {
             return None;
         }
         let style = self.fitted(n, style.clone());
-        let style = if self.item { with_display(&style, blockify(style.display)) } else { style };
+        let style = self.placed(&style);
         (Rc::ptr_eq(&style, &b.style) || style == b.style).then_some(id)
     }
 
@@ -870,7 +916,7 @@ impl Builder<'_> {
             });
         }
         let first = out.len();
-        self.container(None, style.clone(), children, out);
+        self.container(None, self.placed(&style), children, out);
         if let (Some(m), Some(&id)) = (marker, out.get(first)) {
             self.mark(id, Some(m), &style);
         }
@@ -924,7 +970,10 @@ impl Builder<'_> {
 
     fn element(&mut self, n: NodeId, style: Rc<Style>, out: &mut Vec<Id>) {
         let d = self.doc;
-        if style.display == Display::None {
+        // Without a box there is nothing left of a picture or a control, so for them `contents` means `none`.
+        let hollow = |t| matches!(t, "br" | "wbr" | "meter" | "progress" | "canvas" | "embed" | "object" | "audio" | "iframe" | "img" | "video" | "input" | "textarea" | "select");
+        let hollow = || if d.ns(n) == Some(Ns::Html) { d.tag(n).is_some_and(hollow) } else { d.ns(n) == Some(Ns::Svg) };
+        if style.display == Display::None || style.display == Display::Contents && hollow() {
             return;
         }
         let style = self.fitted(n, style);
@@ -967,6 +1016,7 @@ impl Builder<'_> {
             return;
         }
         if style.display == Display::Contents {
+            self.boxless.insert(n);
             let children = self.children_of(n, &style);
             out.extend(children);
             return;
@@ -985,7 +1035,7 @@ impl Builder<'_> {
             out.push(id);
         }
         let first = out.len();
-        self.container(Some(n), style.clone(), children, out);
+        self.container(Some(n), self.placed(&style), children, out);
         let Some(&id) = out.get(first) else { return };
         self.mark(id, marker, &style);
         self.boxes[id].widget = self.widget(n, tag);
@@ -1382,6 +1432,11 @@ impl Builder<'_> {
         s.into()
     }
 
+    /// The style with `display` as the place allows it: an item of a flex or grid container is a block, not a part of a table or a line.
+    fn placed(&self, style: &Rc<Style>) -> Rc<Style> {
+        if self.item { with_display(style, blockify(style.display)) } else { style.clone() }
+    }
+
     /// Tworzy pudełko o rodzaju wynikającym z `display` i porządkuje jego dzieci.
     fn container(&mut self, node: Option<NodeId>, style: Rc<Style>, children: Vec<Id>, out: &mut Vec<Id>) {
         let span = |a| node.and_then(|n| self.doc.attr(n, a)).and_then(|v| v.trim().parse().ok()).unwrap_or(1usize).clamp(1, 1000);
@@ -1496,15 +1551,12 @@ impl Builder<'_> {
         r
     }
 
-    /// Blok wewnątrz elementu śródliniowego (`<a><div>`) dzieli go na części nad blokiem i pod nim.
-    /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
-    fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
-        let s = &**style;
-        // Skrajne części elementu rozciętego głębiej należą do tych samych wierszy co skrajne części tego.
+    /// The first and the last part of an inline element that a block splits belong to the same lines as what stands next to it.
+    fn join_ends(&mut self, children: Vec<Id>) -> Vec<Id> {
         let mut flat = Vec::new();
         for c in children {
             let r = &self.boxes[c].style;
-            let plain = r.position == Position::Static && r.opacity == 1.0 && r.decoration_line == 0 && r.rare.filter.is_none() && r.rare.blend == Blend::Normal && !r.rare.isolate;
+            let plain = matches!(r.position, Position::Static | Position::Relative) && r.opacity == 1.0 && r.rare.filter.is_none() && r.rare.blend == Blend::Normal && !r.rare.isolate;
             if !self.boxes[c].opened || !plain {
                 flat.push(c);
                 continue;
@@ -1513,11 +1565,42 @@ impl Builder<'_> {
             let line = |b: &Self, id: Option<&Id>| id.filter(|&&l| b.boxes[l].kind == Kind::Lines && b.boxes[l].node.is_none()).map_or_else(Vec::new, |&l| b.boxes[l].children.clone());
             let (before, after) = (line(self, kids.first()), line(self, kids.last().filter(|_| kids.len() > 1)));
             self.boxes[c].children = kids[!before.is_empty() as usize..kids.len() - !after.is_empty() as usize].to_vec();
+            // What the container did for them they have to do for themselves now.
+            let whole = self.boxes[c].style.clone();
+            if whole.position == Position::Relative || whole.decoration_line != 0 {
+                let node = self.boxes[c].node;
+                for &p in before.iter().chain(&after) {
+                    if self.boxes[p].kind != Kind::Inline || self.boxes[p].node != node {
+                        continue;
+                    }
+                    if whole.position == Position::Relative {
+                        // What is placed against the whole element stays with the whole.
+                        let kids = std::mem::take(&mut self.boxes[p].children);
+                        let placed = |b: &Self, k: Id| {
+                            let s = &b.boxes[k].style;
+                            s.position == Position::Absolute && [&s.top, &s.right, &s.bottom, &s.left].iter().any(|v| **v != Size::Auto) && b.boxes[k].node.is_some()
+                        };
+                        let (out, stay): (Vec<Id>, Vec<Id>) = kids.into_iter().partition(|&k| placed(self, k));
+                        self.boxes[p].children = stay;
+                        self.boxes[c].children.extend(out);
+                    }
+                    let s = Rc::make_mut(&mut self.boxes[p].style);
+                    (s.position, s.z_index) = (whole.position, whole.z_index);
+                    (s.decoration_line, s.decoration_color, s.decoration_style, s.decoration_thickness) = (whole.decoration_line, whole.decoration_color, whole.decoration_style, whole.decoration_thickness);
+                }
+            }
             flat.extend(before);
             flat.push(c);
             flat.extend(after);
         }
-        let children = flat;
+        flat
+    }
+
+    /// Blok wewnątrz elementu śródliniowego (`<a><div>`) dzieli go na części nad blokiem i pod nim.
+    /// Wspólny kontener przejmuje to, co działa na całość, a tło i krawędzie zostają przy częściach.
+    fn split_inline(&mut self, node: Option<NodeId>, style: &Rc<Style>, children: Vec<Id>) -> Id {
+        let s = &**style;
+        let children = self.join_ends(children);
         let mut whole = Style {
             position: s.position, z_index: s.z_index, opacity: s.opacity,
             // `justify-items` of the container concerns its own children, not blocks inside an inline element.
@@ -1621,7 +1704,11 @@ impl Builder<'_> {
             return;
         }
         let style = self.boxes[id].style.clone();
-        let children = std::mem::take(&mut self.boxes[id].children);
+        let mut children = std::mem::take(&mut self.boxes[id].children);
+        let beside = |t: &Tree, c: Id| t.boxes[c].opened || !t.in_flow_block(c) && t.is_inline_level(c) && !t.is_blank_text(c) && !t.is_out_of_flow(c);
+        if children.iter().any(|&c| self.boxes[c].opened) && self.view(|t| children.iter().filter(|&&c| beside(t, c)).count() > 1) {
+            children = self.join_ends(children);
+        }
         let mut out = Vec::new();
         let mut run: Vec<Id> = Vec::new();
         for c in children.into_iter().map(Some).chain([None]) {
@@ -1673,7 +1760,6 @@ impl Builder<'_> {
                 if b.kind == Kind::Inline {
                     b.kind = Kind::Lines;
                 }
-                self.unpart(c);
                 if self.boxes[c].captioned {
                     // Kontener rozciąga i dzieli całe pudełko, a tabela je wypełnia.
                     let table = self.boxes[c].children.iter().copied().find(|&t| self.boxes[t].kind == Kind::Table);
@@ -1687,26 +1773,6 @@ impl Builder<'_> {
             }
         }
         out
-    }
-
-    /// Wiersz albo grupa wierszy jako element flex lub grid przestaje być częścią tabeli, a z nią pudełka, które ją uzupełniały.
-    fn unpart(&mut self, id: Id) {
-        if !matches!(self.boxes[id].kind, Kind::Row | Kind::RowGroup) {
-            return;
-        }
-        self.boxes[id].kind = Kind::Block;
-        let kids = std::mem::take(&mut self.boxes[id].children);
-        for &k in &kids {
-            if self.boxes[k].node.is_none() && self.boxes[k].style.content.is_none() {
-                self.unpart(k);
-                if matches!(self.boxes[k].kind, Kind::Cell { .. }) {
-                    self.boxes[k].kind = Kind::Block;
-                }
-                self.boxes[k].style = with_display(&self.boxes[k].style, Display::Block);
-            }
-        }
-        let style = self.boxes[id].style.clone();
-        self.boxes[id].children = self.adopt_stray(&style, kids);
     }
 
     /// Uzupełnia brakujące poziomy tabeli, np. komórkę bez wiersza.
