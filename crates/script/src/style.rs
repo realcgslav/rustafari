@@ -47,7 +47,7 @@ table-layout text-align text-align-last text-anchor text-autospace text-combine-
 text-decoration-thickness text-emphasis text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-justify text-orientation text-overflow text-rendering text-shadow text-size-adjust text-transform \
 text-underline-offset text-underline-position text-wrap text-wrap-mode text-wrap-style top touch-action transform transform-box transform-origin transform-style transition transition-behavior \
 transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi unicode-range user-select vector-effect vertical-align view-transition-name visibility white-space \
-white-space-collapse widows width will-change word-break word-spacing word-wrap writing-mode x y z-index zoom \
+white-space-collapse white-space-trim widows width will-change word-break word-spacing word-wrap writing-mode x y z-index zoom \
 -webkit-appearance -webkit-background-clip -webkit-box-align -webkit-box-direction -webkit-box-flex -webkit-box-orient -webkit-box-pack -webkit-box-shadow -webkit-font-smoothing -webkit-line-clamp \
 -webkit-mask -webkit-mask-box-image -webkit-mask-image -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-tap-highlight-color -webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke \
 -webkit-text-stroke-color -webkit-text-stroke-width -webkit-transform -webkit-transform-origin -webkit-transition -webkit-animation -webkit-animation-name -webkit-user-select -webkit-user-drag \

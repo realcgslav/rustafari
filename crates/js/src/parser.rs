@@ -12,6 +12,7 @@ use crate::ast::*;
 use crate::atoms;
 use crate::heap::{FxMap, Heap};
 use crate::lexer::{Lexer, PResult, SyntaxError, Tok, Token, cook, is_strict_reserved, raw_text};
+use crate::string::View;
 use crate::value::PropKey;
 
 #[derive(Clone, Copy, Debug)]
@@ -1693,7 +1694,7 @@ impl<'a> Parser<'a> {
                     self.skip()?;
                     let idx = self.nested(|p| p.expression())?;
                     self.expect(Tok::RBracket)?;
-                    self.add(Node::Index { opt, obj: n, idx }, pos)
+                    self.index(opt, n, idx, pos)
                 }
                 Tok::LParen => {
                     let at = self.tok.start;
@@ -1726,7 +1727,22 @@ impl<'a> Parser<'a> {
             self.ast.scopes[s as usize].eval = true;
         }
     }
-    /// Nazwa po kropce.
+    /// `x[idx]`. A text known in advance is a name like the one after a dot, and only those have a cache. A text that can be a
+    /// number isn't one: typed arrays have nothing under `"-0"` or `"1.5"`, whatever their prototypes say.
+    fn index(&mut self, opt: bool, obj: NodeId, idx: NodeId, pos: u32) -> NodeId {
+        if let Node::Str { start, end } = self.ast.nodes[idx as usize] {
+            let s = cook(&self.lx.src[start as usize..end as usize]);
+            let v = s.view();
+            let number = v.len() > 0 && matches!(v.at(0), 0x2D | 0x30..=0x39) || matches!(v, View::L(b"NaN" | b"Infinity"));
+            if !number {
+                let id = self.heap.intern(v);
+                let name = self.heap.key_of(id);
+                return self.add(Node::Member { opt, obj, name }, pos);
+            }
+        }
+        self.add(Node::Index { opt, obj, idx }, pos)
+    }
+    /// The name after a dot.
     fn member(&mut self, obj: NodeId, opt: bool, pos: u32) -> PResult<NodeId> {
         let t = self.tok;
         if t.kind == Tok::PrivateName {
@@ -1828,7 +1844,7 @@ impl<'a> Parser<'a> {
                     self.skip()?;
                     let idx = self.nested(|p| p.expression())?;
                     self.expect(Tok::RBracket)?;
-                    self.add(Node::Index { opt: false, obj: callee, idx }, at)
+                    self.index(false, callee, idx, at)
                 }
                 Tok::Template => {
                     let tmpl = self.template(true)?;

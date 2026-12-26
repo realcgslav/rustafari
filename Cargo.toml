@@ -20,6 +20,7 @@ rf-js = { path = "crates/js" }
 rf-script = { path = "crates/script" }
 rf-media = { path = "crates/media" }
 rf-pdf = { path = "crates/pdf" }
+rf-wasm = { path = "crates/wasm" }
 rf-engine = { path = "crates/engine" }
 
 # Oddaje gotowy obraz systemowi okien bez GPU. Pomiar w docs/EKSPERYMENTY.md.

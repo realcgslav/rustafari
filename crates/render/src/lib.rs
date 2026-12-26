@@ -26,7 +26,7 @@ pub use data::{Numbers, path_data, points};
 pub use figure::{figure_path, outline};
 pub use film::{Film, Player, Rows, Still};
 pub use hit::Hit;
-pub use list::{Effects, IDENTITY, Item, List, Matrix, Tiles, arrange, mul, nth};
+pub use list::{Effects, IDENTITY, Item, List, Matrix, Tiles, arrange, mul, nth, roaming};
 pub use offset::motion;
 pub use space::{about, css_transform, flat, origin};
 pub use path::{Path, Point, Stroke, apply};

@@ -153,8 +153,12 @@ pub fn reference(b: &rf_layout::Box, area: &Rect) -> Rect {
 
 /// CSS transform of a box in the plane of the page. `area` is its border box.
 pub fn css_transform(tree: &Tree, id: Id, area: &Rect) -> Option<Matrix> {
+    transform_as(tree, id, &tree.boxes[id].style, area)
+}
+
+/// The same for a box that would have the style `s`.
+pub(crate) fn transform_as(tree: &Tree, id: Id, s: &Style, area: &Rect) -> Option<Matrix> {
     let b = &tree.boxes[id];
-    let s = &b.style;
     s.transformed().then(|| {
         let r = reference(b, area);
         about(origin(s, &r).unwrap_or(r.center()), &flat(s, &r, offset::of_box(tree, id, &r)))

@@ -165,8 +165,9 @@ impl Driver {
         let (mut times, mut empty) = (Vec::new(), 0);
         for _ in 0..frames {
             let start = Instant::now();
-            self.browser.tick(start);
+            // As in a window: whatever the reader did during the last frame, however long it took, comes before the clock.
             self.browser.wheel(0.0, dy, true);
+            self.browser.tick(start);
             self.show();
             times.push(start.elapsed().as_secs_f32() * 1000.0);
             empty += usize::from(self.browser.page().is_some_and(|p| p.missing()));
@@ -355,6 +356,7 @@ impl Driver {
             "right" => {
                 self.browser.moved(self.target(&words)?);
                 self.browser.press_right();
+                self.browser.release_right();
             }
             "fill" => self.browser.fill(rest != "off"),
             "dark" | "light" => self.browser.recolor(cmd == "dark"),

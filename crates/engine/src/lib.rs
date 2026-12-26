@@ -12,12 +12,14 @@ mod input;
 mod loader;
 mod lookahead;
 mod marks;
+mod menu;
 mod page;
 mod text;
 
 pub use download::{Download, State};
 pub use form::{accepts, urlencode};
 pub use input::{Act, Ask, FLING, Item, Key, Mods};
+pub use menu::Under;
 pub use loader::{Done, Event, Loader};
 pub use page::{ALL_MAY_START, Lent, Page, escape};
 pub use rf_css::style::Cursor;

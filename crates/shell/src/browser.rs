@@ -235,7 +235,7 @@ pub struct Browser {
     pub buttons: bool,
     /// What an empty tab shows: the logo and the address field, which moves here from the bar.
     start: Option<Overlay>,
-    find: Option<Overlay>,
+    pub(crate) find: Option<Overlay>,
     found: (usize, usize),
     query: String,
     status: Option<Overlay>,
@@ -305,6 +305,8 @@ pub struct Browser {
     /// The window can't be seen: it is minimized or completely covered.
     covered: bool,
     pub meanwhile: Meanwhile,
+    /// The page has taken the press of the right button.
+    righted: bool,
     /// The last press waits for the end of a script, and the keys after it with it.
     aimed: bool,
 }
@@ -481,6 +483,7 @@ impl Browser {
             covered: false,
             meanwhile: Meanwhile::default(),
             aimed: false,
+            righted: false,
         }
     }
 
@@ -587,7 +590,7 @@ impl Browser {
     }
 
     /// Does something with the current page that shows, and may run its scripts.
-    fn busy_seen<T>(&mut self, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+    pub(crate) fn busy_seen<T>(&mut self, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
         let out = self.busy(self.at, |p, _| f(p));
         self.stale[0] = true;
         out
@@ -1223,7 +1226,7 @@ impl Browser {
     }
 
     /// Does what the page in tab `i` asked for.
-    fn act(&mut self, i: usize, act: Option<Act>, background: bool) {
+    pub(crate) fn act(&mut self, i: usize, act: Option<Act>, background: bool) {
         if i == self.at {
             self.note = None;
         }
@@ -2060,35 +2063,53 @@ impl Browser {
         self.note = None;
         self.tip = (None, false);
         let (l, typing) = (self.layer(), self.focus == Focus::Field);
+        let ours = l != Layer::Page || self.tab().blank();
         let Some((p, at)) = self.target(l) else { return };
         let node = p.node_at(at);
         let id = node.and_then(|n| p.id_of(n)).unwrap_or_default().to_owned();
         let editable = node.is_some_and(|n| p.document().is_editable(n));
-        if editable {
+        if ours && editable {
             // A click puts the caret there, but keeps the text that is already selected.
             if !p.has_selection() {
                 self.press(false);
                 self.release(false);
                 self.last = None;
             }
-            return self.field_menu();
+            return self.field_menu(self.mouse);
         }
         match l {
             Layer::Bar if empty(Some(&*id).filter(|s| !s.is_empty())) => self.wants.push(Want::WindowMenu),
             Layer::Bar if id == "field" && !typing => {
                 self.enter_field();
-                self.field_menu();
+                self.field_menu(self.mouse);
             }
             Layer::Bar => {
                 if let Some(tab) = id.strip_prefix(['t', 'x']).and_then(|s| s.parse().ok()).or_else(|| Some(self.tab().id).filter(|_| id == "star")) {
-                    self.tab_menu(tab);
+                    self.tab_menu(tab, Some(self.mouse));
                 }
             }
-            Layer::Page if !self.tab().blank() => {
+            Layer::Page if !ours => {
                 self.set_focus(Focus::Page);
-                self.page_menu();
+                let mods = self.mods;
+                match self.reach(l, |p, at| p.press_right(at, mods)).flatten() {
+                    Some(under) => self.page_menu(under, self.mouse),
+                    None => self.righted = true,
+                }
+                self.stale[0] = true;
             }
             _ => {}
+        }
+    }
+
+    /// The release of the right button belongs to a page that has taken the press.
+    pub fn release_right(&mut self) {
+        if self.waits(Layer::Page) {
+            return self.redo(Browser::release_right);
+        }
+        if std::mem::take(&mut self.righted) {
+            let mods = self.mods;
+            self.reach(Layer::Page, |p, at| p.release_right(at, mods));
+            self.stale[0] = true;
         }
     }
 
@@ -2342,7 +2363,7 @@ impl Browser {
 
     /// Whether the key may be a shortcut of the browser, which doesn't wait for a page.
     fn is_shortcut(&self, key: &Key) -> bool {
-        self.mods.ctrl || self.mods.alt || matches!(key, Key::Text(t) if t.len() > 1 && t.starts_with('F'))
+        self.mods.ctrl || self.mods.alt || *key == Key::Menu || matches!(key, Key::Text(t) if t.len() > 1 && t.starts_with('F'))
     }
 
     /// The browser's shortcuts. They come first, so that a page can't take them over.
@@ -2396,6 +2417,8 @@ impl Browser {
             Key::Text(t) if t == "F6" => self.enter_field(),
             Key::Text(t) if t == "F3" => if self.find.is_some() { self.find_step(if shift { -1 } else { 1 }) } else { self.open_find() },
             Key::Text(t) if t == "F11" => self.wants.push(Want::Fullscreen),
+            Key::Menu => self.menu_by_key(),
+            Key::Text(t) if t == "F10" && shift => self.menu_by_key(),
             // Other function keys mean nothing, and they are not text.
             Key::Text(t) if t.len() > 1 && t.starts_with('F') => {}
             Key::Tab if ctrl && n > 1 => self.switch((self.at + if shift { n - 1 } else { 1 }) % n),

@@ -426,6 +426,51 @@ fn a_closed_details_shows_only_its_summary() {
     }
 }
 
+#[test]
+fn the_content_of_details_is_one_box() {
+    // Without a summary there is a label.
+    check("<details id=a>x</details>", &[("a", [0., 0., 800., 20.])]);
+    check("<details id=a open>x</details>", &[("a", [0., 0., 800., 40.])]);
+    // One item next to the summary, wherever the summary stands.
+    let flex = "<details open style='display:flex'><div id=p style='width:30px'>x</div><summary id=s style='width:50px'>x</summary><div id=q>x</div></details>";
+    check(flex, &[("s", [0., 0., 50., 40.]), ("p", [50., 0., 30., 20.]), ("q", [50., 20., 30., 20.])]);
+    // The page can give it a look, and show it although the element is closed.
+    let css = |css: &str| format!("<style>::details-content {{ {css} }}</style><details id=a><summary>x</summary><p id=p style='margin:0;width:1em'>x</p></details>");
+    check(&css("padding: 10px"), &[("a", [0., 0., 800., 40.])]);
+    check(&css("content-visibility: visible; font-size: 2em; line-height: 30px"), &[("a", [0., 0., 800., 50.]), ("p", [0., 20., 20., 30.])]);
+}
+
+#[test]
+fn white_space_trim() {
+    let texts = |html: &str| -> String {
+        let tree = page(html).1;
+        let mut owners: Vec<_> = tree.boxes.iter().flat_map(|b| &b.lines).flat_map(|l| &l.frags).filter_map(|f| if let Frag::Text { owner, .. } = f { Some(*owner) } else { None }).collect();
+        owners.dedup();
+        owners.iter().filter_map(|&o| if let Kind::Text(t) = &tree.boxes[o].kind { Some(&**t) } else { None }).collect()
+    };
+    let css = "<style>.b { white-space-trim: discard-before } .a { white-space-trim: discard-after } .i { white-space-trim: discard-inner } pre, .r { white-space: pre-wrap; white-space-trim: none }</style>";
+    for (html, want) in [
+        ("a <i class=b>b c</i> d", "ab c d"),
+        ("a <i class=a>b c</i> d", "a b cd"),
+        ("a <i class=i> b c </i> d", "a b c d"),
+        ("a <u></u><i class=b>b</i>", "ab"),
+        ("a <u style='padding:1px'></u><i class=b>b</i>", "a b"),
+        ("a<img src=x> <i class=b>b</i>", "ab"),
+        ("a <img src=x><i class=b>b</i>", "a b"),
+        ("<span class=r>a  </span><i class=b>b</i>", "a  b"),
+        ("<span class=r>[<i class=i>  b \n</i>]</span>", "[b]"),
+        // `white-space` resets it.
+        ("a <i class=b style='white-space: normal'>b</i>", "a b"),
+    ] {
+        assert_eq!(texts(&format!("{css}<div>{html}</div>")), want, "{html}");
+    }
+    // Of a block it takes whole lines, and leaves the indentation of the text.
+    for (inside, want) in [("  \n\n  a\nb  \n \n", "  a\nb  "), (" a ", " a "), ("<u> \n</u> \n a<u></u>\n", " a")] {
+        let html = format!("<div style='white-space:pre;white-space-trim:discard-inner'>{inside}</div>");
+        assert_eq!(texts(&html), want, "{inside:?}");
+    }
+}
+
 /// What stands next to a split inline element shares lines with its first and last part, whatever the element looks like.
 #[test]
 fn neighbours_of_a_split_inline_element_share_its_lines() {
