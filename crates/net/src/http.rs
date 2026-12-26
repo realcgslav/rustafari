@@ -400,7 +400,7 @@ pub(crate) fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-type Clearer = Box<dyn Fn(&str, Option<&str>) + Send + Sync>;
+type Clearer = Box<dyn Fn(&str, &str, Option<&str>) + Send + Sync>;
 
 /// Whether `Clear-Site-Data` names this kind of data.
 fn clears(headers: &Headers, kind: &str) -> bool {
@@ -430,9 +430,9 @@ impl Client {
         let _ = self.opened.set(Box::new(f));
     }
 
-    /// `f` empties the storage of an origin when its server asks for it: all of it, or only what it keeps within pages of
-    /// the given site. It works before anybody gets the answer. Only the first call counts.
-    pub fn on_clear(&self, f: impl Fn(&str, Option<&str>) + Send + Sync + 'static) {
+    /// `f` deletes what an origin has when its server asks for it: `storage`, or what was made out of its `cache`; all of
+    /// it, or only what it keeps within pages of the given site. It works before anybody gets the answer. Only the first call counts.
+    pub fn on_clear(&self, f: impl Fn(&str, &str, Option<&str>) + Send + Sync + 'static) {
         let _ = self.clearer.set(Box::new(f));
     }
 
@@ -636,8 +636,9 @@ impl Client {
     pub(crate) fn keep(&self, req: &Request, headers: &Headers) {
         if req.is_personal() && trusted(&req.url) {
             let origin = req.url.origin();
-            if clears(headers, "storage") && let Some(f) = self.clearer.get() {
-                f(&origin, req.askers().any(|u| !same_site(u, &req.url)).then(|| site(req.top()).1).as_deref());
+            if let Some(f) = self.clearer.get() {
+                let top = req.askers().any(|u| !same_site(u, &req.url)).then(|| site(req.top()).1);
+                ["storage", "cache"].iter().filter(|k| clears(headers, k)).for_each(|k| f(k, &origin, top.as_deref()));
             }
             if clears(headers, "cache") {
                 self.cache.lock().unwrap().clear(&site(req.top()).1, &origin);
@@ -1301,7 +1302,7 @@ pub(crate) mod tests {
         ]);
         let (c, seen) = (Client::default(), Arc::<Mutex<Vec<String>>>::default());
         let log = seen.clone();
-        c.on_clear(move |origin, top| log.lock().unwrap().push(format!("{origin} {top:?}")));
+        c.on_clear(move |kind, origin, top| log.lock().unwrap().push(format!("{kind} {origin} {top:?}")));
         let (own, far) = (url(port, "/"), Url::parse("https://b.pl/").unwrap());
         let send = |r: Request| c.send(r, &Cancel::default()).unwrap().body.to_vec();
         let part = |path| Request::part(url(port, path), &own);
@@ -1312,19 +1313,19 @@ pub(crate) mod tests {
             seen.lock().unwrap().join(", ")
         };
         let at = own.origin();
-        assert_eq!(told(part("/1")), format!("{at} None"));
+        assert_eq!(told(part("/1")), format!("storage {at} None"));
         assert_eq!(c.cookies_for(&part("/")), None);
         // Within a page of another site a server clears only what it keeps there.
-        assert_eq!(told(Request { credentials: Credentials::Include, ..Request::part(url(port, "/2"), &far) }), format!("{at} Some(\"b.pl\")"));
+        assert_eq!(told(Request { credentials: Credentials::Include, ..Request::part(url(port, "/2"), &far) }), format!("storage {at} Some(\"b.pl\")"));
         // A link from there opens the site itself.
-        assert_eq!(told(Request { from: Some(far.clone()), ..url(port, "/3").into() }), format!("{at} None"));
+        assert_eq!(told(Request { from: Some(far.clone()), ..url(port, "/3").into() }), format!("storage {at} None"));
         assert_eq!(told(part("/4")), "");
         // Nobody asked in the reader's name.
         assert_eq!(told(Request { credentials: Credentials::Omit, ..part("/5") }), "");
         assert_eq!(send(part("/kept")), b"old");
-        assert_eq!(told(part("/6")), "");
+        assert_eq!(told(part("/6")), format!("cache {at} None"));
         assert_eq!(send(part("/kept")), b"new");
-        assert_eq!(told(part("/7")), format!("{at} None"));
+        assert_eq!(told(part("/7")), format!("storage {at} None, cache {at} None"));
         assert_eq!(server.join().unwrap().len(), 9);
     }
 

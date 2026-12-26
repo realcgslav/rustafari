@@ -52,6 +52,18 @@ impl FnTable {
     pub fn bytes(&self) -> usize {
         self.infos.len() * size_of::<FnInfo>() + self.free.len() * size_of::<PropKey>()
     }
+    /// Sorts what the parser left in the order in which functions end, and closes the gaps in the lists of names.
+    pub fn settle(&mut self) {
+        self.infos.sort_unstable_by_key(|i| i.head);
+        self.infos.shrink_to_fit();
+        let mut free = Vec::with_capacity(self.infos.iter().map(|i| i.nfree as usize).sum());
+        for i in &mut self.infos {
+            let at = free.len() as u32;
+            free.extend_from_slice(&self.free[i.free as usize..(i.free + i.nfree) as usize]);
+            i.free = at;
+        }
+        self.free = free;
+    }
     /// The function at `head` was compiled, and `more` is what was found inside of it for the first time.
     pub fn ran(&mut self, head: u32, more: FnTable) {
         if let Ok(i) = self.at(head) {

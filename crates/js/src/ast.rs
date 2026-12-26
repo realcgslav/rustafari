@@ -252,6 +252,13 @@ pub struct Mark {
     writes: usize,
 }
 
+impl Mark {
+    /// How many scopes there were.
+    pub fn scopes(&self) -> usize {
+        self.scopes
+    }
+}
+
 pub struct Ast {
     pub nodes: Vec<Node>,
     pub pos: Vec<u32>,

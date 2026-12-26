@@ -61,8 +61,7 @@ pub(crate) enum Tables {
 /// The file of the page's site.
 fn path(vm: &Vm) -> Option<PathBuf> {
     let place = world(vm).host.borrow().place()?;
-    let name: String = sha(&[place.as_bytes()])[..16].iter().map(|b| format!("{b:02x}")).collect();
-    Some(lock(&shelf::mine().tables.dir).as_ref()?.join(name))
+    shelf::mine().tables.path(&place)
 }
 
 /// What an earlier visit learned about this script. After the page has loaded, the engine is asked what it learned now.
@@ -125,6 +124,19 @@ pub(crate) fn run(vm: &mut Vm, src: &str, name: &str) -> R {
 pub(crate) struct Waiting {
     pub dir: std::sync::Mutex<Option<PathBuf>>,
     pub waiting: std::sync::Mutex<HashMap<PathBuf, Vec<Table>>>,
+}
+
+impl Waiting {
+    fn path(&self, place: &str) -> Option<PathBuf> {
+        let name: String = sha(&[place.as_bytes()])[..16].iter().map(|b| format!("{b:02x}")).collect();
+        Some(lock(&self.dir).as_ref()?.join(name))
+    }
+    pub fn forget(&self, place: &str) {
+        if let Some(path) = self.path(place) {
+            lock(&self.waiting).remove(&path);
+            _ = fs::remove_file(path);
+        }
+    }
 }
 
 /// The folder for the tables. Set before the first page.

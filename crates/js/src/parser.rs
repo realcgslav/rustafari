@@ -100,6 +100,10 @@ pub struct Parser<'a> {
     seen: [(PropKey, u32); SEEN],
     round: u32,
     stack: Vec<u32>,
+    /// Entries of the table right inside of the functions that are open now.
+    kids: Vec<u32>,
+    /// Names declared in the blocks of the function being closed.
+    inner: Vec<PropKey>,
     /// See [`Parser::list`].
     items: Vec<NodeId>,
     hoists: Vec<Hoist>,
@@ -204,6 +208,8 @@ impl<'a> Parser<'a> {
             looked: 0,
             long: Vec::new(),
             table: FnTable::default(),
+            kids: Vec::new(),
+            inner: Vec::new(),
             special_funcs: Vec::new(),
             known: None,
             again: false,
@@ -257,6 +263,7 @@ impl<'a> Parser<'a> {
             let name = p.heap.peek(r.name.str()).to_utf8();
             return p.error_at(&format!("Private field '{name}' must be declared in an enclosing class"), r.pos);
         }
+        p.share_names(0, 0, [scope; 2]);
         let body = p.ast.list(&items);
         let end = src.len() as u32;
         let strict = p.ctx.strict;
@@ -285,9 +292,7 @@ impl<'a> Parser<'a> {
             body_scope: scope,
         });
         let root = p.ast.funcs.len() as u32 - 1;
-        p.table.infos.sort_unstable_by_key(|i| i.head);
-        p.table.infos.shrink_to_fit();
-        p.table.free.shrink_to_fit();
+        p.table.settle();
         Ok(Parsed { ast: p.ast, root, table: p.table, module: p.module })
     }
 
@@ -307,7 +312,7 @@ impl<'a> Parser<'a> {
         p.lx.pos = f.head as usize;
         p.skip()?;
         let root = if f.kind == FnKind::Arrow { p.arrow_direct(f)? } else { p.function_rest(Func { eager: true, ..f })? };
-        p.table.infos.sort_unstable_by_key(|i| i.head);
+        p.table.settle();
         Ok(Parsed { ast: p.ast, root, table: p.table, module: None })
     }
 
@@ -728,7 +733,14 @@ impl<'a> Parser<'a> {
         if f.expr == 0 {
             self.skip()?;
         }
+        if !f.param_exprs {
+            self.share_names(f.head, mark.scopes(), [f.param_scope, f.body_scope]);
+        }
+        while self.kids.last().is_some_and(|&k| self.table.infos[k as usize].head >= f.head) {
+            self.kids.pop();
+        }
         if self.known.is_none_or(|k| k.get(f.head).is_none()) {
+            self.kids.push(self.table.infos.len() as u32);
             let free = self.table.free.len() as u32;
             let from = self.ast.scopes[f.param_scope as usize].refs as usize;
             self.table.free.extend(self.refs[from..].iter().map(|r| r.name));
@@ -754,6 +766,44 @@ impl<'a> Parser<'a> {
             self.ast.funcs.push(f);
         }
         Ok(self.ast.funcs.len() as u32 - 1)
+    }
+
+    /// Outer names matter only for the function around: whatever is used by a function inside has to outlive a call. So of
+    /// the functions right inside of the one at `head` only the first has to name them, unless a block between them
+    /// declares the same name and they may mean different variables. Lists get about four times shorter. The function's
+    /// own scopes are `own`, and those since `from` lie inside.
+    fn share_names(&mut self, head: u32, from: usize, own: [u32; 2]) {
+        let kids = self.kids.iter().rposition(|&k| self.table.infos[k as usize].head < head).map_or(0, |i| i + 1);
+        if self.kids.len() - kids < 2 {
+            return;
+        }
+        self.inner.clear();
+        for (i, s) in self.ast.scopes.iter().enumerate().skip(from) {
+            if !own.contains(&(i as u32)) {
+                self.inner.extend(s.decls.iter().map(|d| d.name));
+            }
+        }
+        self.inner.sort_unstable_by_key(|n| n.0);
+        self.round += 1;
+        // So many functions have more names than the small table has places.
+        let mut many = (self.kids.len() - kids > SEEN / 2).then(FxMap::default);
+        for &k in &self.kids[kids..] {
+            let i = &mut self.table.infos[k as usize];
+            let all = i.free as usize..(i.free + i.nfree) as usize;
+            i.nfree = 0;
+            for j in all {
+                let name = self.table.free[j];
+                let again = match &mut many {
+                    Some(m) => m.insert(name, ()).is_some(),
+                    None => std::mem::replace(&mut self.seen[name.0 as usize % SEEN], (name, self.round)) == (name, self.round),
+                };
+                if again && self.inner.binary_search_by_key(&name.0, |n| n.0).is_err() {
+                    continue;
+                }
+                self.table.free[(i.free + i.nfree) as usize] = name;
+                i.nfree += 1;
+            }
+        }
     }
 
     fn check_params(&mut self, f: &Func) -> PResult<()> {

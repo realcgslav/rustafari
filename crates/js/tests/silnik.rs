@@ -899,3 +899,21 @@ fn damaged_tables() {
     }
     assert!(same > 0);
 }
+
+/// Functions next to each other don't repeat outer names in the table, but a block between them may give a name another
+/// meaning, and so may parameters. Each `ran` compiles again a function whose inner ones are skipped.
+#[test]
+fn names_shared_by_functions() {
+    check(&[
+        ("function f() { let a = 1, r = [() => a]; { let a = 2; r.push(() => a); { let b = a; r.push(() => a + b); } } a = 5; r.push(() => a); return r.map(g => g()).join(); } f()", "5,2,4,5"),
+        ("function f(x, g = () => x) { var h = () => x; var x = 7; return [g(), h()].join(); } f(3)", "3,7"),
+        ("function f(x) { var g = () => x, h = () => x; var x = 7; return [g(), h()].join(); } f(3)", "7,7"),
+        ("function f() { var x = 1, a = () => x, b = ((x, g = () => x) => { x = 9; return g(); })(4); return [a(), b].join(); } f()", "1,9"),
+        ("function f() { var r = []; for (let i = 0; i < 3; i++) { r.push(() => i); r.push(() => i * 2); } for (var i = 5; i < 6; i++) r.push(() => i); return r.map(g => g()).join(); } f()", "0,0,1,2,2,4,6"),
+        ("function f() { const e = 1; const a = () => e; try { throw 2 } catch (e) { var b = () => e, c = () => e; } return [a(), b(), c()].join(); } f()", "1,2,2"),
+        ("function f() { class A { #p = 1; a() { return this.#p; } } class B { #p = 2; a() { return this.#p; } b() { return this.#p; } } return [new A().a(), new B().a(), new B().b()].join(); } f()", "1,2,2"),
+        ("function f() { switch (1) { case 0: let z = 3; case 1: var g = () => z, h = () => z; } try { return g(); } catch (e) { return e.name; } } f()", "ReferenceError"),
+        ("function f(n) { var self = () => this.v + arguments.length, two = () => this.v + arguments[0]; return self() + two(); } f.call({v: 1}, 5)", "8"),
+        ("(function () { var x = 1; function a() { return x; } function b() { return x; } var c = function x() { return typeof x; }; x = 2; return [a(), b(), c()].join(); })()", "2,2,function"),
+    ]);
+}

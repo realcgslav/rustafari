@@ -76,11 +76,15 @@ fn db(place: String) -> String {
     place + " db"
 }
 
-/// What empties a place when its server asks for it, on any thread: `localStorage`, databases, and `sessionStorage` of all tabs.
-pub fn site_clearer() -> impl Fn(&str, Option<&str>) + Send + Sync {
+/// What empties a place when its server asks for it, on any thread. `storage` is `localStorage`, databases, and
+/// `sessionStorage` of all tabs, and `cache` is what the engine learned about scripts.
+pub fn site_clearer() -> impl Fn(&str, &str, Option<&str>) + Send + Sync {
     let all = mine();
-    move |origin, top| {
+    move |kind, origin, top| {
         let name = place_of(origin, top);
+        if kind == "cache" {
+            return all.tables.forget(&name);
+        }
         // Pages may not have asked for the files yet.
         let mut gone = vec![open_in(&all, db(name.clone()), 0), open_in(&all, name.clone(), 0)];
         gone.extend(lock(&all.places).iter().filter(|(k, _)| k.0 == name && k.1 != 0).map(|(_, s)| s.clone()));
@@ -326,7 +330,7 @@ mod tests {
         save();
         lock(&mine().places).retain(|k, _| k.1 == 7);
         let clear = site_clearer();
-        std::thread::spawn(move || clear("https://a.pl:80", Some("b"))).join().unwrap();
+        std::thread::spawn(move || clear("storage", "https://a.pl:80", Some("b"))).join().unwrap();
         save();
         let left = |tab| lock(&open("https://a.pl:80 w b".into(), tab)).len();
         assert_eq!((left(0), left(7), lock(&records("https://a.pl:80 w b".into())).len()), (0, 0, 0));
