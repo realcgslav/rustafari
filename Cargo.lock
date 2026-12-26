@@ -1548,10 +1548,12 @@ version = "0.1.0"
 dependencies = [
  "hayro-interpret",
  "rf-css",
+ "rf-layout",
  "rf-media",
  "rf-render",
  "rf-text",
  "skrifa",
+ "swash",
 ]
 
 [[package]]

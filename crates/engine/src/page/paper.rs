@@ -606,9 +606,14 @@ fn write_line(doc: &mut Document, sheet: NodeId, l: &Line, k: f32, fonts: &Fonts
     let families = [family.into()];
     let spec = Spec { families: &families, size, ..Spec::default() };
     let width = |s: &str| fonts.width(s, &spec);
-    let (x, y) = (l.at.0 * k, l.at.1 * k - ABOVE * size);
+    let (x, y) = if l.down { (l.at.0 * k - size / 2.0, l.at.1 * k) } else { (l.at.0 * k, l.at.1 * k - ABOVE * size) };
     let mut style = format!("left:{x:.2}px;top:{y:.2}px;font:{size:.2}px/1 {family}");
-    if l.way.1.abs() > 1e-3 || l.way.0 < 0.0 {
+    if l.rtl {
+        style += ";direction:rtl";
+    }
+    if l.down {
+        style += ";writing-mode:vertical-rl";
+    } else if l.way.1.abs() > 1e-3 || l.way.0 < 0.0 {
         let (a, b) = l.way;
         _ = write!(style, ";transform:matrix({a},{b},{},{a},0,0)", -b);
     }
@@ -640,7 +645,7 @@ fn write_line(doc: &mut Document, sheet: NodeId, l: &Line, k: f32, fonts: &Fonts
         let shift = start(i) - pen;
         let mut style = format!("letter-spacing:{spacing:.3}px");
         if shift.abs() > 0.05 {
-            _ = write!(style, ";margin-left:{shift:.2}px");
+            _ = write!(style, ";margin-inline-start:{shift:.2}px");
         }
         let (span, letters) = (plant(doc, line, "span", &[("style", &style)]), doc.create_text(&text));
         doc.append(span, letters);
