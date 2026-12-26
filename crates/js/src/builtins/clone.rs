@@ -13,6 +13,7 @@ use crate::{
     string::{JsStr, View},
     value::{ObjId, PropKey, StrId, Value},
 };
+use std::sync::Arc;
 
 /// A value that needs no memory, or the number of a part, a text or a big integer.
 #[derive(Clone, Copy)]
@@ -43,6 +44,8 @@ enum Part {
     Error { kind: ErrKind, message: Option<Item>, stack: Option<Item>, cause: Option<Item> },
     Buffer { data: Vec<u8>, max: Option<usize> },
     View { buf: usize, elem: Option<Elem>, offset: usize, len: Option<usize> },
+    /// `WebAssembly.Module`. Both sides share it, because nothing changes in it.
+    Module(Arc<rf_wasm::Module>),
     /// An object that only the host knows.
     Host(usize),
 }
@@ -71,6 +74,7 @@ impl Packed {
             Part::Map(l) => l.len() * size_of::<(Item, Item)>(),
             Part::Set(l) => l.len() * size_of::<Item>(),
             Part::Buffer { data, .. } => data.len(),
+            Part::Module(m) => m.memory_used(),
             _ => 0,
         };
         let text = |t: &Text| match t {
@@ -191,6 +195,8 @@ impl Packer<'_> {
                 self.view(vm, buf, None, offset, len)?
             }
             Kind::Arguments(_) => Part::Object(self.fields(vm, o)?),
+            Kind::WasmModule(m) => Part::Module(m.clone()),
+            Kind::Wasm(_) => return Err(refuse(vm)),
             _ => match (self.host)(vm, o)? {
                 Some(i) => Part::Host(i),
                 None => return Err(refuse(vm)),
@@ -319,10 +325,11 @@ impl Vm {
                 Part::Buffer { data, max } => {
                     let p = self.intr(I::ArrayBufferProto);
                     self.heap.charge(data.len());
-                    self.heap.new_obj(p, Kind::Buffer(Box::new(BufferData { data: std::mem::take(data), max: *max, detached: false, shared: false }))).into()
+                    self.heap.new_obj(p, Kind::Buffer(Box::new(BufferData { data: std::mem::take(data), max: *max, detached: false, shared: false, fixed: false }))).into()
                 }
                 // The buffer of a view always comes after it, because that is how a value is taken apart.
                 Part::View { .. } => Value::UNDEFINED,
+                Part::Module(m) => self.wasm_module(m.clone()).into(),
                 Part::Host(i) => host(self, *i)?,
             };
             self.root(v);
@@ -504,6 +511,8 @@ impl Out {
                 self.num(len.map_or(0, |l| l + 1));
             }
             Part::Host(i) => self.tag(b'H', *i),
+            // `written` has refused it.
+            Part::Module(_) => {}
         }
     }
 }
@@ -627,14 +636,18 @@ impl In<'_> {
 }
 
 impl Packed {
-    /// The value as bytes, readable by [`Packed::read`].
-    pub fn written(&self) -> Vec<u8> {
+    /// The value as bytes, readable by [`Packed::read`]. `None`: something in it can only go to other engines, as in other
+    /// browsers modules of WebAssembly do.
+    pub fn written(&self) -> Option<Vec<u8>> {
+        if self.parts.iter().any(|p| matches!(p, Part::Module(_))) {
+            return None;
+        }
         let mut out = Out::default();
         out.list(&self.texts, Out::text);
         out.list(&self.bigs, |out, b| out.bytes(b.to_string_radix(16).as_bytes()));
         out.list(&self.parts, Out::part);
         out.item(&self.root);
-        out.0
+        Some(out.0)
     }
 
     /// Reads what [`Packed::written`] wrote.

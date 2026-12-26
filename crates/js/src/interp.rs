@@ -298,6 +298,10 @@ pub struct Vm {
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
     pub(crate) can_block: bool,
+    /// Made when a page first uses WebAssembly.
+    pub(crate) wasm: Option<Box<crate::wasm::Wasm>>,
+    /// See [`Vm::web_assembly`].
+    pub(crate) wasm_source: Option<fn(&mut Vm, Value) -> JsResult>,
 }
 
 const FUEL: i32 = 5_000;
@@ -982,9 +986,14 @@ impl Vm {
     }
     fn mark_step(&mut self, size: usize) {
         let Vm {
-            heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, names, kept, ..
+            heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, names, kept, wasm, ..
         } = self;
+        let marks = std::cell::RefCell::new(rf_wasm::Marks::default());
         let roots = |m: &mut Marker, h: &Heap| {
+            if let Some(w) = &wasm {
+                *marks.borrow_mut() = rf_wasm::Marks::default();
+                w.trace_roots(m, h, &mut marks.borrow_mut());
+            }
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
             m.values(&stack[..top]);
             for f in frames.iter().chain([&*cur]) {
@@ -1026,6 +1035,9 @@ impl Vm {
             names.values().for_each(|&y| m.str(y));
         };
         let more = |m: &mut Marker, h: &Heap| {
+            if let Some(w) = &wasm {
+                w.trace(m, h, &mut marks.borrow_mut());
+            }
             for (i, r) in realms.iter().enumerate().filter(|r| !r.1.is_dead()) {
                 if m.has_realm(i) {
                     r.trace(m, h);
@@ -1035,6 +1047,9 @@ impl Vm {
             }
         };
         let Some(done) = heap.mark_step(size, &roots, &more) else { return };
+        if let Some(w) = wasm {
+            w.swept(&marks.borrow());
+        }
         for v in weak.borrow_mut().vals.iter_mut() {
             if !heap.is_marked(v.0) {
                 *v = (Value::UNDEFINED, v.1);

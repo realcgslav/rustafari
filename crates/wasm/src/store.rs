@@ -93,6 +93,9 @@ enum Function {
 struct Memory {
     /// Empty while the embedder has the bytes.
     data: Vec<u8>,
+    away: bool,
+    /// The pages added since the embedder had the bytes. Adding none is something else than not adding.
+    grown: Option<u32>,
     pages: u32,
     /// The most pages it may have.
     most: Option<u32>,
@@ -127,7 +130,7 @@ pub enum Extern {
 }
 
 /// Something in a store that lives as long as somebody needs it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Thing {
     Instance(u32),
     Table(u32),
@@ -203,6 +206,8 @@ pub enum Outcome {
     Done,
     /// The fuel is used up. Calling again goes on.
     Pause,
+    /// The bytes of this memory are needed, which the embedder has. After [`Store::put_memory`], calling again goes on.
+    Memory(u32),
     /// A function of the embedder is called. Then [`Store::give`] or [`Store::throw`], and `resume`.
     Host(HostCall),
     Trap(Trap),
@@ -242,6 +247,12 @@ pub struct Store {
     /// The most bytes that all memories and tables may take together.
     pub memory_limit: usize,
     used: usize,
+    /// How much of it is in tables.
+    in_tables: usize,
+    /// Whether something was refused because of the limit.
+    short: bool,
+    /// Bytes of exceptions made since [`Store::take_debt`].
+    debt: usize,
 }
 
 impl Default for Store {
@@ -262,6 +273,9 @@ impl Default for Store {
             top: 0,
             memory_limit: 1 << 32,
             used: 0,
+            in_tables: 0,
+            short: false,
+            debt: 0,
         }
     }
 }
@@ -273,6 +287,14 @@ const EXN: u64 = 0x7FF6 << 48;
 
 fn func_ref(inst: u32, f: u32) -> u64 {
     FUNC | (inst as u64) << 20 | f as u64
+}
+/// The instance that a function belongs to.
+pub fn instance_of(func: u64) -> u32 {
+    func_of(func).0
+}
+/// The number of a function in its module.
+pub fn number_of(func: u64) -> u32 {
+    func_of(func).1
 }
 /// The instance and the number of a function. For anything else an instance that doesn't exist.
 #[inline(always)]
@@ -339,7 +361,19 @@ impl Store {
     /// Notes that `n` more bytes are used, if there is room for them.
     fn charge(&mut self, n: usize) -> Option<()> {
         let used = self.used.checked_add(n)?;
-        (used <= self.memory_limit).then(|| self.used = used)
+        if used > self.memory_limit {
+            self.short = true;
+            return None;
+        }
+        self.used = used;
+        Some(())
+    }
+    /// Whether anything was refused because of [`Store::memory_limit`] since the last question.
+    pub fn was_short(&mut self) -> bool {
+        std::mem::take(&mut self.short)
+    }
+    pub fn tables_used(&self) -> usize {
+        self.in_tables
     }
     /// The bytes of all memories and tables.
     pub fn memory_used(&self) -> usize {
@@ -349,11 +383,22 @@ impl Store {
     pub fn new_memory(&mut self, limits: Limits) -> Option<u32> {
         let n = limits.min as usize * PAGE;
         self.charge(n)?;
-        Some(self.memories.add(Memory { data: zeros(n)?, pages: limits.min, most: limits.max }))
+        Some(self.memories.add(Memory { data: zeros(n)?, pages: limits.min, most: limits.max, away: false, grown: Some(limits.min) }))
     }
-    /// The bytes of a memory. The embedder may take them away while nothing runs, and has to bring them back.
-    pub fn memory(&mut self, m: u32) -> &mut Vec<u8> {
-        &mut self.memories[m].data
+    /// Gives the bytes of a memory to the embedder, and by how many pages it has grown since it had them. Whoever needs
+    /// them, as a call or a new instance, needs them back: see [`Outcome::Memory`].
+    pub fn take_memory(&mut self, m: u32) -> (Vec<u8>, Option<u32>) {
+        let m = &mut self.memories[m];
+        m.away = true;
+        (std::mem::take(&mut m.data), std::mem::take(&mut m.grown))
+    }
+    pub fn put_memory(&mut self, m: u32, data: Vec<u8>) {
+        let m = &mut self.memories[m];
+        (m.data, m.away) = (data, false);
+    }
+    /// The memory of an instance, its own or an imported one.
+    pub fn memory_of(&self, inst: u32) -> Option<u32> {
+        self.inst(inst).memory
     }
     pub fn memory_limits(&self, m: u32) -> Limits {
         let m = &self.memories[m];
@@ -372,6 +417,8 @@ impl Store {
             enlarge(&mut mem.data, new as usize * PAGE)?;
             mem.pages = new;
         }
+        let m = &mut self.memories[m];
+        m.grown = Some(m.grown.unwrap_or(0) + by);
         Some(pages)
     }
 
@@ -380,6 +427,7 @@ impl Store {
             return None;
         }
         self.charge(ty.limits.min as usize * 8)?;
+        self.in_tables += ty.limits.min as usize * 8;
         Some(self.tables.add(Table { items: vec![init; ty.limits.min as usize], ty }))
     }
     pub fn table(&self, t: u32) -> &[u64] {
@@ -400,8 +448,8 @@ impl Store {
             return None;
         }
         self.charge(by as usize * 8)?;
+        self.in_tables += by as usize * 8;
         let t = &mut self.tables[t];
-        t.items.try_reserve(by as usize).ok()?;
         t.items.resize(new as usize, v);
         Some(old)
     }
@@ -425,7 +473,16 @@ impl Store {
     }
     /// A reference to a new exception.
     pub fn new_exn(&mut self, tag: u32, values: Box<[u64]>) -> u64 {
+        self.debt += size_of::<Exn>() + values.len() * 8;
         EXN | self.exns.add(Exn { tag, values }) as u64
+    }
+    /// How much new exceptions take. Only [`Store::sweep`] frees them, so whoever calls it has to know.
+    pub fn take_debt(&mut self) -> usize {
+        std::mem::take(&mut self.debt)
+    }
+    /// The reference to an exception with this number.
+    pub fn exn_ref(e: u32) -> u64 {
+        EXN | e as u64
     }
     /// The tag of an exception and its values.
     pub fn exn(&self, exn: u64) -> (u32, &[u64]) {
@@ -511,6 +568,7 @@ impl Store {
         self.tags.sweep(&m[4], |_| {});
         self.exns.sweep(&m[5], |e| e.values = Box::default());
         self.used -= freed;
+        self.in_tables = self.tables.items.iter().map(|t| t.items.len() * 8).sum();
     }
 
     // ----- instances -----
@@ -769,14 +827,19 @@ impl Store {
             if self.at.inst == NOBODY {
                 return Outcome::Done;
             }
+            if let Some(m) = self.memory_of(self.at.inst).filter(|&m| self.memories[m].away) {
+                return Outcome::Memory(m);
+            }
+            if fuel < 0 {
+                let module = &self.inst(self.at.inst).module;
+                let args = module.func_type(self.at.func).map_or(0, |t| slots(&t.params));
+                self.top = self.at.base + module.code(self.at.func).map_or(args, |c| c.regs.max(args));
+                return Outcome::Pause;
+            }
             let exit = self.step(&mut fuel);
             let step = match exit {
                 Exit::Return | Exit::Mark(_) => Ok(None),
-                Exit::Fuel => {
-                    let regs = self.inst(self.at.inst).module.code(self.at.func).map_or(0, |c| c.regs);
-                    self.top = self.at.base + regs;
-                    return Outcome::Pause;
-                }
+                Exit::Fuel => Ok(None),
                 // Only a call from outside leads here: an import has no code of its own.
                 Exit::Write(f) if (f as usize) < self.inst(self.at.inst).module.func_imports => {
                     let (func, base) = (self.func(self.at.inst, f), self.at.base);
@@ -794,6 +857,10 @@ impl Store {
                     self.checked(func, want).and_then(|_| self.invoke(func, self.at.base + a as u32))
                 }
                 Exit::Slow(op) => {
+                    // Work on long ranges takes as much time as many jumps.
+                    if matches!(op.x(), slow::MEM_FILL | slow::MEM_COPY | slow::MEM_INIT | slow::TABLE_FILL | slow::TABLE_COPY | slow::TABLE_INIT) {
+                        fuel -= (*self.reg(op.c()) as u32 >> 8) as i32;
+                    }
                     let words = [self.word(2), self.word(1)];
                     self.slow(op.x(), [op.a, op.b, op.c()], words)
                 }

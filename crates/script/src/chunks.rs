@@ -49,7 +49,7 @@ Notification Image Audio Option",
         "Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline CSSAnimation CSSTransition",
         "timeline animate getAnimations motionTick motionEvents"
     ),
-    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles fileList formData blobBytes blobPage blobData blobType blobOf base64"),
+    chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles fileList formData blobBytes blobPage blobData blobType blobOf base64 moduleBytes"),
     chunk!(
         "streams.js",
         "ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamDefaultController ReadableByteStreamController ReadableStreamBYOBRequest WritableStream WritableStreamDefaultWriter \

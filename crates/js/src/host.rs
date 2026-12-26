@@ -21,7 +21,7 @@ impl Vm {
     }
     /// Czy obiekt jest zwykłym `ArrayBuffer`, który można przenieść.
     pub fn is_buffer(&self, o: ObjId) -> bool {
-        matches!(&self.heap.objs[o.0].kind, Kind::Buffer(b) if !b.shared && !b.detached)
+        matches!(&self.heap.objs[o.0].kind, Kind::Buffer(b) if !b.shared && !b.detached && !b.fixed)
     }
     /// Dane z [`Vm::set_host`]. Zły typ to błąd gospodarza, a nie strony.
     pub fn host<T: 'static>(&self) -> Rc<T> {

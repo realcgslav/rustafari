@@ -7,6 +7,7 @@ use crate::value::{ObjId, PropKey, StrId, Value};
 use std::any::Any;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub struct Obj {
     pub shape: u32,
@@ -178,6 +179,10 @@ pub enum Kind {
     Foreign(u32, u32),
     Intl(Box<crate::builtins::intl::IntlData>),
     DisposeStack(DisposeStack),
+    /// `WebAssembly.Module`.
+    WasmModule(Arc<rf_wasm::Module>),
+    /// The object of something in the store of WebAssembly.
+    Wasm(rf_wasm::Thing),
 }
 
 pub struct Closure {
@@ -404,6 +409,8 @@ pub struct BufferData {
     pub max: Option<usize>,
     pub detached: bool,
     pub shared: bool,
+    /// The bytes belong to a memory of WebAssembly, and only that can take them away.
+    pub fixed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -723,6 +730,7 @@ impl Kind {
             Kind::Typed(_) | Kind::DataView(_) => size_of::<TypedData>(),
             Kind::RegExp(_) => size_of::<RegExpData>(),
             Kind::Bound(b) => b.args.capacity() * 8 + size_of::<Bound>(),
+            Kind::WasmModule(m) => m.memory_used(),
             _ => 0,
         }
     }

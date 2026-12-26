@@ -102,6 +102,10 @@ impl Heap {
             _ => None,
         }
     }
+    /// A buffer, if there is one: `o` may also be no object.
+    pub(crate) fn buffer(&mut self, o: ObjId) -> Option<&mut BufferData> {
+        self.buf_mut(o.some()?)
+    }
     fn buf_mut(&mut self, o: ObjId) -> Option<&mut BufferData> {
         match &mut self.objs[o.0].kind {
             Kind::Buffer(b) => Some(b),
@@ -229,7 +233,7 @@ impl Vm {
         self.heap.new_obj(p, Kind::Typed(Box::new(TypedData { buf, elem: Elem::U8, offset: 0, len: Some(n) })))
     }
     fn new_buffer(&mut self, proto: ObjId, data: Vec<u8>, max: Option<usize>, shared: bool) -> ObjId {
-        self.heap.new_obj(proto, Kind::Buffer(Box::new(BufferData { data, max, detached: false, shared })))
+        self.heap.new_obj(proto, Kind::Buffer(Box::new(BufferData { data, max, detached: false, shared, fixed: false })))
     }
     fn alloc_bytes(&mut self, n: usize) -> JsResult<Vec<u8>> {
         if n > self.heap.limit.min(1 << 31) {
@@ -279,6 +283,10 @@ fn buffers(vm: &mut Vm) {
                 not_detached(vm, o)?;
                 if n > max {
                     return Err(vm.range_error("ArrayBuffer.prototype.resize: Invalid length parameter"));
+                }
+                if vm.heap.buf(o).is_some_and(|b| b.fixed) {
+                    let fits = vm.resize_memory(o, n);
+                    return if fits { Ok(Value::UNDEFINED) } else { Err(vm.range_error("ArrayBuffer.prototype.resize: Invalid length parameter")) };
                 }
                 vm.heap.charge(n);
                 if let Some(b) = vm.heap.buf_mut(o) {
@@ -406,6 +414,9 @@ fn transfer(vm: &mut Vm, a: Args, keep: bool) -> JsResult {
     let v = a.at(vm, 0);
     let n = if v.is_undefined() { vm.heap.buf(o).map_or(0, |b| b.data.len()) } else { vm.to_index(v)? };
     not_detached(vm, o)?;
+    if vm.heap.buf(o).is_some_and(|b| b.fixed) {
+        return Err(vm.type_error("Cannot perform ArrayBuffer.prototype.transfer on a buffer of a WebAssembly.Memory"));
+    }
     let max = vm.heap.buf(o).and_then(|b| b.max).filter(|_| keep);
     if max.is_some_and(|m| n > m) || n > vm.heap.limit {
         return Err(vm.range_error("Array buffer allocation failed"));
@@ -420,7 +431,7 @@ impl Vm {
     /// Odłącza `ArrayBuffer` i oddaje jego dane (np. dla `postMessage`).
     pub fn detach(&mut self, o: ObjId) -> Vec<u8> {
         match self.heap.buf_mut(o) {
-            Some(b) if !b.shared => {
+            Some(b) if !b.shared && !b.fixed => {
                 b.detached = true;
                 std::mem::take(&mut b.data)
             }

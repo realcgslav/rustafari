@@ -81,6 +81,7 @@ mod string;
 mod tz;
 mod unicode;
 mod value;
+mod wasm;
 
 pub use builtins::clone::Packed;
 pub use code::ErrKind;
@@ -247,6 +248,8 @@ impl Vm {
             gc_stress: false,
             gc_gap: 0,
             can_block: false,
+            wasm: None,
+            wasm_source: None,
         };
         // The seed comes from the random hash of the standard library and from the clock.
         use std::hash::{BuildHasher, Hasher};
@@ -425,6 +428,13 @@ impl Vm {
     /// The counter of bytes outside the heap that belong to the engine all the same.
     pub fn outside(&self) -> Arc<AtomicUsize> {
         self.heap.outside.clone()
+    }
+    /// The object `WebAssembly` of the current realm, made at the first question. It isn't put in the global object, so that
+    /// pages without it pay nothing. `source` turns an answer of a server, or a promise of one, into a promise of its bytes, for
+    /// `compileStreaming` and `instantiateStreaming`.
+    pub fn web_assembly(&mut self, source: fn(&mut Vm, Value) -> JsResult) -> ObjId {
+        self.wasm_source = Some(source);
+        builtins::wasm::namespace(self)
     }
     /// How much of the Rust stack nested calls can take (about 1 MB by default).
     pub fn set_stack_budget(&mut self, bytes: usize) {

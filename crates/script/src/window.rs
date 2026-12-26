@@ -93,6 +93,12 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
         let k = vm.key(alias.1);
         let v = vm.get(g, k)?;
         vm.add_value(g, key, v, false);
+    } else if name == "WebAssembly" {
+        let o = vm.web_assembly(|vm, answer| {
+            let f = chunks::export(vm, "moduleBytes")?;
+            vm.call(f, Value::UNDEFINED, &[answer])
+        });
+        vm.add_value(g, key, o.into(), false);
     } else if chunks::is_global(name) && (!SECURE.contains(&name) || world(vm).host.borrow().secure()) {
         let v = chunks::export(vm, name)?;
         vm.add_value(g, key, v, false);

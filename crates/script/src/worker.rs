@@ -499,7 +499,7 @@ const INSIDE: &str = "WorkerGlobalScope DedicatedWorkerGlobalScope SharedWorkerG
 /// What only workers of one page have, and what only shared ones have.
 const KINDS: [&str; 2] = ["DedicatedWorkerGlobalScope onmessage onmessageerror postMessage", "SharedWorkerGlobalScope onconnect"];
 /// What a worker has in common with a page.
-const COMMON: &str = "self origin isSecureContext crossOriginIsolated setTimeout setInterval clearTimeout clearInterval queueMicrotask structuredClone atob btoa console \
+const COMMON: &str = "WebAssembly self origin isSecureContext crossOriginIsolated setTimeout setInterval clearTimeout clearInterval queueMicrotask structuredClone atob btoa console \
 onerror onunhandledrejection onrejectionhandled onlanguagechange ononline onoffline \
 EventTarget Event CustomEvent MessageEvent ErrorEvent PromiseRejectionEvent ProgressEvent CloseEvent DOMException AbortController AbortSignal URL URLSearchParams webkitURL \
 DOMRectReadOnly DOMRect DOMPointReadOnly DOMPoint DOMMatrixReadOnly DOMMatrix performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming \

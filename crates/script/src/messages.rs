@@ -322,7 +322,8 @@ pub(crate) fn freeze(vm: &mut Vm, v: Value) -> R<Vec<u8>> {
         out.extend((b.len() as u32).to_le_bytes());
         out.extend(b);
     };
-    put(&load.data.written());
+    let Some(data) = load.data.written() else { return Err(clone_error(vm)) };
+    put(&data);
     for t in load.things.iter().flatten() {
         // Four fields each. The last one is the time of a file, nothing for other data, `KEY` for a key.
         let four: [&[u8]; 4] = match t {

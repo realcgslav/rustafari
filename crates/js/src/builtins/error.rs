@@ -68,13 +68,13 @@ pub(crate) fn init(vm: &mut Vm) {
         describe(vm, p, name);
     }
 }
-fn describe(vm: &mut Vm, p: ObjId, name: &str) {
+pub(super) fn describe(vm: &mut Vm, p: ObjId, name: &str) {
     let n = Value::str(vm.heap.key(name).str());
     vm.heap.add_prop(p, atoms::name, n, WC);
     vm.heap.add_prop(p, atoms::message, Value::str(atoms::empty.str()), WC);
 }
 
-fn construct(vm: &mut Vm, a: Args, kind: ErrKind) -> JsResult {
+pub(super) fn construct(vm: &mut Vm, a: Args, kind: ErrKind) -> JsResult {
     let nt = if a.is_new() { a.new_target } else { a.callee.into() };
     let p = vm.proto_from_ctor(nt, error_proto(kind))?;
     let trace = vm.capture_trace(None);

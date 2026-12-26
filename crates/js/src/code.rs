@@ -278,6 +278,10 @@ pub enum ErrKind {
     Uri,
     Aggregate,
     Suppressed,
+    /// Errors of WebAssembly: `CompileError`, `LinkError` and `RuntimeError`.
+    WasmCompile,
+    WasmLink,
+    WasmRuntime,
 }
 
 /// The cache of a place that reads or writes a property.
