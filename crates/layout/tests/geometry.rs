@@ -419,6 +419,28 @@ fn blok_w_elemencie_srodliniowym() {
 }
 
 #[test]
+fn a_closed_details_shows_only_its_summary() {
+    let css = "<style>details * { display: block !important }</style>";
+    for (open, h) in [("", 20.), ("open", 80.)] {
+        check(&format!("{css}<details id=a {open}><i>x</i>text<summary id=s>x</summary><summary>y</summary></details>"), &[("a", [0., 0., 800., h])]);
+    }
+}
+
+/// What stands next to a split inline element shares lines with its first and last part, whatever the element looks like.
+#[test]
+fn neighbours_of_a_split_inline_element_share_its_lines() {
+    for style in ["", "text-decoration:underline", "position:relative", "background:red"] {
+        let html = format!("<div id=a><i id=x>AA</i><span style='{style}'>bb<div id=b>x</div>cc</span><i id=y>DD</i><span style='{style}'>ee<div id=c>x</div></span></div>");
+        check(&html, &[("a", [0., 0., 800., 80.]), ("b", [0., 20., 800., 20.]), ("c", [0., 60., 800., 20.])]);
+    }
+    // What is placed against such an element is placed against the whole of it.
+    check("<div>AA<span style='position:relative'>bb<div>x</div>cc<b id=p style='position:absolute;left:0;top:0;width:100%;height:100%'></b></span></div>", &[("p", [0., 20., 800., 20.])]);
+    // They widen a box that hugs its content together, too.
+    let width = |html: &str| page(&format!("<div style='float:left'>{html}</div>")).1.boxes.iter().find(|b| b.style.float != rf_css::style::Float::None).unwrap().w;
+    assert_eq!(width("<i>AA</i><span>bb<div>x</div></span>"), width("<i>AA</i><span>bb</span>"));
+}
+
+#[test]
 fn znaczniki_list() {
     let marks = |html: &str| page(html).1.boxes.iter().filter_map(|b| b.marker.clone()).map(|m| (m.mark, m.shift)).collect::<Vec<_>>();
     let text = |s: &str| (Mark::Text(s.into()), 0.0);
@@ -880,4 +902,14 @@ fn inner_margins_of_a_list() {
 #[test]
 fn hidden_inputs_stay_hidden() {
     check("<style>input,noscript{display:block;height:50px}</style><input type=hidden><input type=HIDDEN style='display:flex'><noscript>x</noscript><p id=a style='margin:0;height:10px'>", &[("a", [0., 0., 800., 10.])]);
+}
+
+/// Without a box there is nothing left of what is replaced or of a control, while other elements leave their content.
+#[test]
+fn contents_of_replaced_elements() {
+    for tag in ["img", "input", "canvas", "svg", "select", "textarea", "progress"] {
+        check(&format!("<{tag} style='display:contents;counter-reset:n 4'></{tag}><p id=a style='margin:0;height:10px'>"), &[("a", [0., 0., 800., 10.])]);
+    }
+    check("<br style='display:contents'><p id=a style='margin:0;height:10px'>", &[("a", [0., 0., 800., 10.])]);
+    check("<div style='display:contents'>x</div><p id=a style='margin:0;height:10px'>", &[("a", [0., 20., 800., 10.])]);
 }

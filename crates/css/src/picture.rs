@@ -19,8 +19,20 @@ pub struct Choice<'a> {
     pub sized: NodeId,
 }
 
-/// Plik dla elementu `<img>` w oknie o podanym rozmiarze, na ekranie o gęstości `screen`.
-pub fn choose(doc: &Document, img: NodeId, viewport: (f32, f32), screen: f32) -> Option<Choice<'_>> {
+/// Whether the page leaves the width of the place to us with `sizes="auto"`, which is allowed for lazy pictures only.
+pub fn auto_sized(doc: &Document, img: NodeId) -> bool {
+    let attr = |n, a| doc.attr(n, a).unwrap_or_default();
+    let sources = doc.parent(img).filter(|&p| doc.is_html(p, "picture")).into_iter().flat_map(|p| doc.children(p));
+    attr(img, "loading").eq_ignore_ascii_case("lazy") && doc.is_html(img, "img") && std::iter::once(img).chain(sources).any(|n| auto(attr(n, "sizes")))
+}
+
+fn auto(sizes: &str) -> bool {
+    sizes.split(',').next().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto"))
+}
+
+/// The file for an `<img>` in a window of this size, on a screen of density `screen`. `place` is the width of the picture's
+/// place in the layout, for `sizes="auto"`. Until it is known, the rest of `sizes` counts.
+pub fn choose(doc: &Document, img: NodeId, viewport: (f32, f32), screen: f32, place: Option<f32>) -> Option<Choice<'_>> {
     let attr = |n, a| doc.attr(n, a).unwrap_or_default().trim();
     // Inne elementy pokazują jeden obraz: podgląd filmu, osadzony plik, przycisk.
     let single = match doc.tag(img).filter(|_| doc.is_html(img, doc.tag(img).unwrap_or_default()))? {
@@ -42,13 +54,13 @@ pub fn choose(doc: &Document, img: NodeId, viewport: (f32, f32), screen: f32) ->
         let kind = attr(s, "type").split(';').next().unwrap_or_default().trim();
         if (kind.is_empty() || TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind)))
             && media(attr(s, "media"), viewport)
-            && let Some((url, density)) = pick(candidates(attr(s, "srcset"), attr(s, "sizes"), viewport), screen)
+            && let Some((url, density)) = pick(candidates(attr(s, "srcset"), attr(s, "sizes"), viewport, place), screen)
         {
             let own = ["width", "height"].iter().any(|a| doc.attr(s, a).is_some());
             return Some(Choice { url, density, sized: if own { s } else { img } });
         }
     }
-    let mut list = candidates(attr(img, "srcset"), attr(img, "sizes"), viewport);
+    let mut list = candidates(attr(img, "srcset"), attr(img, "sizes"), viewport, place);
     // `src` to wariant dla zwykłego ekranu, ale nie obok wariantów opisanych szerokością.
     let src = attr(img, "src");
     if !src.is_empty() && !list.iter().any(|c| c.wide || c.density == 1.0) {
@@ -64,7 +76,7 @@ struct Candidate<'a> {
     wide: bool,
 }
 
-fn candidates<'a>(srcset: &'a str, sizes: &str, viewport: (f32, f32)) -> Vec<Candidate<'a>> {
+fn candidates<'a>(srcset: &'a str, sizes: &str, viewport: (f32, f32), place: Option<f32>) -> Vec<Candidate<'a>> {
     let mut out: Vec<Candidate> = Vec::new();
     let mut width = None;
     let mut rest = srcset;
@@ -83,7 +95,7 @@ fn candidates<'a>(srcset: &'a str, sizes: &str, viewport: (f32, f32)) -> Vec<Can
             let number = |unit: &str| w.strip_suffix(unit).and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0 && v.is_finite());
             found = match (number("x"), number("w")) {
                 (Some(x), _) => Some((x, false)),
-                (_, Some(w)) => Some((w / *width.get_or_insert_with(|| source_size(sizes, viewport)), true)),
+                (_, Some(w)) => Some((w / *width.get_or_insert_with(|| place.filter(|_| auto(sizes)).unwrap_or_else(|| source_size(sizes, viewport))), true)),
                 // Wysokość pliku służy tylko temu, by dało się ją podać na przyszłość.
                 _ if w.ends_with('h') => found,
                 _ => None,

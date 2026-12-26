@@ -248,6 +248,8 @@ pub(crate) fn terminate(vm: &mut Vm, a: Args) -> R {
     if let Some(port) = a.at(vm, 0).as_obj().and_then(|o| messages::number(vm, o)) {
         w.workers.borrow_mut().remove(&port);
         let gone = agent.ports.borrow_mut().remove(&port);
+        // Nobody will take these any more, and they count as memory of the page.
+        gone.iter().for_each(|p| p.end.unsend());
         drop(gone);
     }
     Ok(Value::UNDEFINED)

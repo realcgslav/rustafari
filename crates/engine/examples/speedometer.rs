@@ -26,6 +26,7 @@ const DONE: &str = "benchmarkClient._hasResults ? [document.getElementById('resu
 
 fn main() {
     rf_media::decoder::serve_if_asked();
+    rf_pdf::serve_if_asked();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = Path::new(&args[0]).canonicalize().expect("katalog Speedometera");
     let repeats: usize = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(10);

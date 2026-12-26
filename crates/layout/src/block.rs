@@ -871,7 +871,7 @@ impl Layout<'_> {
     }
 
     /// `top` is where the box stood on the page if its content still has places from there.
-    fn last_line_from(&self, id: Id, inline: bool, top: Option<f32>) -> Option<f32> {
+    pub(crate) fn last_line_from(&self, id: Id, inline: bool, top: Option<f32>) -> Option<f32> {
         let b = &self.tree.boxes[id];
         if b.style.rare.contain.layout {
             return None;

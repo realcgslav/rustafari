@@ -8,6 +8,7 @@ use rf_text::Fonts;
 
 fn main() {
     rf_media::decoder::serve_if_asked();
+    rf_pdf::serve_if_asked();
     let a: Vec<String> = std::env::args().collect();
     let size = |i: usize| a[i].parse::<f32>().expect("rozmiar okna");
     let url = Url::parse(&a[1]).expect("adres");

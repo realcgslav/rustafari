@@ -1,6 +1,7 @@
 //! Rysowanie na procesorze. Lista zamienia się w polecenia w pikselach ekranu, a pasy obrazu powstają równolegle.
 
 use crate::{
+    crew::work_together,
     Images,
     damage::{self, Key, Last, Patch},
     effect::{self, Edge, Effect, Flat, Mix, Ready},
@@ -932,6 +933,10 @@ impl Lower<'_> {
                     let marks = if plain { self.marks_on(row, *frag, m) } else { vec![] };
                     if plain && under != Some((row, *frag)) {
                         marks.iter().for_each(|k| add(k.back.rect, OpKind::Fill(k.back.clone(), pack(k.color))));
+                    }
+                    // Letters that nobody sees can still be marked.
+                    if color.a == 0 && marks.iter().all(|k| k.ink.is_none_or(|i| i.1.a == 0)) {
+                        continue;
                     }
                     let size = self.tree.text_style(row, *owner).font_size;
                     let sigma = (blur * m[0] / 2.0).min(FAINT);
@@ -2646,7 +2651,7 @@ fn bands<'a>(ops: &[Op], glyphs: &[Bitmap], background: Option<u32>, parts: impl
     if ops.is_empty() && background.is_none() {
         return;
     }
-    // Dla małego obrazu uruchamianie wątków trwa dłużej niż malowanie.
+    // For a small picture, starting threads takes longer than painting.
     let parts: Vec<_> = parts.into_iter().collect();
     // Copying a film waits for the memory and not for the processor, so one thread is as fast as six and costs half as much.
     let light = |p: &Canvas| {
@@ -2654,7 +2659,7 @@ fn bands<'a>(ops: &[Op], glyphs: &[Bitmap], background: Option<u32>, parts: impl
         let first = ops.iter().rposition(|o| o.hides(&area)).unwrap_or(0);
         ops[first..].iter().filter(|o| !o.bounds.and(&o.clip).and(&area).is_empty()).all(|o| matches!(o.kind, OpKind::Image { texture: Texture::Film(_), .. }))
     };
-    let threads = if parts.iter().filter(|p| !light(p)).map(|p| p.w * p.h()).sum::<usize>() < 40_000 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()).min(6) };
+    let small = parts.iter().filter(|p| !light(p)).map(|p| p.w * p.h()).sum::<usize>() < 40_000;
     let bands = parts.into_iter().flat_map(|Canvas { x, y, w, stride, px, .. }| px.chunks_mut((stride * BAND).max(1)).enumerate().map(move |(i, px)| Canvas { stride, ..Canvas::new(x, y + (i * BAND) as i32, w, px) }));
     let bands = Mutex::new(bands);
     let work = || {
@@ -2663,10 +2668,7 @@ fn bands<'a>(ops: &[Op], glyphs: &[Bitmap], background: Option<u32>, parts: impl
             band.run_on(background, ops, glyphs);
         }
     };
-    std::thread::scope(|s| {
-        (1..threads).for_each(|_| drop(s.spawn(work)));
-        work();
-    });
+    if small { work() } else { work_together(work) }
 }
 
 /// The area of a command that reads the picture under it, and how far each of its pixels reads. `None` means all of it.

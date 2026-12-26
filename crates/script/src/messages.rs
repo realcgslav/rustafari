@@ -280,6 +280,11 @@ fn transfer(vm: &mut Vm, v: Value, options: bool) -> R<Vec<Value>> {
 
 /// Takes a value apart in the realm of the sender.
 fn pack(vm: &mut Vm, data: Value, list: Vec<Value>) -> R<Load> {
+    // Messages nobody takes count as the sender's memory. Without this, a page that floods a worker would stay over its limit, and
+    // every later script of it, also one that stops the worker, would be interrupted at once.
+    if vm.outside().load(Ordering::Relaxed) > crate::MEMORY / 2 {
+        return Err(clone_error(vm));
+    }
     let (buffers, moved): (Vec<Value>, Vec<Value>) = list.into_iter().partition(|v| v.as_obj().is_some_and(|o| vm.is_buffer(o)));
     let buffers: Vec<ObjId> = buffers.into_iter().filter_map(Value::as_obj).collect();
     let mut things = Vec::new();
@@ -611,6 +616,12 @@ impl End {
     fn send(&self, p: Parcel) -> Option<Home> {
         put(&mut self.other(), p)
     }
+    /// Throws away what the other end hasn't taken yet.
+    pub fn unsend(&self) {
+        // Parcels may hold ends of other pipes, so they go away without the lock.
+        let left = std::mem::take(&mut self.other().queue);
+        drop(left);
+    }
     pub fn alarm(&self) -> Alarm {
         Alarm(self.pipe.clone(), 1 - self.side)
     }
@@ -652,7 +663,7 @@ impl Drop for End {
 
 /// A port of a page or a worker, or an object that behaves like one: `Worker` and the scope of a worker.
 pub(crate) struct Port {
-    end: End,
+    pub(crate) end: End,
     pub object: ObjId,
     pub world: Weak<World>,
     /// It has not started to receive yet.

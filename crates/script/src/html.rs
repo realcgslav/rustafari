@@ -1393,8 +1393,7 @@ fn complete(vm: &mut Vm, a: Args) -> R {
 fn current_src(vm: &mut Vm, a: Args) -> R {
     let n = this_element(vm, &a)?;
     let w = world(vm);
-    let s = w.doc(|d| d.attr(n, "src").or_else(|| d.attr(n, "srcset")?.split_whitespace().next()).unwrap_or_default().to_owned());
-    let s = if s.is_empty() { s } else { w.host.borrow().base().join(&s).map_or(s, |u| u.to_string()) };
+    let s = w.host.borrow().image_url(n).unwrap_or_default();
     Ok(vm.string(s))
 }
 forward! {

@@ -406,6 +406,10 @@ pub trait Host {
     fn flush(&mut self);
     /// Stan obrazu `<img>`: `None`, gdy jeszcze nie przyszedł, a zerowy rozmiar, gdy się nie udał.
     fn image(&self, n: NodeId) -> Option<(f32, f32)>;
+    /// The address of the file chosen for an `<img>`.
+    fn image_url(&self, _: NodeId) -> Option<String> {
+        None
+    }
     fn film(&self, _: NodeId) -> Film {
         Film::default()
     }

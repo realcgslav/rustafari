@@ -137,8 +137,8 @@ impl List {
     }
 
     /// Powiększa przewijaną treść tak, by objęła prostokąt.
-    /// Oddaje część, która sięga poza wszystkie obszary, aż do zera.
-    pub(crate) fn extend(&mut self, mut clip: u32, mut r: Rect) -> Option<Rect> {
+    /// Oddaje część, która sięga poza wszystkie obszary, aż do zera, a jeśli nic nie zostało, to obszar, w którym się zatrzymała.
+    pub(crate) fn extend(&mut self, mut clip: u32, mut r: Rect) -> Result<Rect, Option<(u32, Rect)>> {
         let far = |r: &Rect, (x, y): (f32, f32), back: (bool, bool)| (if back.0 { x.min(r.x0) } else { x.max(r.x1) }, if back.1 { y.min(r.y0) } else { y.max(r.y1) });
         while clip != 0 {
             let c = &mut self.clips[clip as usize];
@@ -146,19 +146,19 @@ impl List {
                 Motion::Sticky(_) | Motion::Follow(_) => clip = c.parent,
                 Motion::Scroll(s) => {
                     s.content = far(&r, s.content, s.back);
-                    return None;
+                    return Err(Some((clip, r)));
                 }
                 Motion::None => {
                     // Za przycięciem nic już nie zajmuje miejsca, ale samo może sięgać poza pudełko (`overflow-clip-margin`).
                     r = r.and(&c.shape.rect);
                     if r.is_empty() || c.sliced {
-                        return None;
+                        return Err(None);
                     }
                     clip = c.parent;
                 }
             }
         }
-        Some(r)
+        Ok(r)
     }
 
     /// Powiększa treść całej strony.
