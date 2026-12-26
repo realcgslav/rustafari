@@ -189,7 +189,7 @@ fn traps() {
 #[test]
 fn damaged_files_always_get_an_answer() {
     let var = |name: &str, or: u64| std::env::var(name).map_or(or, |v| v.parse().unwrap());
-    let mut files = vec![sample()];
+    let mut files = vec![sample(), long()];
     if let Ok(dir) = std::env::var("FILES") {
         files = std::fs::read_dir(dir).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap()).filter(|f| f.len() < 300_000).collect();
     }
@@ -222,6 +222,8 @@ fn damaged_files_always_get_an_answer() {
                 }
             }
         }
+        // The same in parts. It opens or not, but it ends.
+        _ = early(&data);
         let Ok(f) = open(&data) else { continue };
         opened += 1;
         let process = f.reader.process();
@@ -234,4 +236,59 @@ fn damaged_files_always_get_an_answer() {
     }
     eprintln!("{opened} opened, {painted} painted, {died} processes ended");
     assert!(opened > 0 && painted > 0);
+}
+
+/// A file whose first page needs something from its end, with a long second page in between.
+fn long() -> Vec<u8> {
+    file(&[
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 200 100]/Resources<</XObject<</A 7 0 R>>>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>",
+        "<</Type/Page/Parent 2 0 R/Contents 6 0 R/MediaBox[0 0 50 50]>>",
+        &stream("", "/A Do"),
+        &stream("", &format!("%{}\n0 0 50 50 re f", "-".repeat(400_000))),
+        // `A` is also the key of what a link does, which the picture doesn't need.
+        &stream("/Type/XObject/Subtype/Form/BBox[0 0 200 100]", "1 0 0 rg 0 0 100 100 re f"),
+    ])
+}
+
+/// Opens a file from parts, and says how many bytes that took.
+fn early(d: &[u8]) -> (Option<(Reader, Book)>, usize) {
+    let mut taken = 0;
+    let mut fetch = |parts: &[std::ops::Range<usize>]| {
+        taken += parts.iter().map(|r| r.len()).sum::<usize>();
+        Some(parts.iter().map(|r| d[r.clone()].to_vec()).collect())
+    };
+    let first = [0..1000.min(d.len()), d.len().saturating_sub(1500)..d.len()];
+    (Reader::early(d.len(), &first, &mut fetch), taken)
+}
+
+#[test]
+fn the_first_page_before_the_rest() {
+    let d = long();
+    let whole = open(&d).unwrap().draw(0, 200, 100).unwrap();
+    assert_eq!(whole[0], 0xFFFF_0000);
+    let (o, taken) = early(&d);
+    let (reader, book) = o.unwrap();
+    assert!(taken < 10_000, "{taken}");
+    // The second one is smaller, but nobody knows that yet.
+    assert_eq!(book.pages, [(200.0, 100.0); 2]);
+    assert!(reader.data().is_none());
+    let (tx, news) = channel();
+    reader.start(move || _ = tx.send(()));
+    let rest = reader.rest();
+    let f = Open { reader, book, news };
+    assert!(f.draw(0, 200, 100).unwrap() == whole);
+    rest.come(Some(d.clone().into()));
+    let News::Whole(Ok(book)) = f.next() else { panic!() };
+    assert_eq!(book.pages, [(200.0, 100.0), (50.0, 50.0)]);
+    assert_eq!(f.draw(1, 50, 50).unwrap()[0], 0xFF00_0000);
+    assert_eq!(f.reader.data().unwrap()[..], d[..]);
+    // A rest that never comes takes nothing away.
+    let (reader, book) = early(&d).0.unwrap();
+    let (tx, news) = channel();
+    reader.start(move || _ = tx.send(()));
+    reader.rest().come(None);
+    let f = Open { reader, book, news };
+    assert!(matches!(f.next(), News::Whole(Err(_))));
 }
