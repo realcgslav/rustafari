@@ -142,7 +142,8 @@ impl Browser {
         let (text, url) = (p.selected_text(), p.url.clone());
         let mut items = vec![];
         if let Some(to) = under.link {
-            if to.is_http() {
+            // Only a page from the disk may lead to other files.
+            if to.is_http() || to.scheme == "file" && url.scheme == "file" {
                 items.push(("Open link in new tab".into(), Do::Open(to.clone(), false)));
             }
             items.extend(under.file.map(|act| ("Save link".into(), Do::Save(act.into()))));
@@ -220,7 +221,7 @@ impl Browser {
                 self.new_tab(Some(Request { from, refer, activated: true, ..url.into() }), show);
             }
             Do::Copy(text) => {
-                self.wants.push(Want::Copy(text));
+                self.wants.push(Want::Copy(rf_engine::Load::plain(&text)));
                 self.say("Copied".into());
             }
             Do::Save(act) => self.act(self.at, Some(*act), false),

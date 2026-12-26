@@ -175,7 +175,7 @@ enum Zone {
     Seen,
 }
 
-pub(super) struct Nook {
+pub(crate) struct Nook {
     id: u64,
     me: Weak<Nook>,
     nest: Weak<Nest>,
@@ -410,7 +410,7 @@ impl Nook {
     }
 
     /// Czyta stronę, która leży na swoim miejscu.
-    pub(super) fn peek<T>(&self, f: impl FnOnce(&Page) -> T) -> T {
+    pub(crate) fn peek<T>(&self, f: impl FnOnce(&Page) -> T) -> T {
         let page = self.page.borrow().clone();
         let p = page.borrow();
         f(&p.0)
@@ -920,7 +920,7 @@ impl Page {
     }
 
     /// Wykonuje `f` na stronie z ramki `k`.
-    fn into<T>(&mut self, k: &Rc<Nook>, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+    pub(crate) fn into<T>(&mut self, k: &Rc<Nook>, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
         self.lend(|| k.with(f))
     }
 
@@ -1397,7 +1397,7 @@ impl Page {
     // --- Wejście ---
 
     /// Ramka pod punktem okna i ten punkt w jej oknie.
-    fn under(&mut self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
+    pub(crate) fn under(&mut self, at: (f32, f32)) -> Option<(NodeId, Rc<Nook>, (f32, f32))> {
         if self.still || !self.has_kids() || self.on_bar(at) {
             return None;
         }
@@ -1452,6 +1452,20 @@ impl Page {
         let (_, k, p) = self.grabbed(at)?;
         self.frames.as_mut()?.grab = None;
         self.into(&k, |c| c.release(p, mods, middle).1)
+    }
+
+    pub(crate) fn in_grabbed<T>(&mut self, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+        let k = self.frames()?.grab.clone()?;
+        self.into(&k, f)
+    }
+
+    /// Every visible frame, with a point of the window in its own coordinates.
+    pub(crate) fn each_kid_at(&mut self, at: (f32, f32), mut f: impl FnMut(&mut Page, (f32, f32))) {
+        for k in self.seen() {
+            if let Some(c) = k.element().and_then(|n| self.corner(n)) {
+                self.into(&k, |p| f(p, (at.0 - c.0, at.1 - c.1)));
+            }
+        }
     }
 
     /// The frame under the pressed button won't hear about its release.

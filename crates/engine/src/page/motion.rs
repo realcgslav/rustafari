@@ -806,7 +806,7 @@ mod tests {
                                 p.sleep();
                             }
                         }
-                        19 => _ = (p.paste("in\nto"), next(3) == 0 && { p.cut(); true }),
+                        19 => _ = (p.paste(&rf_script::Load::plain("in\nto")), next(3) == 0 && { p.cut(); true }),
                         _ => {
                             p.work(SIZE, &fonts);
                             p.update(SIZE, &fonts, Some(&loader));

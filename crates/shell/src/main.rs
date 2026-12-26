@@ -4,6 +4,7 @@ mod app;
 mod browser;
 mod clipboard;
 mod drive;
+mod haul;
 mod login;
 mod meanwhile;
 mod menu;
@@ -23,6 +24,8 @@ mod pdf_tests;
 mod tests;
 mod touchpad;
 mod ui;
+#[cfg(target_os = "linux")]
+mod wayland;
 
 fn main() {
     // The browser starts itself again to decode films. That process must stay as small as it can.

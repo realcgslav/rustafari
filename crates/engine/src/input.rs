@@ -10,7 +10,7 @@ use crate::{
 use rf_css::{selector::stir, style::{Cursor, WritingMode}};
 use rf_dom::{Control, NodeId, Ns};
 use rf_layout::{Id, Kind};
-use rf_script::Order;
+use rf_script::{Load, Order};
 use rf_net::{Request, Url};
 use rf_render::{Hit, Motion, Rect, thumb, wide};
 use rf_text::Fonts;
@@ -232,7 +232,7 @@ impl Page {
         }
     }
 
-    fn set_active(&mut self, n: Option<NodeId>) {
+    pub(crate) fn set_active(&mut self, n: Option<NodeId>) {
         if self.state.active != n {
             let touched = self.touched(self.state.active, n);
             self.change(stir::ACTIVE, &touched, |p| p.state.active = n);
@@ -245,6 +245,9 @@ impl Page {
             return changed;
         }
         let new = std::mem::replace(&mut self.mouse, at) != at;
+        if at.is_some_and(|at| self.pull_away(at)) {
+            return true;
+        }
         if let (Some(drag), Some(at)) = (self.drag, at) {
             let old = self.state.hover;
             if self.scripted() {
@@ -367,6 +370,12 @@ impl Page {
         let target = chain.iter().copied().find(|&n| self.focusable(n));
         let same = target.is_some() && target == self.state.focus;
         self.set_focus(target, target.is_some_and(|n| self.doc.is_editable(n)));
+        if clicks == 1 && !mods.shift {
+            self.lift = self.lift_at(n, at);
+        }
+        if self.keeps_selection() {
+            return Some(Act::Done);
+        }
         // The user's choice wins over one that a script made before the last layout.
         (self.marked.chosen, self.marked.caret) = (None, None);
         if let Some(n) = target.filter(|&n| self.doc.is_editable(n)) {
@@ -395,7 +404,8 @@ impl Page {
             if let Some(h) = host.filter(|_| clicks == 1 && !mods.shift) {
                 self.marked.caret = self.place_near(at, Some(h));
             }
-            self.drag = pos.filter(|_| clicks == 1).map(|_| Drag::Page);
+            // What can be carried away isn't selected by dragging over it.
+            self.drag = pos.filter(|_| clicks == 1 && self.lift.is_none()).map(|_| Drag::Page);
         }
         if let Some(n) = target.filter(|&n| self.doc.control(n) == Some(Control::Range)) {
             let drag = Drag::Slider(n, self.doc.range(n).value);
@@ -417,6 +427,10 @@ impl Page {
             self.drag = None;
             return (None, Some(self.film_released(n, part, at)));
         }
+        if self.keeps_selection() && !middle {
+            self.unselect(at);
+        }
+        self.lift = None;
         let up = self.node_at(at);
         self.tell_release(up, at, mods, if middle { MIDDLE } else { LEFT });
         let pressed = self.state.active.filter(|&n| self.doc.is_connected(n));
@@ -436,6 +450,20 @@ impl Page {
         let clicks = std::mem::replace(&mut self.clicks, 1);
         let act = self.tell_click(n, at, clicks, mods, middle);
         (Some(n), act.unwrap_or_else(|| self.activate(n, at, middle || mods.ctrl).or_else(|| if middle { None } else { self.film_clicked(n, clicks) })))
+    }
+
+    /// A click on selected text that nobody carried away.
+    fn unselect(&mut self, at: (f32, f32)) {
+        if let Some(n) = self.state.focus.filter(|&n| self.doc.is_editable(n)) {
+            let to = self.field_point(n, at).map_or(0, |p| self.offset_at(n, p));
+            self.edit.iter_mut().for_each(|e| e.go(to, false));
+        } else {
+            self.selection = self.pos_at(at).map(|p| (p, p));
+            let host = self.node_at(at).and_then(|n| self.doc.editing_host(n));
+            (self.marked.chosen, self.marked.caret) = (None, host.and_then(|h| self.place_near(at, Some(h))));
+        }
+        self.remark();
+        self.tell_selection();
     }
 
     /// Wciśnięcie środkowego przycisku nie przenosi fokusu ani nie zaznacza tekstu.
@@ -771,7 +799,7 @@ impl Page {
     }
 
     /// Zmienia pole z fokusem, o ile wolno w nim pisać. `kind` i `data` opisują zmianę skryptom.
-    fn write(&mut self, kind: &str, data: &str, f: impl FnOnce(&mut Edit) -> bool) -> bool {
+    pub(crate) fn write(&mut self, kind: &str, data: &str, f: impl FnOnce(&mut Edit) -> bool) -> bool {
         if self.state.focus.is_none_or(|n| self.doc.attr(n, "readonly").is_some()) {
             return false;
         }
@@ -800,13 +828,14 @@ impl Page {
         self.write("insertText", text, |e| e.insert(text))
     }
 
-    pub fn paste(&mut self, text: &str) -> bool {
-        if let Some(done) = self.in_focus(|p| p.paste(text)) {
+    pub fn paste(&mut self, load: &Load) -> bool {
+        if let Some(done) = self.in_focus(|p| p.paste(load)) {
             return done;
         }
-        if self.carry("paste", text).0 {
+        if self.carry("paste", load).0 {
             return true;
         }
+        let Some(text) = load.text("text/plain") else { return false };
         if self.writes_in().is_some() {
             self.edit_host("insertFromPaste", text, false, false);
             return true;

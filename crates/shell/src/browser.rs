@@ -1,6 +1,7 @@
 //! The browser without a window: tabs, navigation, input and the picture. The window and the tests drive it the same way.
 
 use crate::{
+    haul::Haul,
     login::Login,
     meanwhile::Meanwhile,
     popup::{Popup, Section},
@@ -10,7 +11,7 @@ use crate::{
     touchpad::Touchpad,
     ui::{self, Look, Strip},
 };
-use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Order, Page, Patch, Rect, Request, State, beat};
+use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Freight, Glyphs, Key, Load, Loader, Mods, Order, Page, Patch, Rect, Request, State, beat};
 use rf_net::{Response, Url};
 use rf_text::{Fonts, Spec};
 use std::{
@@ -121,7 +122,7 @@ impl Tab {
     }
 
     /// Nothing is open here and nothing is on its way.
-    fn blank(&self) -> bool {
+    pub(crate) fn blank(&self) -> bool {
         self.page.is_none() && self.pending.is_none() && self.later.is_none()
     }
 
@@ -186,8 +187,14 @@ impl Overlay {
 /// A request to whoever holds the window and the clipboard.
 #[derive(PartialEq, Debug)]
 pub enum Want {
-    Copy(String),
+    Copy(Load),
+    /// Text has been selected. Some systems paste it with the middle button.
+    Mark(String),
     Paste,
+    /// Paste what was last selected.
+    PasteMarked,
+    /// The mouse carries something from a page.
+    Drag(Freight),
     /// Let the mouse carry the window.
     MoveWindow,
     /// Fill the screen, or go back to the previous size.
@@ -275,7 +282,9 @@ pub struct Browser {
     /// The last press: when, where and which in a row.
     pub last: Option<(Instant, (f32, f32), u8)>,
     /// Whoever got the press of a mouse button also gets its release.
-    grabbed: Option<Layer>,
+    pub(crate) grabbed: Option<Layer>,
+    /// What is being dragged from a page or from another program.
+    pub(crate) haul: Option<Haul>,
     /// The tab whose page is running now, if it may be another one than the visible one.
     working: Option<usize>,
     /// Recent crashes, so that a fault outside the page doesn't repeat forever.
@@ -292,7 +301,7 @@ pub struct Browser {
     /// The page's part of the last frame waits until that frame is on the screen.
     owed: bool,
     /// When what lies under the still mouse is looked up again. While the page moves under it, nothing lights up.
-    rest: Option<Instant>,
+    pub(crate) rest: Option<Instant>,
     /// When a page zoomed with the touchpad gets its new layout, if the fingers don't move before.
     pinched: Option<Instant>,
     swipe: Swipe,
@@ -459,6 +468,7 @@ impl Browser {
             mods: Mods::default(),
             last: None,
             grabbed: None,
+            haul: None,
             working: None,
             crashes: vec![],
             carried: None,
@@ -1305,7 +1315,7 @@ impl Browser {
                 }
             }
             Some(Act::Pick(n)) if i == self.at => self.open_field(n),
-            Some(Act::Copy(s)) => self.wants.push(Want::Copy(s)),
+            Some(Act::Copy(s)) => self.wants.push(Want::Copy(Load::plain(&s))),
             Some(Act::Full(on)) if i == self.at => {
                 if self.full == on {
                     // The reader may have made the window full before, and then only the bar is missing already.
@@ -1809,7 +1819,7 @@ impl Browser {
     }
 
     /// Like `target`, for what may run the page's scripts.
-    fn reach<T>(&mut self, l: Layer, f: impl FnOnce(&mut Page, (f32, f32)) -> T) -> Option<T> {
+    pub(crate) fn reach<T>(&mut self, l: Layer, f: impl FnOnce(&mut Page, (f32, f32)) -> T) -> Option<T> {
         let (_, at) = self.target(l)?;
         if l == Layer::Page && !self.tab().blank() {
             return self.busy(self.at, |p, _| f(p, at));
@@ -1818,7 +1828,7 @@ impl Browser {
     }
 
     /// Whether what the mouse does in the layer `l` has to wait for the end of a script.
-    fn waits(&self, l: Layer) -> bool {
+    pub(crate) fn waits(&self, l: Layer) -> bool {
         self.held(self.at) && (l == Layer::Page || l == Layer::List && self.popup.as_ref().is_some_and(Popup::is_of_page))
     }
 
@@ -1833,7 +1843,7 @@ impl Browser {
     }
 
     /// Repeats an action after the script, with the mouse where it was.
-    fn redo(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
+    pub(crate) fn redo(&mut self, f: impl FnOnce(&mut Browser) + 'static) {
         let was = (self.mouse, self.mods);
         self.put_off(move |b| {
             let now = (b.mouse, b.mods);
@@ -1850,7 +1860,7 @@ impl Browser {
         self.grabbed.is_some() || self.carried.is_some() || self.dragged.is_some()
     }
 
-    fn mark(&mut self, l: Layer) {
+    pub(crate) fn mark(&mut self, l: Layer) {
         self.stale[usize::from(l == Layer::Bar)] = true;
     }
 
@@ -1868,6 +1878,9 @@ impl Browser {
             self.latched = None;
         }
         self.mouse = to;
+        if self.hauls() {
+            return self.haul_over();
+        }
         self.drag_tab();
         if self.full && self.popup.is_none() {
             let near = (0.0..if self.peek { self.top() + 8.0 } else { 3.0 }).contains(&to.1);
@@ -1889,6 +1902,10 @@ impl Browser {
             if self.reach(l, |p, at| p.moved((l == now).then_some(at))) == Some(true) {
                 self.mark(l);
             }
+        }
+        self.start_haul();
+        if self.hauls() {
+            return;
         }
         let wait = now == Layer::Bar && self.grabbed.is_none() && self.tip_text().is_some();
         self.tip = if wait { (Some(Instant::now() + TIP).filter(|_| !self.tip.1), self.tip.1) } else { (None, false) };
@@ -1928,26 +1945,35 @@ impl Browser {
         Some((text, more, p.window_rect(p.by_id(id)?)?.x0))
     }
 
+    /// How much room a text takes in a note.
+    pub(crate) fn note_width(&self, s: &str) -> f32 {
+        let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
+        if s.is_empty() { 0.0 } else { self.fonts.width(s, &spec) + 8.0 }
+    }
+
     /// The address of the link under the mouse, the message next to a field, or the name of a button.
-    fn refresh_status(&mut self) {
+    pub(crate) fn refresh_status(&mut self) {
         if self.glancing() {
             return;
         }
         let (size, top, zoom) = (self.size, self.top(), self.tab().zoom);
-        let named = self.tip.1 || self.focus == Focus::Bar && self.popup.is_none();
+        let named = !self.hauls() && self.tip.1 || self.focus == Focus::Bar && self.popup.is_none();
         let tip = if named { self.tip_text() } else { None };
         let page = self.tabs[self.at].page.as_ref();
         let link = || page.filter(|_| self.popup.is_none()).and_then(Page::hovered_link).map(|u| u.to_string());
         let old = self.status.as_ref().map(|o| (o.html.clone(), o.rect));
+        // The sign of a full screen comes before everything, so that a page can't cover it.
         let sign = self.sign.as_ref().map(|s| s.1.clone());
-        let text = sign.clone().or_else(|| self.note.as_ref().map(|n| n.text.clone())).or_else(link).map(|t| (t, String::new(), None));
+        let carried = self.haul.as_ref().map(|h| h.label());
+        let held = carried.is_some();
+        let text = sign.clone().or_else(|| carried.unwrap_or_else(|| self.note.as_ref().map(|n| n.text.clone()).or_else(link))).map(|t| (t, String::new(), None));
         if let Some((text, more, under)) = text.or(tip.map(|(text, more, x)| (text, more, Some(x)))) {
-            let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
-            let width = |s: &str| if s.is_empty() { 0.0 } else { self.fonts.width(s, &spec) + 8.0 };
+            let width = |s: &str| self.note_width(s);
             let w = (width(&text) + width(&more) + 13.0).min(size.0 * 0.6).ceil();
             let field = page.filter(|_| self.note.as_ref().is_some_and(|n| n.field)).and_then(Page::focus_rect);
             let (x, y) = match field {
                 _ if sign.is_some() => ((size.0 - w) / 2.0, top + 24.0),
+                _ if held => ((self.mouse.0 + 14.0).min(size.0 - w - 4.0).max(0.0), (self.mouse.1 + 12.0).min(size.1 - ui::NOTE - 4.0)),
                 _ if let Some(x) = under => (x.min(size.0 - w - 8.0).max(8.0), top + 4.0),
                 Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - ui::NOTE)),
                 // The label makes way for the mouse by going to the other side of the window.
@@ -1969,6 +1995,8 @@ impl Browser {
 
     /// `late` is a press that had to wait for a script. The keyboard has followed it already, and may be elsewhere by now.
     fn press_now(&mut self, middle: bool, late: bool) {
+        // Whoever got the last thing never said that it had it.
+        self.haul_end(0);
         let l = self.layer();
         if self.asks() && l == Layer::Page {
             return;
@@ -2051,6 +2079,9 @@ impl Browser {
         let around = start && p.node_at(at).and_then(|n| p.id_of(n)) != Some("field");
         let tab = self.tab().id;
         let act = if around { None } else { self.reach(l, |p, at| p.press(at, clicks, mods)).flatten() };
+        if (start || l != Layer::Page) && let Some((p, _)) = self.target(l) {
+            p.fasten();
+        }
         self.touchpad.stop();
         self.mark(l);
         if l == Layer::Page {
@@ -2123,13 +2154,32 @@ impl Browser {
         }
     }
 
+    /// The press is over without a click: something else has the mouse now.
+    pub(crate) fn forget_press(&mut self) {
+        (self.grabbed, self.pressed, self.carried, self.dragged, self.last) = (None, None, None, None, None);
+    }
+
+    /// Gives the selected text to the system, in case the reader wants to paste it with the middle button.
+    fn tell_marked(&mut self) {
+        if let Some(p) = self.focused_page().filter(|p| p.has_selection()) {
+            let text = p.selected_text();
+            if !text.is_empty() {
+                self.wants.push(Want::Mark(text));
+            }
+        }
+    }
+
     /// The identifier of what lies under the mouse on a layer of the interface.
-    fn id_under(&mut self, l: Layer) -> Option<String> {
+    pub(crate) fn id_under(&mut self, l: Layer) -> Option<String> {
         let (p, at) = self.target(l).filter(|_| l != Layer::Page)?;
         p.node_at(at).and_then(|n| p.id_of(n)).map(str::to_owned)
     }
 
     pub fn release(&mut self, middle: bool) {
+        if self.hauls() {
+            self.haul_drop();
+            return;
+        }
         if self.aimed || self.grabbed.is_some_and(|l| self.waits(l)) && !self.page().is_some_and(Page::pulled) {
             return self.redo(move |b| b.release(middle));
         }
@@ -2152,6 +2202,13 @@ impl Browser {
         // A popup's own click may begin on one part of a row and end on another.
         let id = if l == Layer::List { id.or(same) } else { same };
         self.mark(l);
+        self.tell_marked();
+        if middle && act.is_none() && self.reach(l, Page::aim).unwrap_or(false) {
+            if l == Layer::Page {
+                self.set_focus(if self.tab().blank() { Focus::Field } else { Focus::Page });
+            }
+            return self.wants.push(Want::PasteMarked);
+        }
         match (l, id) {
             (Layer::Page, _) => {
                 self.aside = middle || mods.ctrl;
@@ -2307,18 +2364,21 @@ impl Browser {
     }
 
     pub fn cursor(&mut self) -> Cursor {
+        if let Some(h) = &self.haul {
+            return if h.effect == 0 { Cursor::NotAllowed } else { Cursor::Grabbing };
+        }
         let l = self.grabbed.unwrap_or_else(|| self.layer());
         self.target(l).map_or(Cursor::Default, |(p, _)| p.cursor())
     }
 
     pub fn left_window(&mut self) {
-        if self.grabbed.is_none() {
+        if self.grabbed.is_none() && !self.hauls() {
             self.moved((-1.0, -1.0));
         }
     }
 
     /// An action of the user renews the page's limit of downloads and clears the warning about closing.
-    fn touch(&mut self) {
+    pub(crate) fn touch(&mut self) {
         self.tab_mut().files = 0;
         self.warned = false;
     }
@@ -2337,6 +2397,9 @@ impl Browser {
                 return self.redo(move |b| _ = b.busy(b.at, |p, _| p.hear_key(&key, mods)));
             }
             return self.redo(move |b| b.key(key));
+        }
+        if key == Key::Escape && self.hauls() {
+            return self.haul_end(0);
         }
         self.unpinch();
         self.typed = Instant::now();
@@ -2402,13 +2465,13 @@ impl Browser {
                 (",", _) => self.toggle_settings(),
                 ("c" | "x", _) => {
                     let Some(p) = self.focused_page() else { return true };
-                    let text = p.selected_text();
-                    let (stopped, text) = p.carry(if t == "x" { "cut" } else { "copy" }, &text);
-                    if !text.is_empty() {
+                    let (stopped, own) = p.carry(if t == "x" { "cut" } else { "copy" }, &Load::default());
+                    let load = if stopped { own } else { Load::plain(&p.selected_text()) };
+                    if load.texts.iter().any(|t| !t.1.is_empty()) {
                         if t == "x" && !stopped {
                             p.cut();
                         }
-                        self.wants.push(Want::Copy(text));
+                        self.wants.push(Want::Copy(load));
                         self.typed_in();
                     }
                 }
@@ -2483,27 +2546,34 @@ impl Browser {
         }
     }
 
-    pub fn paste(&mut self, text: &str) {
-        self.write(text, Page::paste);
+    pub fn paste(&mut self, load: Load) {
+        self.write(move |p| _ = p.paste(&load));
     }
 
     /// Text from an input method.
     pub fn insert(&mut self, text: &str) {
-        self.write(text, Page::insert);
+        let text = text.to_owned();
+        self.write(move |p| _ = p.insert(&text));
     }
 
-    fn write(&mut self, text: &str, how: fn(&mut Page, &str) -> bool) {
+    fn write(&mut self, how: impl FnOnce(&mut Page) + 'static) {
         if self.keys_wait() {
-            let text = text.to_owned();
-            return self.redo(move |b| b.write(&text, how));
+            // Boxed, because the type would hold itself otherwise.
+            let how: Box<dyn FnOnce(&mut Page)> = Box::new(how);
+            return self.redo(move |b| b.write(how));
         }
         self.typed = Instant::now();
         self.need_field();
         if self.focus == Focus::Page && !self.popup.as_ref().is_some_and(Popup::types) {
-            self.busy_seen(|p| how(p, text));
+            self.busy_seen(how);
         } else if let Some(p) = self.focused_page() {
-            how(p, text);
+            how(p);
         }
+        self.typed_field();
+    }
+
+    /// The text of the address field was changed at once and not by a key.
+    pub(crate) fn typed_field(&mut self) {
         self.completed = None;
         self.own = self.field().map(|b| b.page.text_in("field")).unwrap_or_default();
         self.typed_in();
@@ -2549,7 +2619,7 @@ impl Browser {
         let Some((url, rest)) = self.store.complete(&self.own) else { return };
         self.completed = Some(url);
         if let Some(p) = self.field_mut().map(|b| &mut b.page) {
-            p.paste(&rest);
+            p.paste(&Load::plain(&rest));
             for _ in rest.chars() {
                 p.key(&Key::Left, Mods { shift: true, ..Mods::default() });
             }
@@ -2650,7 +2720,7 @@ impl Browser {
         // A background tab doesn't move the picture, so only the visible one wakes us. What moves already is drawn when the screen
         // asks for a frame, and an alarm for "now" would only spin until then.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).filter(|d| !d.is_zero()).map(|d| now + d);
-        [sleep, refresh, scripts, moves, (self.flooded || self.is_behind()).then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.sign.as_ref().map(|s| s.0), self.pinched, self.spare_until()].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, (self.flooded || self.is_behind()).then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.sign.as_ref().map(|s| s.0), self.haul_wakes(), self.pinched, self.spare_until()].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -2702,6 +2772,7 @@ impl Browser {
             self.sign = None;
             self.refresh_status();
         }
+        self.haul_tick(now);
         if self.tip.0.is_some_and(|t| t <= now) {
             self.tip = (None, true);
             self.refresh_status();

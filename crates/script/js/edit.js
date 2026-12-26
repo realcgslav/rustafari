@@ -429,7 +429,7 @@
   };
 
   const DELETE = { deleteContentBackward: [-1, false], deleteContentForward: [1, false], deleteWordBackward: [-1, true], deleteWordForward: [1, true] };
-  const WRITE = { insertText: write, insertFromPaste: paste, insertParagraph: paragraph, insertLineBreak: line, insertHTML: (_, html) => insertHTML(html) };
+  const WRITE = { insertText: write, insertFromPaste: paste, insertFromDrop: paste, insertParagraph: paragraph, insertLineBreak: line, insertHTML: (_, html) => insertHTML(html) };
   /** What the user, or `execCommand`, does in an editable element. Returns whether anything could be done. */
   const edit = (kind, data, extend, far, at = document.activeElement) => {
     const host = hostOf(at);
@@ -446,7 +446,7 @@
       if (to) by < 0 ? (r.setStart(...to), r.setEnd(...from)) : (r.setStart(...from), r.setEnd(...to));
     }
     const text = kind === 'insertText' ? data : null, details = { inputType: kind, data: text };
-    if (kind === 'insertFromPaste') { details.dataTransfer = new DataTransfer(); details.dataTransfer.setData('text/plain', data); }
+    if (kind === 'insertFromPaste' || kind === 'insertFromDrop') { details.dataTransfer = new DataTransfer(); details.dataTransfer.setData('text/plain', data); }
     if (!$.fire(host, 'InputEvent', 'beforeinput', { ...details, targetRanges: [new StaticRange(r)] }, true, true)) return true;
     const deletes = kind.startsWith('delete');
     if (deletes && r.collapsed) return false;
@@ -461,14 +461,22 @@
     return true;
   };
 
+  /** Text dropped at a place in an editable element. With `moves` what is selected goes away first. It ends up selected. */
+  const drop = (node, offset, text, moves) => {
+    const r = document.createRange(), s = getSelection();
+    r.setStart(node, offset);
+    if (moves) edit('deleteByDrag', '', false, false, s.anchorNode);
+    s.collapse(r.startContainer, r.startOffset);
+    edit('insertFromDrop', text, false, false, s.anchorNode);
+    if (s.focusNode) s.setBaseAndExtent(r.startContainer, r.startOffset, s.focusNode, s.focusOffset);
+  };
+
   // --- The clipboard ---
 
-  /** Tells the page about `copy`, `cut` or `paste`. Returns whether the page stopped it, and the text to go on with. */
-  const carry = (kind, text) => {
-    const data = new DataTransfer(), at = document.activeElement, field = at?.matches('input, textarea');
-    if (kind === 'paste') data.setData('text/plain', text);
-    const go = $.fire(field ? at : getSelection().anchorNode ?? document.body, 'ClipboardEvent', kind, { clipboardData: data }, true, true, true);
-    return go ? [false, text] : [true, kind === 'paste' ? '' : data.getData('text/plain')];
+  /** Tells the page about `copy`, `cut` or `paste` with a transfer. Returns whether the page stopped it. */
+  const carry = (kind, clipboardData) => {
+    const at = document.activeElement, field = at?.matches('input, textarea');
+    return !$.fire(field ? at : getSelection().anchorNode ?? document.body, 'ClipboardEvent', kind, { clipboardData }, true, true, true);
   };
   const COMMANDS = { inserttext: 'insertText', insertparagraph: 'insertParagraph', insertlinebreak: 'insertLineBreak', inserthtml: 'insertHTML', delete: 'deleteContentBackward', forwarddelete: 'deleteContentForward', selectall: 'selectAll', undo: 'historyUndo', redo: 'historyRedo', bold: 'formatBold', italic: 'formatItalic', underline: 'formatUnderline', strikethrough: 'formatStrikeThrough' };
   /** Where commands work: also from a button of the page, which has the focus while the text stays marked. */
@@ -479,10 +487,11 @@
     if (command !== 'copy' && command !== 'cut') return Object.hasOwn(COMMANDS, command) && edit(COMMANDS[command], `${value ?? ''}`, false, false, target());
     if (!$.active()) return false;
     const at = document.activeElement, field = at?.matches('input, textarea') && at.selectionStart !== null;
-    const [stopped, text] = carry(command, field ? at.value.slice(at.selectionStart, at.selectionEnd) : `${getSelection()}`);
-    if (!stopped && (text === '' || !$.copy(text))) return false;
+    const data = new DataTransfer(), stopped = carry(command, data);
+    const text = stopped ? data.getData('text/plain') : field ? at.value.slice(at.selectionStart, at.selectionEnd) : `${getSelection()}`;
+    if (!stopped && text === '' || !$.copy(text)) return false;
     if (!stopped && command === 'cut' && !field) edit('deleteByCut');
-    return !stopped || $.copy(text);
+    return true;
   };
   /** `document.queryCommandState` */
   const state = (_, command) => {
@@ -513,5 +522,5 @@
     return r;
   };
   const supports = (_, c) => { c = `${c}`.toLowerCase(); return c === 'copy' || c === 'cut' || Object.hasOwn(COMMANDS, c); };
-  return { CaretPosition, edit, carry, execCommand, modify, caretPosition, caretRange, supports, state };
+  return { CaretPosition, edit, drop, carry, execCommand, modify, caretPosition, caretRange, supports, state };
 })

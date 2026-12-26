@@ -20,7 +20,7 @@ impl Page {
     }
 
     /// Element, do którego trafia zdarzenie bez konkretnego celu.
-    fn root(&self) -> Option<NodeId> {
+    pub(crate) fn root(&self) -> Option<NodeId> {
         let find = |tag: &str| self.doc.children(NodeId::ROOT).chain(self.doc.children(NodeId::ROOT).flat_map(|h| self.doc.children(h))).find(|&n| self.doc.is_html(n, tag));
         find("body").or_else(|| find("html"))
     }
@@ -28,7 +28,18 @@ impl Page {
     pub(crate) fn mouse(&mut self, n: Option<NodeId>, kind: &str, at: (f32, f32), mods: Mods, more: &[(&str, Field)]) -> bool {
         let quiet = matches!(kind, "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave");
         let pointer = kind.starts_with("pointer") || matches!(kind, "click" | "auxclick" | "contextmenu");
-        let mut fields = vec![
+        let mut fields = Page::point(at, mods);
+        if pointer {
+            fields.extend([("pointerId", Field::Num(1.0)), ("pointerType", Field::Text("mouse".into())), ("isPrimary", Field::Bool(true))]);
+        }
+        fields.extend_from_slice(more);
+        let iface = if kind == "wheel" { "WheelEvent" } else if pointer { "PointerEvent" } else { "MouseEvent" };
+        self.send(n.or_else(|| self.root()), iface, kind, (!quiet, !quiet, true), &fields)
+    }
+
+    /// Where the mouse is and which keys are held, for an event.
+    pub(crate) fn point(at: (f32, f32), mods: Mods) -> Vec<(&'static str, Field)> {
+        vec![
             ("view", Field::Window),
             ("clientX", Field::Num(at.0 as f64)),
             ("clientY", Field::Num(at.1 as f64)),
@@ -37,13 +48,7 @@ impl Page {
             ("ctrlKey", Field::Bool(mods.ctrl)),
             ("shiftKey", Field::Bool(mods.shift)),
             ("altKey", Field::Bool(mods.alt)),
-        ];
-        if pointer {
-            fields.extend([("pointerId", Field::Num(1.0)), ("pointerType", Field::Text("mouse".into())), ("isPrimary", Field::Bool(true))]);
-        }
-        fields.extend_from_slice(more);
-        let iface = if kind == "wheel" { "WheelEvent" } else if pointer { "PointerEvent" } else { "MouseEvent" };
-        self.send(n.or_else(|| self.root()), iface, kind, (!quiet, !quiet, true), &fields)
+        ]
     }
 
     /// Mysz przeszła z elementu `old` nad `new`.

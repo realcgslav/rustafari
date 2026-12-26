@@ -607,7 +607,7 @@ impl Browser {
     /// Searches for the file by name and points at it.
     fn point_at_file(&mut self, path: &Path) {
         let Some((name, l)) = path.file_name().zip(self.list.as_mut()) else { return };
-        l.page.paste(&name.to_string_lossy());
+        l.page.paste(&rf_engine::Load::plain(&name.to_string_lossy()));
         self.refresh_chooser();
         let Some(Popup { kind: Kind::Chooser(c), .. }) = &self.popup else { return };
         let at = c.shown.iter().position(|e| e.is_some_and(|e| c.all[e].path == path));

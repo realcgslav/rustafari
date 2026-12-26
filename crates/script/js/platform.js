@@ -8,58 +8,107 @@
   const refuse = (msg) => Promise.reject(err('NotAllowedError', msg));
 
   // --- Clipboard ---
+  // What may be done with a transfer: everything, reading, or only asking what is there. After its event nothing is left of it.
+  const WRITE = 0, READ = 1, PEEK = 2, GONE = 3;
   class DataTransferItem {
-    #kind; #type; #data;
-    constructor(key, kind, type, data) { only(key); this.#kind = kind; this.#type = type; this.#data = data; }
-    get kind() { return this.#kind; }
-    get type() { return this.#type; }
-    getAsString(f) { if (this.#kind === 'string' && f) $.task(f, this.#data); }
-    getAsFile() { return this.#kind === 'file' ? this.#data : null; }
+    #kind; #type; #data; #owner;
+    constructor(key, kind, type, data, owner) { only(key); this.#kind = kind; this.#type = type; this.#data = data; this.#owner = owner; }
+    get kind() { return this.#open(GONE) ? this.#kind : ''; }
+    get type() { return this.#open(GONE) ? this.#type : ''; }
+    getAsString(f) { if (this.#kind === 'string' && f && this.#open(PEEK)) $.task(f, this.#data); }
+    getAsFile() { return this.#kind === 'file' && this.#open(PEEK) ? this.#data : null; }
     webkitGetAsEntry() { return null; }
+    #open(mode) { return modeOf(this.#owner) < mode; }
     static data(i) { return i.#data; }
+    static kind(i) { return i.#kind; }
   }
-  const { data: dataOf } = DataTransferItem;
+  const { data: dataOf, kind: kindOf } = DataTransferItem;
   delete DataTransferItem.data;
+  delete DataTransferItem.kind;
   class DataTransferItemList {
-    #all = [];
-    constructor(key) { only(key); }
+    #all = []; #owner;
+    constructor(key, owner) { only(key); this.#owner = owner; }
     get length() { return this.#all.length; }
     add(data, type) {
       const file = data instanceof $.use('File'), kind = file ? 'file' : 'string';
       type = file ? data.type : `${type}`.toLowerCase();
-      if (!file && this.#all.some((x) => x.kind === kind && x.type === type)) throw err('NotSupportedError', `An item already exists for type '${type}'.`);
-      const item = new DataTransferItem($, kind, type, file ? data : `${data}`);
+      if (modeOf(this.#owner) !== WRITE) return null;
+      if (!file && this.#all.some((x) => kindOf(x) === kind && x.type === type)) throw err('NotSupportedError', `An item already exists for type '${type}'.`);
+      return this.#put(kind, type, file ? data : `${data}`);
+    }
+    remove(i) {
+      if (modeOf(this.#owner) !== WRITE) throw err('InvalidStateError', 'The transfer can only be read now.');
+      this.#all.splice(i, 1);
+      this.#show();
+    }
+    clear() { if (modeOf(this.#owner) === WRITE) this.#empty(); }
+    [Symbol.iterator]() { return this.#all.values(); }
+    #put(kind, type, data) {
+      const item = new DataTransferItem($, kind, type, data, this.#owner);
       this.#all.push(item);
       this.#show();
       return item;
     }
-    remove(i) { this.#all.splice(i, 1); this.#show(); }
-    clear() { this.#all = []; this.#show(); }
-    [Symbol.iterator]() { return this.#all.values(); }
+    #empty() { this.#all = []; this.#show(); }
     #show() {
       for (const k of Object.keys(this)) delete this[k];
       this.#all.forEach((x, i) => { this[i] = x; });
     }
+    static put(l, ...item) { return l.#put(...item); }
+    static empty(l) { l.#empty(); }
   }
+  const { put: putIn, empty: emptied } = DataTransferItemList;
+  delete DataTransferItemList.put;
+  delete DataTransferItemList.empty;
   const format = (f) => { f = `${f}`.toLowerCase(); return f === 'text' ? 'text/plain' : f === 'url' ? 'text/uri-list' : f; };
+  const EFFECTS = ['none', 'copy', 'link', 'move'], ALLOWED = ['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'];
   class DataTransfer {
-    #items = new DataTransferItemList($); #drop = 'none'; #allowed = 'none';
+    #mode = WRITE; #items = new DataTransferItemList($, this); #drop = 'none'; #allowed = 'none';
     get items() { return this.#items; }
-    get types() { return Object.freeze([...new Set([...this.#items].map((x) => x.kind === 'file' ? 'Files' : x.type))]); }
-    get files() { return $.use('fileList')([...this.#items].filter((x) => x.kind === 'file').map(dataOf)); }
+    get types() { return Object.freeze([...new Set([...this.#items].map((x) => kindOf(x) === 'file' ? 'Files' : x.type))]); }
+    get files() { return $.use('fileList')(this.#mode < PEEK ? [...this.#items].filter((x) => kindOf(x) === 'file').map(dataOf) : []); }
     get dropEffect() { return this.#drop; }
-    set dropEffect(v) { if (['none', 'copy', 'link', 'move'].includes(v)) this.#drop = v; }
+    set dropEffect(v) { if (EFFECTS.includes(v)) this.#drop = v; }
     get effectAllowed() { return this.#allowed; }
-    set effectAllowed(v) { if (['none', 'copy', 'copyLink', 'copyMove', 'link', 'linkMove', 'move', 'all', 'uninitialized'].includes(v)) this.#allowed = v; }
-    getData(f) { const x = this.#find(format(f)); return x ? dataOf(x) : ''; }
-    setData(f, data) { this.clearData(f); this.#items.add(`${data}`, format(f)); }
+    set effectAllowed(v) { if (this.#mode === WRITE && ALLOWED.includes(v)) this.#allowed = v; }
+    getData(f) {
+      const x = this.#mode < PEEK && this.#find(format(f));
+      // `url` means the first address of the list.
+      return !x ? '' : `${f}`.toLowerCase() === 'url' ? dataOf(x).split(/\r?\n/).find((l) => l && !l.startsWith('#')) ?? '' : dataOf(x);
+    }
+    setData(f, data) {
+      if (this.#mode !== WRITE) return;
+      this.clearData(f);
+      this.#items.add(`${data}`, format(f));
+    }
     clearData(f) {
+      if (this.#mode !== WRITE) return;
       const all = [...this.#items];
-      for (let i = all.length - 1; i >= 0; i--) if (all[i].kind === 'string' && (f === undefined || all[i].type === format(f))) this.#items.remove(i);
+      for (let i = all.length - 1; i >= 0; i--) if (kindOf(all[i]) === 'string' && (f === undefined || all[i].type === format(f))) this.#items.remove(i);
     }
     setDragImage() {}
-    #find(type) { return [...this.#items].find((x) => x.kind === 'string' && x.type === type); }
+    #find(type) { return [...this.#items].find((x) => kindOf(x) === 'string' && x.type === type); }
+    static mode(t) { return t.#mode; }
+    static open(mode, texts, files, allowed, effect) {
+      const t = new DataTransfer();
+      for (let i = 0; i < texts.length; i += 2) putIn(t.#items, 'string', texts[i], mode < PEEK ? texts[i + 1] : '');
+      for (const f of files) putIn(t.#items, 'file', f.type, mode < PEEK ? f : null);
+      t.#mode = mode; t.#allowed = allowed; t.#drop = effect;
+      return t;
+    }
+    static close(t) {
+      const out = [t.#allowed, t.#drop, ...[...t.#items].filter((x) => kindOf(x) === 'string').flatMap((x) => [x.type, dataOf(x)])];
+      t.#mode = GONE;
+      emptied(t.#items);
+      return out;
+    }
   }
+  const { mode: modeOf, open: openTransfer, close: closeTransfer } = DataTransfer;
+  delete DataTransfer.mode;
+  delete DataTransfer.open;
+  delete DataTransfer.close;
+  /** A transfer for one event. Files come as five values each: a number or bytes, name, type, size and time. */
+  const transfer = (mode, texts, flat, allowed, effect) => openTransfer(mode, texts, flat.length ? $.use('filesOf')(flat) : [], allowed, effect);
 
   class ClipboardItem {
     #data; #style;
@@ -250,6 +299,6 @@
   $.brand(DataTransferItem, DataTransferItemList, DataTransfer, ClipboardItem, Clipboard, GeolocationPositionError, GeolocationPosition, GeolocationCoordinates, Geolocation, MediaDevices, PermissionStatus, Permissions, StorageManager, UserActivation, Lock, LockManager, Scheduler);
   return {
     DataTransferItem, DataTransferItemList, DataTransfer, ClipboardItem, Clipboard, GeolocationPositionError, GeolocationPosition, GeolocationCoordinates, Geolocation, MediaDevices, PermissionStatus, Permissions, StorageManager, UserActivation, Lock, LockManager, Scheduler, scheduler: new Scheduler($),
-    clipboard: new Clipboard($), geolocation: new Geolocation($), mediaDevices: new MediaDevices($), permissions: new Permissions($), storage: new StorageManager($), userActivation: new UserActivation($), locks: new LockManager($), windowOf
+    transfer, closeTransfer, clipboard: new Clipboard($), geolocation: new Geolocation($), mediaDevices: new MediaDevices($), permissions: new Permissions($), storage: new StorageManager($), userActivation: new UserActivation($), locks: new LockManager($), windowOf
   };
 })

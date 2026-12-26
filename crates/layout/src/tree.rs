@@ -16,6 +16,11 @@ pub type Id = usize;
 /// Kolor zaznaczenia, gdy strona nie podała `accent-color`.
 pub const ACCENT: Color = Color::rgb(0, 0x75, 0xFF);
 
+/// The colour of what is switched on in a control.
+pub fn accent(s: &Style) -> Color {
+    s.accent.unwrap_or(if s.dark { Color::rgb(0x99, 0xC8, 0xFF) } else { ACCENT })
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
     /// Kontener z dziećmi blokowymi.
@@ -900,7 +905,7 @@ impl Builder<'_> {
         if usual {
             // The usual handle on a track that the page has styled.
             let side = Size::Len(Len::px(16.0 * own.rare.zoomed));
-            knob = Style { width: side.clone(), height: side, margin_top: thumb.margin_top.clone(), bg_color: Paint::Color(own.accent.unwrap_or(ACCENT)), ..Style::anonymous(own, Display::Block) };
+            knob = Style { width: side.clone(), height: side, margin_top: thumb.margin_top.clone(), bg_color: Paint::Color(accent(own)), ..Style::anonymous(own, Display::Block) };
             let half = || (Len::pct(0.5), Len::pct(0.5));
             (knob.radius_tl, knob.radius_tr, knob.radius_br, knob.radius_bl) = (half(), half(), half(), half());
         }

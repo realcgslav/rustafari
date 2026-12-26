@@ -11,6 +11,7 @@ use crate::{
 use rf_dom::NodeId;
 use rf_layout::{Frag, Id, Kind, clusters, spec, stretch};
 use rf_render::Rect;
+use rf_script::Load;
 
 impl Page {
     fn units(&self, n: NodeId) -> usize {
@@ -202,12 +203,12 @@ impl Page {
         self.repaint = true;
     }
 
-    /// Tells the page about `copy`, `cut` or `paste`: whether the page stopped it, and the text to go on with.
-    pub fn carry(&mut self, kind: &str, text: &str) -> (bool, String) {
-        if let Some(done) = self.in_focus(|p| p.carry(kind, text)) {
+    /// Tells the page about `copy`, `cut` or `paste`: whether the page stopped it, and what it has put there instead.
+    pub fn carry(&mut self, kind: &str, load: &Load) -> (bool, Load) {
+        if let Some(done) = self.in_focus(|p| p.carry(kind, load)) {
             return done;
         }
         self.gesture(false);
-        self.script(|r| if r.wants(kind) { r.carry(kind, text) } else { None }).flatten().unwrap_or_else(|| (false, text.to_owned()))
+        self.script(|r| if r.wants(kind) { r.carry(kind, load) } else { None }).flatten().unwrap_or_default()
     }
 }

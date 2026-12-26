@@ -24,8 +24,9 @@ rf-wasm = { path = "crates/wasm" }
 rf-engine = { path = "crates/engine" }
 
 # Oddaje gotowy obraz systemowi okien bez GPU. Pomiar w docs/EKSPERYMENTY.md.
-# Schowek Waylanda i X11: dwie małe biblioteki na zależnościach, które wnosi winit. 0.7.2, bo nowsza dubluje sctk.
-smithay-clipboard = "=0.7.2"
+# The clipboard and dragging. `winit` brings the Wayland ones, so they cost nothing; the one for X11 is small and stands on what `winit` brings.
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 x11-clipboard = "0.9"
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
 # Without the default window frame: the browser draws its own bar, so the frame and its libraries would only take memory.

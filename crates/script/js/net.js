@@ -115,14 +115,21 @@
     [Symbol.iterator]() { return this.#list[Symbol.iterator](); }
   }
   const chosen = new WeakMap();
+  /** Files from five values each: the number of a file on the disk or the bytes, then name, type, size and time of the last change. */
+  const filesOf = (flat) => {
+    const all = [];
+    for (let i = 0; i < flat.length; i += 5) {
+      const [from, name, type, size, lastModified] = flat.slice(i, i + 5);
+      all.push(typeof from === 'number' ? diskBlob(new File([], name, { lastModified }), from, 0, size, type) : new File([from], name, { type, lastModified }));
+    }
+    return all;
+  };
   /** Pliki wybrane w polu. Lista jest ta sama, dopóki użytkownik nie wybierze innych. */
   const inputFiles = (el) => {
     if (el.type !== 'file') return null;
     const flat = $.files(el), old = chosen.get(el), key = `${flat.filter((_, i) => i % 5 === 0)}`;
     if (old?.key === key) return old.list;
-    const all = [];
-    for (let i = 0; i < flat.length; i += 5) all.push(diskBlob(new File([], flat[i + 1], { lastModified: flat[i + 4] }), flat[i], 0, flat[i + 3], flat[i + 2]));
-    const list = new FileList($, all);
+    const list = new FileList($, filesOf(flat));
     chosen.set(el, { key, list });
     return list;
   };
@@ -677,5 +684,5 @@
     Object.setPrototypeOf(C.prototype, Object.prototype);
   }
   $.brand(TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
-  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles, fileList: (l) => new FileList($, l), formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobData, blobType, blobOf, base64 };
+  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles, filesOf, fileList: (l) => new FileList($, l), formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobData, blobType, blobOf, base64 };
 })

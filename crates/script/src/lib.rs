@@ -157,6 +157,93 @@ pub enum Field {
     Window,
 }
 
+fn values<'a>(vm: &mut Vm, fields: &[(&'a str, Field)]) -> Vec<(&'a str, Value)> {
+    let value = |vm: &mut Vm, f: &Field| match f {
+        Field::Num(n) => Value::num(*n),
+        Field::Bool(b) => (*b).into(),
+        Field::Text(s) => vm.string(&**s),
+        Field::Node(n) => world::wrap_opt(vm, *n),
+        Field::Window => vm.global().into(),
+    };
+    fields.iter().map(|(k, f)| (*k, value(vm, f))).collect()
+}
+
+/// What is dragged or lies on the clipboard.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Load {
+    /// Texts with their types, such as `text/plain`.
+    pub texts: Vec<(String, String)>,
+    pub files: Vec<Parcel>,
+}
+
+/// A file from the disk, or one that is only in memory.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Parcel {
+    Disk(rf_dom::Picked),
+    Made { name: String, kind: String, data: std::sync::Arc<[u8]> },
+}
+
+impl Load {
+    pub fn text(&self, kind: &str) -> Option<&str> {
+        self.texts.iter().find(|t| t.0 == kind).map(|t| &*t.1)
+    }
+
+    pub fn plain(text: &str) -> Load {
+        Load { texts: vec![("text/plain".into(), text.into())], files: vec![] }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.texts.is_empty() && self.files.is_empty()
+    }
+}
+
+/// What a page may do with a load during an event: change it, read it, or only see what kinds of things are there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Access {
+    Write,
+    Read,
+    Peek,
+}
+
+/// A `DataTransfer` for one event.
+fn transfer(vm: &mut Vm, access: Access, load: &Load, allowed: &str, effect: &str) -> R {
+    let mut texts = Vec::new();
+    for (kind, text) in &load.texts {
+        texts.extend([vm.string(&**kind), if access == Access::Peek { vm.string("") } else { vm.string(&**text) }]);
+    }
+    let texts = vm.array(texts).into();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
+    let mut files = Vec::new();
+    for f in &load.files {
+        let (from, name, kind, size, time) = match f {
+            Parcel::Disk(f) if access == Access::Peek => (Value::int(0), "", f.kind, 0.0, 0.0),
+            Parcel::Disk(f) => {
+                world(vm).files.borrow_mut().insert(f.id, f.clone());
+                (Value::num(f.id as f64), &*f.name, f.kind, f.size as f64, f.modified as f64)
+            }
+            Parcel::Made { kind, .. } if access == Access::Peek => (Value::int(0), "", &**kind, 0.0, 0.0),
+            Parcel::Made { name, kind, data } => (vm.uint8_array(data.to_vec()).into(), &**name, &**kind, data.len() as f64, now),
+        };
+        files.extend([from, vm.string(name), vm.string(kind), Value::num(size), Value::num(time)]);
+    }
+    let files = vm.array(files).into();
+    let args = [Value::int(access as i32), texts, files, vm.string(allowed), vm.string(effect)];
+    call_export(vm, "transfer", &args)
+}
+
+/// Closes a transfer after its event: `effectAllowed`, `dropEffect` and the texts in it.
+fn told(vm: &mut Vm, transfer: Value) -> R<(String, String, Load)> {
+    let out = call_export(vm, "closeTransfer", &[transfer])?;
+    let mut all = vm.iterate(out)?.into_iter();
+    let mut next = |vm: &mut Vm| all.next().map(|v| vm.to_text(v)).transpose();
+    let (allowed, effect) = (next(vm)?.unwrap_or_default(), next(vm)?.unwrap_or_default());
+    let mut load = Load::default();
+    while let (Some(kind), Some(text)) = (next(vm)?, next(vm)?) {
+        load.texts.push((kind, text));
+    }
+    Ok((allowed, effect, load))
+}
+
 /// Silnik JavaScript karty. Strona i jej ramki mają w nim osobne realmy.
 pub struct Agent {
     vm: RefCell<Vm>,
@@ -512,17 +599,7 @@ impl Runtime {
     pub fn dispatch(&self, target: Option<NodeId>, iface: &str, kind: &str, flags: (bool, bool, bool), fields: &[(&str, Field)]) -> bool {
         self.task(|vm| {
             let target = target.map_or(vm.global().into(), |n| wrap(vm, n));
-            let mut list = Vec::new();
-            for (k, f) in fields {
-                let v = match f {
-                    Field::Num(n) => Value::num(*n),
-                    Field::Bool(b) => (*b).into(),
-                    Field::Text(s) => vm.string(&**s),
-                    Field::Node(n) => world::wrap_opt(vm, *n),
-                    Field::Window => vm.global().into(),
-                };
-                list.push((*k, v));
-            }
+            let list = values(vm, fields);
             let e = events::make(vm, iface, kind, flags, &list);
             events::dispatch(vm, target, e)
         })
@@ -556,14 +633,35 @@ impl Runtime {
         });
     }
 
-    /// `copy`, `cut` or `paste`: whether the page stopped it, and the text to go on with.
-    pub fn carry(&self, kind: &str, text: &str) -> Option<(bool, String)> {
+    /// `copy`, `cut` or `paste` of `load`: whether the page stopped it, and what it has put there.
+    pub fn carry(&self, kind: &str, load: &Load) -> Option<(bool, Load)> {
         self.task(|vm| {
-            let args = [vm.string(kind), vm.string(text)];
-            let f = chunks::export(vm, "carry")?;
-            let out = vm.call(f, Value::UNDEFINED, &args)?;
-            let out = vm.iterate(out)?;
-            Ok((vm.truthy(out[0]), vm.to_text(out[1])?))
+            let t = transfer(vm, if kind == "paste" { Access::Read } else { Access::Write }, load, "uninitialized", "none")?;
+            let kind = vm.string(kind);
+            let stopped = call_export(vm, "carry", &[kind, t])?;
+            Ok((vm.truthy(stopped), told(vm, t)?.2))
+        })
+    }
+
+    /// Text dropped at a place in an element where one writes. With `moves` what is selected goes away first.
+    pub fn put(&self, (n, at): (NodeId, usize), text: &str, moves: bool) {
+        self.task(|vm| {
+            let args = [wrap(vm, n), Value::int(at as i32), vm.string(text), moves.into()];
+            call_export(vm, "drop", &args)
+        });
+    }
+
+    /// An event of dragging: whether the page let it go on, `effectAllowed`, `dropEffect` and the texts it has put there.
+    pub fn drag(&self, target: Option<NodeId>, kind: &str, fields: &[(&str, Field)], access: Access, load: &Load, (allowed, effect): (&str, &str)) -> Option<(bool, String, String, Load)> {
+        self.task(|vm| {
+            let target = target.map_or(vm.global().into(), |n| wrap(vm, n));
+            let t = transfer(vm, access, load, allowed, effect)?;
+            let mut list = values(vm, fields);
+            list.push(("dataTransfer", t));
+            let e = events::make(vm, "DragEvent", kind, (true, !matches!(kind, "dragleave" | "dragend"), true), &list);
+            let go = events::dispatch(vm, target, e)?;
+            let (allowed, effect, load) = told(vm, t)?;
+            Ok((go, allowed, effect, load))
         })
     }
 
