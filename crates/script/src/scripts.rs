@@ -4,7 +4,7 @@ use crate::{
     call_export, enter, events,
     host::Change,
     mutate,
-    net,
+    net, tables,
     world::{R, Stage, World, world, wrap},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns};
@@ -539,7 +539,7 @@ fn run(vm: &mut Vm, i: Item) -> R<()> {
             let start = Instant::now();
             let quiet = w.is_muted(&name);
             let before = std::mem::replace(&mut w.scripts.borrow_mut().quiet, quiet);
-            let out = enter(vm, |vm| vm.eval(&src, &name).map(drop));
+            let out = enter(vm, |vm| tables::run(vm, &src, &name).map(drop));
             w.scripts.borrow_mut().quiet = before;
             trace(Some(start), || format!("script {} B {name}", src.len()));
             w.scripts.borrow_mut().current = old;
@@ -678,7 +678,10 @@ pub(crate) fn module_arrived(vm: &mut Vm, url: String, ty: String, reply: Result
                     let kind = r.header("content-type").unwrap_or_default();
                     Err(vm.type_error(&format!("Failed to load module script: {url} has the type \"{kind}\" and not that of a script")))
                 }
-                _ => vm.compile_module(&text, &r.url.to_string()),
+                _ => {
+                    let known = tables::known(vm, &text, true);
+                    vm.compile_module_known(&text, &r.url.to_string(), known)
+                }
             }
         }
         Ok(r) => Err(vm.type_error(&format!("Failed to fetch dynamically imported module: {url} ({})", r.status))),

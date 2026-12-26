@@ -11,7 +11,10 @@ use crate::interp::{Args, Vm};
 use crate::object::*;
 use crate::parser::{Ctx, ModuleAst, Options, Parser};
 use crate::string::JsStr;
+use crate::table::FnTable;
 use crate::value::{ObjId, PropKey, Value};
+use crate::interp::Learning;
+use crate::Known;
 use std::rc::Rc;
 
 /// The number of a module in the engine.
@@ -142,16 +145,12 @@ impl Vm {
     }
     /// Compiles a module. A syntax error comes back as an exception.
     pub fn compile_module(&mut self, src: &str, name: &str) -> JsResult<ModuleId> {
+        self.compile_module_known(src, name, None)
+    }
+    /// The same with what an earlier visit learned about exactly this source.
+    pub fn compile_module_known(&mut self, src: &str, name: &str, known: Option<Known>) -> JsResult<ModuleId> {
         self.enter_host(|vm| {
-            let src: Rc<[u8]> = src.as_bytes().into();
-            let opt = Options {
-                module: true,
-                eval: false,
-                ctx: Ctx::default(),
-                private_names: &[],
-                stack_limit: vm.stack_limit,
-            };
-            let (t, ast) = vm.compile_source(src, name, opt, None)?;
+            let (t, ast) = vm.compile_whole(src, name, true, known)?;
             let script = t.script.clone();
             let scope = t.code.borrow().as_ref().and_then(|c| c.module_scope.clone());
             let func = vm.program_closure(t, NONE, ObjId::NONE);
@@ -674,6 +673,39 @@ impl Vm {
 
     // ----- compiling sources -----
 
+    /// A script or a module of the page.
+    pub(crate) fn compile_whole(&mut self, src: &str, name: &str, module: bool, known: Option<Known>) -> JsResult<(Template, Option<ModuleAst>)> {
+        let src: Rc<[u8]> = src.as_bytes().into();
+        let table = known.as_ref().and_then(|k| FnTable::unpack(k.table.as_deref()?, &src, &mut self.heap));
+        let opt = Options { module, eval: false, ctx: Ctx::default(), private_names: &[], stack_limit: self.stack_limit, known: table.as_ref() };
+        // Only a script without mistakes gets a table, so a mistake now means that the table is wrong.
+        let made = match self.compile_source(src.clone(), name, opt, None) {
+            Err(_) if table.is_some() => {
+                let opt = Options { module, eval: false, ctx: Ctx::default(), private_names: &[], stack_limit: self.stack_limit, known: None };
+                self.compile_source(src, name, opt, None)
+            }
+            made => made,
+        };
+        let (t, ast) = made?;
+        if let Some(table) = table {
+            t.script.table.borrow_mut().join(table);
+        }
+        if let Some(k) = known {
+            self.learning.push(Learning { key: k.key, realm: self.realm, script: t.script.clone() });
+        }
+        Ok((t, ast))
+    }
+    /// What has been learned about scripts that [`Vm::compile_known`] got with these keys, up to now. Those that would have
+    /// nothing new for the next visit are left out. The engine itself also forgets what it probably won't need any more.
+    pub fn take_learned(&mut self, keys: &[[u8; 32]]) -> Vec<([u8; 32], Vec<u8>)> {
+        let all = self.learning.extract_if(.., |l| keys.contains(&l.key));
+        let pack = |l: Learning| {
+            let mut table = l.script.table.borrow_mut();
+            table.trim();
+            Some((l.key, table.pack(&self.heap)?))
+        };
+        all.filter_map(pack).collect()
+    }
     /// Parses and compiles a program. `outer` describes the surroundings of a direct `eval`.
     pub(crate) fn compile_source(
         &mut self,

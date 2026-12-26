@@ -1465,7 +1465,7 @@ impl Heap {
             m.bytes += 32;
         }
     }
-    fn keep_key(&mut self, k: PropKey) {
+    pub(crate) fn keep_key(&mut self, k: PropKey) {
         if let Some(a) = k.as_atom() {
             self.keep(Value::str(StrId(a)));
         }

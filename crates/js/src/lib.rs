@@ -78,6 +78,7 @@ mod props;
 mod regexp;
 mod sprint;
 mod string;
+mod table;
 mod tz;
 mod unicode;
 mod value;
@@ -104,6 +105,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::{Duration, Instant};
+
+/// The number of this engine: another one doesn't understand tables from [`Vm::take_learned`].
+pub const ENGINE: &str = env!("ENGINE");
+
+/// A script that the host remembers between visits.
+pub struct Known {
+    /// Whatever the host recognises it by.
+    pub key: [u8; 32],
+    /// What [`Vm::take_learned`] gave under this key.
+    pub table: Option<Vec<u8>>,
+}
 
 /// Keeps the value alive until its `Drop`.
 pub struct Handle {
@@ -247,6 +259,7 @@ impl Vm {
             gc_stress: false,
             gc_gap: 0,
             can_block: false,
+            learning: Vec::new(),
         };
         // The seed comes from the random hash of the standard library and from the clock.
         use std::hash::{BuildHasher, Hasher};
@@ -366,15 +379,12 @@ impl Vm {
     /// Checks the syntax of a script and prepares it for running. Bodies of functions are compiled only at the first
     /// call.
     pub fn compile(&mut self, src: &str, name: &str) -> JsResult<Handle> {
+        self.compile_known(src, name, None)
+    }
+    /// The same with what an earlier visit learned about exactly this source.
+    pub fn compile_known(&mut self, src: &str, name: &str, known: Option<Known>) -> JsResult<Handle> {
         self.enter_host(|vm| {
-            let opt = Options {
-                module: false,
-                eval: false,
-                ctx: Ctx::default(),
-                private_names: &[],
-                stack_limit: vm.stack_limit,
-            };
-            let (t, _) = vm.compile_source(src.as_bytes().into(), name, opt, None)?;
+            let (t, _) = vm.compile_whole(src, name, false, known)?;
             let f = vm.program_closure(t, heap::NONE, ObjId::NONE);
             Ok(vm.handle(f))
         })
@@ -713,7 +723,7 @@ impl Vm {
         }
         let ctx = Ctx { strict, ..site.ctx };
         let opt =
-            Options { module: false, eval: true, ctx, private_names: &names, stack_limit: self.stack_limit };
+            Options { module: false, eval: true, ctx, private_names: &names, stack_limit: self.stack_limit, known: None };
         let outer = compiler::Outer { scope: site.scope.clone(), ctx, eval: true };
         let (t, _) = self.compile_source(bytes, "eval", opt, Some(outer))?;
         let home = match self.cur.func.some().map(|f| &self.heap.objs[f.0].kind) {
@@ -734,7 +744,7 @@ impl Vm {
     /// Code of a global `eval`, ready to run.
     pub(crate) fn compile_eval(&mut self, src: Rc<[u8]>) -> JsResult<code::Template> {
         let ctx = Ctx::default();
-        let opt = Options { module: false, eval: true, ctx, private_names: &[], stack_limit: self.stack_limit };
+        let opt = Options { module: false, eval: true, ctx, private_names: &[], stack_limit: self.stack_limit, known: None };
         let outer = compiler::Outer { scope: None, ctx, eval: true };
         Ok(self.compile_source(src, "eval", opt, Some(outer))?.0)
     }

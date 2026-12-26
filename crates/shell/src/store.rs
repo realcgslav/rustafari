@@ -31,6 +31,7 @@ const SETTINGS: &str = "settings";
 const TABS: &str = "tabs";
 /// The folder with what sites keep themselves, a file for each.
 const SITES: &str = "sites";
+const TABLES: &str = "tables";
 
 /// A page from the history, or a bookmark.
 #[derive(Clone, PartialEq, Debug)]
@@ -173,11 +174,17 @@ struct Todo {
     emptied: bool,
     /// Bytes to append to files of sites.
     sites: Vec<(PathBuf, Vec<u8>)>,
+    /// What the engine learned about scripts goes away before the new things below are written.
+    unlearned: bool,
+    tables: Vec<Tables>,
 }
+
+/// A file and what to put in it: hashes of scripts and what the engine learned about them.
+type Tables = (PathBuf, Vec<([u8; 32], Vec<u8>)>);
 
 impl Todo {
     fn is_empty(&self) -> bool {
-        self.cookies.is_none() && self.gone.is_empty() && !self.wiped && !self.compact && self.visits.is_empty() && self.marks.is_empty() && self.settings.is_none() && self.tabs.is_none() && !self.emptied && self.sites.is_empty()
+        self.cookies.is_none() && self.gone.is_empty() && !self.wiped && !self.compact && self.visits.is_empty() && self.marks.is_empty() && self.settings.is_none() && self.tabs.is_none() && !self.emptied && self.sites.is_empty() && !self.unlearned && self.tables.is_empty()
     }
 
     fn forget(&mut self, url: &str) {
@@ -189,11 +196,19 @@ impl Todo {
         (self.wiped, self.compact) = (true, false);
         self.visits.clear();
         self.gone.clear();
+        self.unlearn();
+    }
+
+    /// Hashes of scripts tell which sites were open, so they go with the history and with the data of sites.
+    fn unlearn(&mut self) {
+        self.unlearned = true;
+        self.tables.clear();
     }
 
     fn empty_sites(&mut self) {
         self.emptied = true;
         self.sites.clear();
+        self.unlearn();
     }
 
     /// Adds changes made after these.
@@ -205,6 +220,7 @@ impl Todo {
         if later.wiped {
             self.wipe();
         }
+        self.tables.extend(later.tables);
         later.gone.iter().for_each(|u| self.forget(u));
         self.compact |= later.compact;
         self.visits.extend(later.visits);
@@ -252,16 +268,26 @@ impl Todo {
             update(&dir.join(SESSION), |old| c.apply(old, true))?;
         }
         let sites = dir.join(SITES);
-        if self.emptied && let Err(e) = std::fs::remove_dir_all(&sites)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            return Err(e);
+        let tables = dir.join(TABLES);
+        for (dir, gone) in [(&sites, self.emptied), (&tables, self.unlearned)] {
+            if gone && let Err(e) = std::fs::remove_dir_all(dir)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
         }
         if !self.sites.is_empty() {
             system::private_dir(&sites)?;
         }
         for (name, more) in &self.sites {
             rf_engine::write_site(&sites.join(name), more, |p| system::private_file().write(true).truncate(true).open(p))?;
+        }
+        if !self.tables.is_empty() {
+            system::private_dir(&tables)?;
+        }
+        for (path, new) in &self.tables {
+            // Without them the next visit is only slower, so they never stop the rest from being saved.
+            _ = rf_engine::write_tables(path, new, |p| system::private_file().write(true).truncate(true).open(p));
         }
         if !self.marks.is_empty() {
             update(&dir.join(MARKS), |old| {
@@ -314,6 +340,7 @@ impl Store {
         if let Some(d) = &dir {
             client.keep_cookies([d.join(COOKIES), d.join(SESSION)]);
             rf_engine::keep_sites(d.join(SITES));
+            rf_engine::keep_tables(d.join(TABLES));
         }
         Store { dir, ..Store::default() }
     }
@@ -392,6 +419,8 @@ impl Store {
 
     pub fn wipe_history(&mut self) {
         self.past = None;
+        // Tables that pages have left but nobody has taken yet would be written after the deletion.
+        drop(rf_engine::table_changes());
         self.change(Todo::wipe);
         self.save_now();
     }
@@ -500,6 +529,7 @@ impl Store {
     /// Deletes everything that sites have kept, also in open pages.
     pub fn empty_sites(&mut self) {
         rf_engine::forget_sites();
+        drop(rf_engine::table_changes());
         self.change(Todo::empty_sites);
         self.save_now();
     }
@@ -518,7 +548,7 @@ impl Store {
     /// Saves in the background whatever has waited long enough.
     pub fn tick(&mut self, now: Instant, client: &Client) {
         let Some(dir) = self.dir.clone() else { return };
-        if self.due.is_none() && (client.cookies_changed() || rf_engine::sites_changed()) {
+        if self.due.is_none() && (client.cookies_changed() || rf_engine::sites_changed() || rf_engine::tables_changed()) {
             self.due = Some(now + DELAY);
         }
         if self.due.is_none_or(|d| d > now) || self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
@@ -532,7 +562,7 @@ impl Store {
 
     fn gather(&self, client: &Client) {
         let cookies = client.cookie_changes();
-        self.todo.lock().unwrap().join(Todo { cookies, sites: rf_engine::site_changes(), ..Todo::default() });
+        self.todo.lock().unwrap().join(Todo { cookies, sites: rf_engine::site_changes(), tables: rf_engine::table_changes(), ..Todo::default() });
     }
 
     fn join_worker(&mut self) {
@@ -727,6 +757,27 @@ mod tests {
         s.visit(&at("https://b.pl/"), "B");
         s.finish(&client);
         assert_eq!(std::fs::read_to_string(d.join(HISTORY)).unwrap().lines().count(), 2);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What the engine learned about scripts goes with the history and with the data of sites, also when it hasn't been
+    /// written yet. What comes later stays.
+    #[test]
+    fn deleting_takes_tables_too() {
+        let (d, client) = (dir("tables"), Client::default());
+        let file = |name: &str| d.join(TABLES).join(name);
+        let learn = |s: &mut Store, name: &str| s.change(|t| t.tables.push((file(name), vec![([1; 32], vec![1])])));
+        let mut s = Store::new(Some(d.clone()), &client);
+        for delete in [Store::wipe_history, Store::empty_sites] {
+            learn(&mut s, "written");
+            s.finish(&client);
+            assert!(file("written").exists());
+            learn(&mut s, "waiting");
+            delete(&mut s);
+            learn(&mut s, "later");
+            s.finish(&client);
+            assert_eq!([file("written").exists(), file("waiting").exists(), file("later").exists()], [false, false, true]);
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 

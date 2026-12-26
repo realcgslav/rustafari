@@ -5,8 +5,9 @@
 
 use crate::ast::{DeclKind, Func};
 use crate::heap::{Heap, Marker, NONE};
-use crate::parser::{Ctx, FnTable};
+use crate::parser::Ctx;
 use crate::string::JsStr;
+use crate::table::FnTable;
 use crate::value::{ObjId, PropKey, Value};
 use std::cmp::Ordering;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -511,7 +512,7 @@ pub fn trace_scope(s: &Option<Rc<ScopeInfo>>, m: &mut Marker) {
 pub struct Script {
     pub name: String,
     pub src: Rc<[u8]>,
-    pub table: FnTable,
+    pub table: RefCell<FnTable>,
     pub is_module: bool,
     /// The number of the module for `import.meta` and dynamic imports.
     pub module: Cell<u32>,
@@ -526,7 +527,7 @@ impl Script {
         Script {
             name,
             src,
-            table,
+            table: table.into(),
             is_module,
             module: Cell::new(NONE),
             lines: OnceCell::new(),
@@ -547,8 +548,9 @@ impl Script {
         if self.marked.replace(m.gc_id) == m.gc_id {
             return;
         }
-        m.bytes += self.src.len() + self.table.infos.len() * 24 + self.table.free.len() * 4;
-        self.table.free.iter().for_each(|&k| m.key(k));
+        let table = self.table.borrow();
+        m.bytes += self.src.len() + table.bytes();
+        table.free.iter().for_each(|&k| m.key(k));
     }
 }
 
