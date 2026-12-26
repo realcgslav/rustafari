@@ -3618,6 +3618,39 @@ Other glyphs mean a misspelled word: the front page of the BBC in Hindi opens no
 
 **gov.pl doesn't open, and it isn't us.** `curl`, `openssl` and Chrome get the same: the server takes the connection, says nothing for about 12 seconds and hangs up. The error page used to say that the site couldn't prove who it is. Now it says that the site closed the connection.
 
+## NN. What one change on a long page still made anew
+
+The long Wikipedia article (World War II, 38,000 boxes) in a real window: after the seams of section 133 a change that no seam could hold still cost 70 to 90 ms. The question was whether the plan for painting should wait until somebody paints.
+
+**It shouldn't.** In rides of 30 to 35 s, 13 to 19 plans were made and none was thrown away unpainted. A lazy plan would only move its cost to another place of the same frame. What helped was doing less:
+
+- **False dependencies in the tree.** Changing one paragraph built 8,900 boxes again, because an element that reads a counter or a quotation mark counted as depending on everything before it. Eight `<q>` in the list of sources were enough. Now the tree notes which counters from outside an element has read or changed and what they were. If they are the same again, its boxes stay, and the counters go on from the noted values. The depth of quotations is one more such counter. `counters()`, a counter that nobody has started and one behind `contain: style` are still taken for a change.
+- **Floats that leave their box** were looked up in a way that grew with the square of their number. Now one walk finds them all.
+- **The plan.** The layout marks boxes that are not exactly as they were, or have moved otherwise than as a whole. The plan keeps an entry for plain content (nothing in it is clipped, grouped or out of order) with the area it takes, and passes by such a box when it isn't marked and its surroundings mean the same. What it notes about heights counts from the top of the box, so it stays true when the box moves.
+
+| median of 21, the range of six rounds in turns | before | counters and floats | with the plan |
+|---|---|---|---|
+| another colour in the contents | 67 to 77 ms | 21 to 34 ms | 19 to 23 ms |
+| folding a part of the contents | 65 to 82 ms | 17 to 34 ms | 19 to 22 ms |
+| padding of one paragraph | 73 to 96 ms | 45 to 71 ms | 19 to 29 ms |
+
+For the first two the last step is inside the noise of the clock, so instructions decided: one fold takes 41 million instead of 75. A plan now looks at 6,600 of 38,700 boxes and takes 4 to 5 ms instead of 16. Peak memory didn't grow.
+
+**In the window**, two rides of 30 s with two fingers down the article. The layouts of a ride together took 1,446 ms before and 416 now, the longest 94 ms and 21. How even the pictures were depended on what else the computer did:
+
+| 95 % of the gaps / the worst one | before | counters and floats | with the plan |
+|---|---|---|---|
+| busy computer | 27.9 / 89 ms | 23.5 / 123 ms | 22.5 / 114 ms |
+| half idle or less busy | 22.1 / 74 ms | 18.2 / 47 ms | 18.9 / 39 ms |
+
+So the plan did not make scrolling itself more even than counters and floats had. The article only makes a dozen plans in such a ride. What is left in the worst gaps isn't layout.
+
+**What went wrong on the way.** The first version of the plan passed all tests and did nothing on the real page: it gave up on pages with columns, where the sources are, and was slower than before. Only a count of the boxes it looked at showed that, and a test now holds that count. In the notes about counters, an element that touched one counter twice, once its own way and once through `counters()`, kept only the nearer origin, and old numbers would have stayed on the page. A test found it. The random search couldn't have, because its rules used `counters()` only where the counter was started; now they don't.
+
+**Research.** "Spineless Traversal for Layout Invalidation" (Kirisame, Wang, Panchekha, arXiv 2411.10659) walks only the dirty fields, in the order of a priority queue over an order-maintenance structure: 1.8 times faster on average than two dirty bits, over 2,216 frames, and slower on 17 % of them. No browser has it. It speeds up finding what is dirty. Here that was a small part: the time went into things that were called dirty and weren't. So the notes above come from the other half of the idea, self-adjusting computation (Acar; Adapton): keep what a piece has read, compare values and not only the fact of a change.
+
+**Tests.** Random changes, each compared with a layout and a plan from nothing: 3,000 seeds by layout and 1,400 by pixels, every one with three kinds of documents and 30 or 40 rounds: no difference. This was before the merge with main; after it a short run of the same test.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
