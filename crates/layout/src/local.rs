@@ -277,7 +277,10 @@ fn relay(tree: &mut Tree, ask: &mut crate::Ask, part: &Part) -> Option<Option<Ve
     }
     l.settle_left();
     let inside = l.tree.boxes[id].free || free;
-    outside.iter().for_each(|&i| l.tree.boxes[i].free |= inside);
+    for &i in outside {
+        l.tree.boxes[i].free |= inside;
+        l.tree.unsettle(i);
+    }
     *tree = l.tree;
     tree.torn.is_none().then_some(None)
 }

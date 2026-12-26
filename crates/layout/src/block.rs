@@ -459,28 +459,35 @@ impl Layout<'_> {
         }
     }
 
-    /// Floats that a box leaves to its surroundings. `None` when their boxes don't tell where they were placed.
-    fn leaked(&self, id: Id) -> Option<Vec<Id>> {
-        let b = &self.tree.boxes[id];
+    /// Floats that a box leaves to its surroundings, with their places relative to it. `None` when their boxes don't tell where
+    /// they were placed.
+    fn leaked(&self, id: Id) -> Option<Vec<(Id, (f32, f32))>> {
+        // What to add to the places of the boxes inside: those in content that stays are still places on the old page.
+        let inside = |id: Id, at: (f32, f32), whole: bool| match self.origins.get(id).filter(|_| !whole) {
+            Some(o) => ((at.0 - o.0, at.1 - o.1), true),
+            None => (at, whole),
+        };
         let mut out = Vec::new();
-        let mut stack: Vec<Id> = b.children.iter().rev().copied().collect();
-        while let Some(c) = stack.pop() {
+        let mut stack: Vec<_> = Vec::new();
+        let open = |stack: &mut Vec<_>, id: Id, by: ((f32, f32), bool)| stack.extend(self.tree.boxes[id].children.iter().rev().map(|&c| (c, by)));
+        open(&mut stack, id, inside(id, (0.0, 0.0), false));
+        while let Some((c, by)) = stack.pop() {
             let b = &self.tree.boxes[c];
-            if self.tree.is_float(c) && !self.tree.is_out_of_flow(c) {
-                if b.style.position != Position::Static || b.style.rare.shape_outside.is_some() {
-                    return None;
-                }
-                out.push(c);
-            } else if b.kind == Kind::Inline {
-                if b.style.position != Position::Static {
-                    return None;
-                }
-                stack.extend(b.children.iter().rev());
-            } else if matches!(b.kind, Kind::Block | Kind::Lines) && !self.tree.is_out_of_flow(c) && !self.isolates(c) {
-                if b.style.position != Position::Static {
-                    return None;
-                }
-                stack.extend(b.children.iter().rev());
+            let ((x, y), whole) = by;
+            let float = self.tree.is_float(c) && !self.tree.is_out_of_flow(c);
+            let holder = matches!(b.kind, Kind::Block | Kind::Lines) && b.leaks && !self.tree.is_out_of_flow(c) && !self.isolates(c);
+            if !float && !holder && b.kind != Kind::Inline {
+                continue;
+            }
+            if b.style.position != Position::Static || float && b.style.rare.shape_outside.is_some() {
+                return None;
+            }
+            if float {
+                out.push((c, (x + b.x, y + b.y)));
+            } else if whole || b.kind == Kind::Inline {
+                open(&mut stack, c, by);
+            } else {
+                open(&mut stack, c, inside(c, (x + b.x, y + b.y), false));
             }
         }
         Some(out)
@@ -488,35 +495,11 @@ impl Layout<'_> {
 
     /// Puts back the floats that come out of a box whose content stays. `at` is its corner among the floats.
     fn leave_floats(&self, id: Id, floats: &mut Floats, at: (f32, f32)) {
-        for c in self.leaked(id).unwrap_or_default() {
-            let place = self.place_in(id, c);
+        for (c, place) in self.leaked(id).unwrap_or_default() {
             let b = &self.tree.boxes[c];
             let (left, top) = (at.0 + place.0 - b.margin.left, at.1 + place.1 - b.margin.top);
             floats.list.push(FloatRect { left, right: left + b.w + b.margin.h(), top, bottom: top + b.h + b.margin.v(), side: b.style.float, letter: b.style.rare.letter[1] > 0.0, shape: None });
         }
-    }
-
-    /// Where a float from the inside stands relative to the box `id`.
-    fn place_in(&self, id: Id, float: Id) -> (f32, f32) {
-        if let Some(o) = self.origins.get(id) {
-            let b = &self.tree.boxes[float];
-            return (b.x - o.0, b.y - o.1);
-        }
-        fn path(l: &Layout, at: Id, to: Id) -> Option<(f32, f32)> {
-            l.tree.boxes[at].children.iter().find_map(|&c| {
-                let b = &l.tree.boxes[c];
-                if c == to {
-                    return Some((b.x, b.y));
-                }
-                if b.kind == Kind::Inline {
-                    return path(l, c, to);
-                }
-                path(l, c, to)?;
-                let p = l.place_in(c, to);
-                Some((b.x + p.0, b.y + p.1))
-            })
-        }
-        path(self, id, float).unwrap_or_default()
     }
 
     fn lay(&mut self, id: Id, base_w: f32, base_h: Option<f32>, w: f32, forced_h: Option<f32>, outer: Option<(&mut Floats, (f32, f32))>) {
@@ -1567,6 +1550,10 @@ impl Layout<'_> {
         if still && by == (0.0, 0.0) {
             return;
         }
+        if !still {
+            self.tree.unsettle(id);
+        }
+        let b = &mut self.tree.boxes[id];
         let mut lines = std::mem::take(&mut b.lines);
         let outer = self.around;
         let (mut moved, mut holders) = (HashMap::new(), HashMap::new());

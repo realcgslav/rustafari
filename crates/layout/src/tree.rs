@@ -309,8 +309,9 @@ pub struct Tree {
     pub grids: HashMap<Id, crate::grid::Laid>,
     /// Style pierwszego wiersza z `::first-line`: dla pudełka z wierszami ono samo i to, co w nim śródliniowe.
     pub leads: Leads,
-    /// What counters are after an element that started them, when it is not simply what its own rules say.
-    pub(crate) counts: HashMap<Id, Vec<(Rc<str>, i32)>>,
+    /// What counters are after an element that started them, when it is not simply what its own rules say, and what those from
+    /// outside have to be before it so that it comes out the same.
+    pub(crate) counts: HashMap<Id, Vec<Tally>>,
     pub(crate) odd: Odd,
     /// Styles of boxes placed next to anchors as the page gave them. In their boxes the edges are already counted.
     pub(crate) given: HashMap<Id, Rc<Style>>,
@@ -324,6 +325,8 @@ pub struct Tree {
     pub painted: Option<Vec<(Id, Rc<Style>)>>,
     /// The boxes that were laid out anew by a change that stayed inside them. The rest of the tree is as it was.
     pub anew: Vec<Id>,
+    /// For each box, whether all that is in it still lies in it as at the last [`Tree::planned`]. Boxes past the end are new.
+    pub(crate) settled: Vec<bool>,
     /// A box that looks different from the outside than the boxes around it think.
     pub(crate) torn: Option<Id>,
     /// What the next layout of the page may use again.
@@ -352,7 +355,8 @@ impl Box {
     }
 
     pub(crate) fn is_columns(&self) -> bool {
-        self.style.multicol() && matches!(self.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
+        // The options of a `<select>` are no text to divide. Chrome doesn't either.
+        self.style.multicol() && matches!(self.kind, Kind::Block | Kind::Lines | Kind::Cell { .. }) && !matches!(self.widget, Widget::Select | Widget::List { .. })
     }
 }
 
@@ -497,11 +501,12 @@ pub struct Builder<'a> {
     striped: bool,
     /// How many elements were begun. Tells whether a counter was started inside the current one.
     elements: usize,
-    /// The earliest element whose counter was read or changed inside the current one, and by its own `count`.
-    touched: usize,
-    counted: usize,
+    /// The counters from outside that were read or changed in the elements that are still open, each once.
+    touches: Vec<Touch>,
+    /// The names of the counter of lists and of the depth of quotations.
+    names: (Rc<str>, Rc<str>),
     /// Values with which counters left the elements that started them, if their content changed them.
-    counts: HashMap<Id, Vec<(Rc<str>, i32)>>,
+    counts: HashMap<Id, Vec<Tally>>,
     /// Elementy śródliniowe zamienione na bloki, bo mają bloki w środku.
     split: Vec<Id>,
     /// Markers standing in the text.
@@ -543,6 +548,23 @@ struct Counter {
     /// The element that started it.
     by: usize,
 }
+
+/// A counter as an element found it, when the element read it or changed it.
+struct Touch {
+    name: Rc<str>,
+    /// The element that started the counter, zero for the page.
+    by: usize,
+    /// `None` when more than the value of one counter decided.
+    before: Option<i32>,
+    /// By the rules of the element itself, which are always followed, and not by something in it.
+    own: bool,
+}
+
+/// How deep the quotations are is a counter, too. No rule can give this name to one.
+const QUOTES: &str = "\"";
+
+/// What an element did to a counter: the value it began with, when that matters inside, and the value it left.
+type Tally = (Rc<str>, Option<i32>, i32);
 
 /// What changed in the document since the last layout. The rest of the old tree stays as it is.
 #[derive(Default)]
@@ -645,9 +667,29 @@ fn undivided(style: &Style) -> Rc<Style> {
 }
 
 /// What a builder leaves for the tree.
-type Made = (Vec<Box>, HashMap<Id, Vec<(Rc<str>, i32)>>, Odd, Leads, bool, bool, HashSet<NodeId>);
+type Made = (Vec<Box>, HashMap<Id, Vec<Tally>>, Odd, Leads, bool, bool, HashSet<NodeId>);
 
 impl Tree {
+    /// Whether nothing in the box has changed since the last [`Tree::planned`], though all of it may have moved together.
+    pub fn is_settled(&self, id: Id) -> bool {
+        self.settled.get(id) == Some(&true)
+    }
+
+    /// Whether the boxes still have the numbers they had at the last [`Tree::planned`].
+    pub fn has_settled(&self) -> bool {
+        !self.settled.is_empty()
+    }
+
+    /// Notes that whoever paints the tree knows it as it is now.
+    pub fn planned(&mut self) {
+        self.settled.clear();
+        self.settled.resize(self.boxes.len(), true);
+    }
+
+    pub(crate) fn unsettle(&mut self, id: Id) {
+        self.settled.get_mut(id).into_iter().for_each(|s| *s = false);
+    }
+
     fn take(&mut self, made: Made) {
         (self.boxes, self.counts, self.odd, self.leads, self.vertical, self.annotated, self.boxless) = made;
     }
@@ -657,7 +699,7 @@ impl<'a> Builder<'a> {
     /// Takes the boxes out of the tree and builds behind them.
     fn over(tree: &mut Tree, doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, natural: NaturalOf<'a>, kept: Option<Kept<'a>>) -> Self {
         let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
-        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, deep: 0, strips: 0, striped: false, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
+        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, deep: 0, strips: 0, striped: false, elements: 0, touches: Vec::new(), names: ("list-item".into(), QUOTES.into()), split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
     }
 
     fn made(self) -> Made {
@@ -821,16 +863,23 @@ impl Builder<'_> {
                 std::mem::swap(&mut old.boxes, &mut self.boxes);
             }
         }
-        let (touched, counted) = (std::mem::replace(&mut self.touched, usize::MAX), std::mem::replace(&mut self.counted, usize::MAX));
+        let (mark, own) = (self.touches.len(), self.elements);
         if let Some(id) = self.graft(n, &style) {
+            let counts = self.counts.get(&id).cloned().unwrap_or_default();
+            for (name, before, _) in counts.iter().filter(|c| c.1.is_some()) {
+                self.touch(name, self.counter(name).map_or(0, |c| c.1), *before, false);
+            }
             self.count(Some(n), &style);
             self.striped |= self.boxes[id].striped;
-            for (name, v) in self.counts.get(&id).into_iter().flatten() {
-                self.counters.iter_mut().rfind(|c| c.name == *name).into_iter().for_each(|c| c.value = *v);
+            for (name, _, after) in &counts {
+                if **name == *QUOTES {
+                    self.quotes = *after as usize;
+                }
+                self.counters.iter_mut().rfind(|c| c.name == *name).into_iter().for_each(|c| c.value = *after);
             }
             out.push(id);
         } else {
-            let (first, own) = (out.len(), self.elements);
+            let first = out.len();
             if self.deep < DEEPEST {
                 let (columns, outer) = (style.multicol(), std::mem::take(&mut self.striped));
                 let style = if columns && self.strips >= STRIPS { undivided(&style) } else { style };
@@ -847,17 +896,72 @@ impl Builder<'_> {
             }
             if let [id] = out[first..]
                 && self.boxes[id].node == Some(n)
-                && self.touched >= own
             {
-                self.boxes[id].alone = true;
-                let left: Vec<_> = self.counters.iter().filter(|c| c.by == own && c.level == self.level).map(|c| (c.name.clone(), c.value)).collect();
-                if !left.is_empty() {
-                    self.counts.insert(id, left);
+                self.tally(id, mark, own);
+            }
+        }
+        // Those that were started in here are nothing to the elements around.
+        let mut kept = mark;
+        for i in mark..self.touches.len() {
+            if self.touches[i].by >= own {
+                continue;
+            }
+            let (name, by, before) = (self.touches[i].name.clone(), self.touches[i].by, self.touches[i].before);
+            match self.touches[mark..kept].iter_mut().find(|k| k.name == name) {
+                // The farthest one decides how far out this still matters.
+                Some(k) => (k.by, k.before) = (k.by.min(by), before.and(k.before)),
+                None => {
+                    self.touches[i].own = false;
+                    self.touches.swap(i, kept);
+                    kept += 1;
                 }
             }
         }
-        self.touched = self.touched.min(self.counted).min(touched);
-        self.counted = counted;
+        self.touches.truncate(kept);
+    }
+
+    /// Notes down what the box of an element, begun as the one with the number `own`, has to do with counters.
+    fn tally(&mut self, id: Id, mark: usize, own: usize) {
+        let started = self.counters.iter().filter(|c| c.by == own && c.level == self.level).map(|c| (c.name.clone(), None, c.value));
+        let mut out: Vec<Tally> = started.collect();
+        let outer = || self.touches[mark..].iter().filter(|t| t.by < own);
+        self.boxes[id].alone = outer().all(|t| t.own);
+        if !self.boxes[id].alone && outer().all(|t| t.before.is_some()) {
+            for t in outer() {
+                if !out.iter().any(|o| o.0 == t.name && o.1.is_some()) {
+                    out.push((t.name.clone(), t.before, self.counter(&t.name).map_or(0, |c| c.0)));
+                }
+            }
+        }
+        if !out.is_empty() {
+            self.counts.insert(id, out);
+        }
+    }
+
+    fn touch(&mut self, name: &Rc<str>, by: usize, before: Option<i32>, own: bool) {
+        self.touches.push(Touch { name: name.clone(), by, before, own });
+    }
+
+    /// The value of the innermost counter with this name, the element that has started it, and whether it can also be changed here.
+    fn counter(&self, name: &str) -> Option<(i32, usize, bool)> {
+        if name == QUOTES {
+            return Some((self.quotes as i32, 0, true));
+        }
+        let at = self.counters.iter().rposition(|c| *c.name == *name)?;
+        Some((self.counters[at].value, self.counters[at].by, at >= self.fence))
+    }
+
+    /// The value of the innermost counter with this name. It is noted down that somebody wanted to know.
+    fn read(&mut self, name: &Rc<str>) -> i32 {
+        let (value, by, open) = self.counter(name).unwrap_or((0, 0, false));
+        self.touch(name, by, Some(value).filter(|_| open), false);
+        value
+    }
+
+    /// Whether the box depends on no counter from outside, or finds them all as it did before.
+    fn counts_same(&self, id: Id) -> bool {
+        let known = || self.counts.get(&id).into_iter().flatten().filter_map(|c| Some((&c.0, c.1?)));
+        self.boxes[id].alone || known().next().is_some() && known().all(|(name, before)| self.counter(name).is_some_and(|c| (c.0, c.2) == (before, true)))
     }
 
     /// The old box of an element that comes out the same as before.
@@ -867,7 +971,7 @@ impl Builder<'_> {
         let b = &self.boxes[id];
         // Text next to lines, parts of tables and what the layout itself changes are cheap to build again.
         let whole = matches!(b.kind, Kind::Block | Kind::Lines | Kind::Flex | Kind::Grid | Kind::Table | Kind::Replaced | Kind::Cell { .. }) && matches!(b.widget, Widget::None | Widget::Button | Widget::Fieldset | Widget::Legend);
-        if !whole || !b.alone || b.opened || b.captioned || b.item != self.item || b.striped && self.strips > 0 || style.display == Display::None {
+        if !whole || !self.counts_same(id) || b.opened || b.captioned || b.item != self.item || b.striped && self.strips > 0 || style.display == Display::None {
             return None;
         }
         let style = self.fitted(n, style.clone());
@@ -1000,7 +1104,7 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for c in content.iter() {
             if matches!(c, Content::OpenQuote | Content::CloseQuote | Content::SkipQuote { .. }) {
-                self.touched = 0;
+                self.touch(&self.names.1.clone(), 0, Some(self.quotes as i32), false);
             }
             match c {
                 Content::Text(t) => text += t,
@@ -1016,8 +1120,12 @@ impl Builder<'_> {
                 Content::CloseQuote => {}
                 Content::SkipQuote { open } => self.quotes = if *open { self.quotes + 1 } else { self.quotes.saturating_sub(1) },
                 Content::Counter(name, separator, kind) => {
-                    // Of all the counters with that name, so also of those started far above.
-                    self.touched = 0;
+                    // `counters()` shows all the ones with that name, so also those started far above.
+                    if separator.is_some() {
+                        self.touch(name, 0, None, false);
+                    } else {
+                        self.read(name);
+                    }
                     let write = |n| self.cascade.counters.write(kind, n, false);
                     let mut values = self.counters.iter().filter(|c| c.name == *name).map(|c| write(c.value)).collect::<Vec<_>>();
                     if values.is_empty() {
@@ -1274,8 +1382,7 @@ impl Builder<'_> {
         };
         let change = |b: &mut Self, name: &Rc<str>, f: &dyn Fn(i32) -> i32| {
             let found = b.counters.iter_mut().skip(b.fence).rfind(|c| c.name == *name);
-            let touched = if n.is_some() { &mut b.counted } else { &mut b.touched };
-            *touched = (*touched).min(found.as_ref().map_or(0, |c| c.by));
+            let (by, before) = found.as_ref().map_or((0, None), |c| (c.by, Some(c.value)));
             match found {
                 Some(c) => c.value = f(c.value),
                 None => {
@@ -1284,9 +1391,10 @@ impl Builder<'_> {
                     b.counters.last_mut().into_iter().for_each(|c| c.by = 0);
                 }
             }
+            b.touch(name, by, before, n.is_some());
         };
         // Numeracja list to zwykły licznik `list-item`, który ustawia przeglądarka.
-        let item: Rc<str> = "list-item".into();
+        let item = self.names.0.clone();
         let tag = n.filter(|&n| d.ns(n) == Some(Ns::Html)).and_then(|n| d.tag(n)).unwrap_or_default();
         let reversed = |list: NodeId| d.is_html(list, "ol") && d.attr(list, "reversed").is_some();
         if matches!(tag, "ol" | "ul" | "menu" | "dir") {
@@ -1350,9 +1458,8 @@ impl Builder<'_> {
         } else if kind == ListStyle::None {
             return None;
         } else {
-            // The number of the item itself, so its place in the list matters.
-            self.touched = 0;
-            let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
+            // Its place in the list matters, but nothing outside the list does.
+            let value = self.read(&self.names.0.clone());
             Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
         };
         let style = match (&mark, ruled) {

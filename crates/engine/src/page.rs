@@ -1254,6 +1254,8 @@ impl Page {
         let mut rest = |tree: &mut Tree| self.breathe(tree, &mut kept, &mut drift);
         let mut tree = if still { old } else { rf_layout::layout_start(doc, &mut cascade, &self.state, &own, &natural, &outline, &scrolled, old.map(|tree| Old { tree, changes: Some(&changes).filter(|_| !whole && !measures), void: measures, rest: Some(&mut rest) }), most) };
         kept = kept.filter(|_| !measures);
+        // What a new plan may still learn from.
+        let mut gone = None;
         // The finished list stays as long as nothing but colours changes in the tree.
         let painted = tree.as_mut().and_then(|t| if still { Some(vec![]) } else { t.painted.take() });
         if let (Some(tree), Some(list)) = (&tree, &mut kept) {
@@ -1264,12 +1266,12 @@ impl Page {
                 list.empty();
             }
             if list.is_stale() || !painted.is_some_and(|p| list.recolor(tree, &own, &p)) {
-                kept = None;
+                gone = kept.take().or(gone);
             } else if !tree.anew.is_empty() {
                 // The rest of the plan is as it was, but everything has to be painted again.
                 match list.mend(tree, &tree.anew) {
                     Some(first) => restore(tree, list, first, offsets),
-                    None => kept = None,
+                    None => gone = kept.take().or(gone),
                 }
             }
         }
@@ -1283,7 +1285,7 @@ impl Page {
             if turned.is_empty() {
                 break;
             }
-            kept = None;
+            gone = kept.take().or(gone);
             cascade.forget();
             within(doc, turned.clone(), |n| {
                 cascade.known.iter_mut().filter_map(|k| k.get_mut(&n)).for_each(Known::expire);
@@ -1317,7 +1319,7 @@ impl Page {
                     let new = Rc::new(svg.scene(n, &b.style, size));
                     match (drawings.insert(n, (new.clone(), size, b.style.clone())), &mut kept) {
                         (Some(old), Some(list)) if old.1 == size => list.redraw(&old.0, &new),
-                        _ => kept = None,
+                        _ => gone = kept.take().or(gone),
                     }
                 }
             }
@@ -1327,13 +1329,15 @@ impl Page {
         let boxed = std::cell::OnceCell::<HashSet<NodeId>>::new();
         self.motion.borrow_mut().finish(|n| whole || !doc.is_connected(n) || above(n) && !boxed.get_or_init(|| tree.iter().flat_map(|t| &t.boxes).filter_map(|b| b.node).collect()).contains(&n));
         let settled = kept.is_some() && tree.as_ref().is_some_and(|t| t.anew.is_empty());
-        let view = tree.map(|tree| {
+        let view = tree.map(|mut tree| {
             if let Some(list) = kept {
+                tree.planned();
                 return (tree, list);
             }
             let start = Instant::now();
-            let mut list = rf_render::arrange(&tree);
-            trace(Some(start), || format!("geometry of {} boxes", tree.boxes.len()));
+            let mut list = rf_render::rearrange(&tree, gone);
+            trace(Some(start), || format!("geometry of {} boxes, {} looked at", tree.boxes.len(), list.looked));
+            tree.planned();
             restore(&tree, &mut list, 0, &self.offsets);
             (tree, list)
         });

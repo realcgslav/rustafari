@@ -288,6 +288,49 @@ fn hidden_markers_and_percent_shifts() {
     hover(shift, "<div id=x data-deep><b></b><ul><h1>a</h1></ul></div>");
 }
 
+/// The numbers of a list and closed quotations depend on nothing outside, so a change next to them leaves the boxes around alone.
+#[test]
+fn numbers_of_a_list_stay_when_something_else_changes() {
+    let list = "<section><div><ol><li>a<li>b<li>c</ol></div></section>";
+    let made = |css: &str, more: &str| {
+        let doc = rf_html::parse(&format!("<!doctype html><body><p id=x>one</p>{more}"));
+        let fonts = Fonts::system();
+        let mut c = Cascade::new(vec![Rc::new(Sheet::parse(css.to_owned()))], (800.0, 600.0), doc.quirks);
+        let off = State::default();
+        let mut look = |state: &State, old| layout(&doc, &mut c, state, &fonts, &|_, _| None, &|_, _, _| None, &|_| (0.0, 0.0), old).unwrap();
+        let tree = look(&off, None);
+        let before = tree.boxes.len();
+        let x = by_id(&doc, "x");
+        let changes = Changes { nodes: [x].into_iter().collect(), ..Changes::default() };
+        look(&State { hover: Some(x), ..off }, Some(Old { tree, changes: Some(&changes), void: false, rest: None })).boxes.len() - before
+    };
+    let css = "p:hover{padding:9px} li{counter-increment:list-item n} ol{counter-reset:n} ";
+    assert_eq!(made(css, list), made(css, ""));
+    assert_eq!(made(&format!("{css} li::before{{content:counter(n)}}"), list), made(css, ""));
+    let quote = "<section><div><p>a <q>b <q>c</q></q></p></div></section>";
+    assert_eq!(made(css, quote), made(css, ""));
+    // Something in the list is numbered through the whole page. As long as the number stays, so does everything.
+    let through = "<body><style></style><section><ol><li>a<li>b <i>c</i><li>d</ol></section>";
+    let all = "body{counter-reset:all} i::before{counter-increment:all;content:counter(all)}";
+    assert_eq!(made(&format!("{css} {all}"), through), made(&format!("{css} {all}"), "<style></style>"));
+    assert_eq!(made(&format!("{css} {all} b::before{{content:open-quote}}"), &format!("<b></b>{quote}")), made(&format!("{css} {all} b::before{{content:open-quote}}"), "<b></b>"));
+    for css in ["#x:hover::before{content:open-quote}", "#x:hover{quotes:'<' '>'}", "p::before{content:open-quote} #x:hover::after{content:close-quote}"] {
+        hover(css, &format!("<p id=x>one <q>two</q></p>{quote}<div><q>three</q></div>"));
+    }
+    for css in ["#x:hover{counter-increment:all}", "#x:hover{counter-set:all 2}", "div:hover{contain:style}", "div:hover{counter-reset:all}"] {
+        hover(&format!("{all} {css}"), "<div><p id=x>one<i></i></p><ol><li>a<li>b <i>c</i><li>d</ol></div><p><i>e</i></p>");
+    }
+    // `counters()` shows the ones from outside, too.
+    assert!(made(&format!("{css} li::before{{content:counters(n,'.')}}"), list) > made(css, ""));
+    // Changes that do reach the numbers.
+    for css in ["#x:hover{counter-increment:n 3}", "#x:hover{counter-reset:list-item 5}", "body:hover{counter-reset:n 5}"] {
+        for more in ["", "ol{counter-reset:none}", "ol{display:contents}", "section{contain:style}"] {
+            let numbers = "li::before{content:counter(n) counters(n,'.')} li{counter-increment:n}";
+            hover(&format!("{css} {numbers} {more}"), &format!("<p id=x>one</p>{list}<ol><li>d<ul style='list-style:decimal'><li>e</ul></ol>"));
+        }
+    }
+}
+
 /// Which of its places an element takes is the same after its container has moved, though the coordinates are rounded another way.
 /// Here it sticks out by a round number that used to be the limit, or has as much room above its anchor as below.
 #[test]
@@ -299,5 +342,22 @@ fn a_moved_element_chooses_the_same_place() {
             let css = format!("div{{position:relative}} s,u{{display:block}} u{{padding-top:7.7px}} b{{position:absolute;width:9px}} {css} #x{{height:{}px}} #x:hover{{height:{}px}}", i as f32 * 3.1 + 0.15, i as f32 * 7.37);
             hover(&css, "<p id=x></p><u><u><div><s><i></i><b></b></s></div></u></u>");
         }
+    }
+}
+
+/// A `<select>` is no container of columns, also when it stands in one and something else on the page changes.
+#[test]
+fn a_select_has_no_columns() {
+    for select in ["<select class=c style='height:80px'><option>a a a a</select>", "<select class=c size=3><option>a<option>b<option>c</select>", "<select class=c style='writing-mode:vertical-rl;height:80px'><option>a a a a</select>"] {
+        for around in ["", "display:grid"] {
+            hover(".c{columns:3} .c::before{content:'a';display:block} #x:hover{height:40px}", &format!("<div style='{around}'><div class=c>{select}</div><p id=x>b</p></div>"));
+        }
+        let place = |css: &str| {
+            let doc = rf_html::parse(&format!("<!doctype html><body>{select}"));
+            let mut c = Cascade::new(vec![Rc::new(Sheet::parse(css.to_owned()))], (800.0, 600.0), doc.quirks);
+            let tree = layout(&doc, &mut c, &State::default(), &Fonts::system(), &|_, _| None, &|_, _, _| None, &|_| (0.0, 0.0), None).unwrap();
+            tree.boxes.iter().filter(|b| b.node.is_some()).map(|b| (b.x, b.y, b.w, b.h)).collect::<Vec<_>>()
+        };
+        assert_eq!(place(".c{columns:3}"), place(""), "{select}");
     }
 }

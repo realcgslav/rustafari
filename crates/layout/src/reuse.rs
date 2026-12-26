@@ -240,15 +240,15 @@ impl Join<'_> {
         }
     }
 
-    /// Gives an old box the look of an equal new one.
-    fn adopt(&mut self, from: Id, to: Id) {
+    /// Gives an old box the look of an equal new one. Returns whether anything looks different.
+    fn adopt(&mut self, from: Id, to: Id) -> bool {
         if from == to {
-            return;
+            return false;
         }
         let b = &mut self.tree.boxes[to];
         let (style, widget, mut marker, alone) = (b.style.clone(), b.widget, b.marker.take(), b.alone);
         let a = &mut self.tree.boxes[from];
-        let changed = a.widget != widget || !Rc::ptr_eq(&a.style, &style) && a.style != style;
+        let mut changed = a.widget != widget || !Rc::ptr_eq(&a.style, &style) && a.style != style;
         if changed || a.kind == Kind::Replaced || a.marker.is_some() {
             self.painted.push((from, a.style.clone()));
         }
@@ -261,8 +261,12 @@ impl Join<'_> {
             None => drop(self.tree.counts.remove(&from)),
         }
         for i in 0..self.tree.boxes[from].children.len() {
-            self.adopt(self.tree.boxes[from].children[i], self.tree.boxes[to].children[i]);
+            changed |= self.adopt(self.tree.boxes[from].children[i], self.tree.boxes[to].children[i]);
         }
+        if changed {
+            self.tree.unsettle(from);
+        }
+        changed
     }
 }
 
@@ -303,10 +307,12 @@ impl Tree {
         self.notes.areas.retain(|_, (grid, _)| !gone.contains(grid));
         self.notes.anchors.retain(|_, a| !gone.contains(&a.owner));
         self.wasted += dead.len();
+        dead.iter().for_each(|&i| self.unsettle(i));
         while self.boxes.len() > start && gone.contains(&(self.boxes.len() - 1)) {
             self.boxes.pop();
             self.wasted -= 1;
         }
+        self.settled.truncate(self.boxes.len());
         if self.boxes.capacity() > self.boxes.len() + self.boxes.len() / 4 + 64 {
             self.boxes.shrink_to(self.boxes.len() + self.boxes.len() / 8);
         }
@@ -320,6 +326,7 @@ impl Tree {
     /// Gives the box `from` the number of `to`, which has been thrown away.
     pub(crate) fn renumber(&mut self, from: Id, to: Id) {
         self.boxes.swap(from, to);
+        self.unsettle(to);
         if let Some(c) = self.counts.remove(&from) {
             self.counts.insert(to, c);
         }
@@ -356,6 +363,7 @@ impl Tree {
             *map = std::mem::take(map).into_iter().filter_map(|(k, v)| Some((to[k]?, v))).collect();
         }
         (self.boxes, self.root, self.wasted) = (boxes, 0, 0);
+        self.settled.clear();
         keys(&mut self.rules, &to);
         keys(&mut self.grids, &to);
         keys(&mut self.pieces, &to);
