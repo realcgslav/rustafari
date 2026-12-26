@@ -13,12 +13,13 @@ use crate::Trap;
 use crate::code::{Code, Op};
 use crate::module::Module;
 use crate::num::{num1, num2};
+use crate::simd;
 use crate::store::{Global, Instance, func_of};
 use std::cell::Cell;
 
 /// A register is named with 16 bits, so in a window of this size no access needs a check.
 pub(crate) const WINDOW: usize = 1 << 16;
-type Regs = [Cell<u64>; WINDOW];
+pub(crate) type Regs = [Cell<u64>; WINDOW];
 
 /// Where the interpreter is. The same description, for callers, forms the stack of calls.
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +55,7 @@ pub(crate) enum Exit {
 /// An operation: the function that does it, and what it works on. See [`Op`].
 #[derive(Clone, Copy)]
 pub(crate) struct Instr {
-    run: Handler,
+    pub run: Handler,
     pub a: u16,
     pub b: u16,
     /// A register, a constant or the target of a jump.
@@ -68,7 +69,11 @@ impl std::fmt::Debug for Instr {
 }
 impl Instr {
     pub fn new(op: &Op) -> Instr {
-        Instr { run: HANDLERS[op.code as u8 as usize], a: op.a, b: op.b, imm: op.c | (op.x as u32) << 16 }
+        let (run, imm) = match op.code {
+            Code::Simd => (simd::handler(op.x), op.c),
+            code => (HANDLERS[code as u8 as usize], op.c | (op.x as u32) << 16),
+        };
+        Instr { run, a: op.a, b: op.b, imm }
     }
     #[inline(always)]
     pub fn c(&self) -> u16 {
@@ -78,6 +83,11 @@ impl Instr {
     #[inline(always)]
     pub fn d(&self) -> u16 {
         (self.imm >> 16) as u16
+    }
+    /// The 64 bits of a word of data.
+    #[inline(always)]
+    pub fn wide(&self) -> u64 {
+        self.imm as u64 | (self.a as u64) << 32 | (self.b as u64) << 48
     }
     #[inline(always)]
     pub fn x(&self) -> u8 {
@@ -100,7 +110,7 @@ pub(crate) struct Context<'a> {
     pub globals: &'a mut [Global],
     pub exit: Exit,
     /// The next operation, for builds that return after each.
-    ip: &'a [Instr],
+    pub ip: &'a [Instr],
 }
 
 macro_rules! handler {
@@ -115,12 +125,14 @@ macro_rules! handler {
 }
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(improper_ctypes_definitions)]
-type Handler = for<'a, 'c> extern "sysv64" fn(&'a [Instr], &'a Regs, &'c mut [u8], &'c mut Context<'a>);
+pub(crate) type Handler = for<'a, 'c> extern "sysv64" fn(&'a [Instr], &'a Regs, &'c mut [u8], &'c mut Context<'a>);
 #[cfg(not(all(windows, target_arch = "x86_64")))]
-type Handler = for<'a, 'c> fn(&'a [Instr], &'a Regs, &'c mut [u8], &'c mut Context<'a>);
+pub(crate) type Handler = for<'a, 'c> fn(&'a [Instr], &'a Regs, &'c mut [u8], &'c mut Context<'a>);
+
+pub(crate) use handler;
 
 /// Whether the last call of a function becomes a jump.
-const TAIL: bool = !cfg!(debug_assertions);
+pub(crate) const TAIL: bool = !cfg!(debug_assertions);
 
 #[inline(always)]
 fn window(stack: &[Cell<u64>], base: usize) -> Option<&Regs> {
@@ -153,7 +165,7 @@ impl<'a> Context<'a> {
     }
     #[cold]
     #[inline(never)]
-    fn trap(&mut self, rest: &[Instr], t: Trap) {
+    pub fn trap(&mut self, rest: &[Instr], t: Trap) {
         self.stop(rest, Exit::Trap(t));
     }
 }
@@ -162,7 +174,7 @@ impl<'a> Context<'a> {
 macro_rules! next {
     ($rest:expr, $regs:expr, $mem:expr, $ctx:expr) => {{
         let rest = $rest;
-        if TAIL && let Some(op) = rest.first() {
+        if $crate::exec::TAIL && let Some(op) = rest.first() {
             return (op.run)(rest, $regs, $mem, $ctx);
         }
         // The code always ends with something that leaves it, so this happens only without jumps.
@@ -170,6 +182,8 @@ macro_rules! next {
         return;
     }};
 }
+
+pub(crate) use next;
 
 macro_rules! operations {
     ($($name:ident |$op:ident, $rest:ident, $regs:ident, $mem:ident, $ctx:ident| $body:block)*) => {

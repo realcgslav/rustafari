@@ -11,7 +11,7 @@
 use crate::code::{Catch, Code, FuncCode, Op, slow};
 use crate::exec::Instr;
 use crate::module::Module;
-use crate::simd;
+use crate::simd::{self, Kind as Field};
 use crate::types::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -285,6 +285,11 @@ fn access(op: u8) -> (ValType, u32, Code) {
         0x3D => (I64, 1, Store16),
         _ => (I64, 2, Store32),
     }
+}
+
+fn halves(v: [u8; 16]) -> [u64; 2] {
+    let v = u128::from_le_bytes(v);
+    [v as u64, (v >> 64) as u64]
 }
 
 /// The same store of a constant.
@@ -1197,6 +1202,12 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         }
     }
 
+    fn trail_op<const N: usize>(&mut self, words: [Op; N]) {
+        if WRITE && self.live {
+            self.ops.extend(words);
+        }
+    }
+
     fn local(&mut self) -> Res<usize> {
         let i = self.r.u32()? as usize;
         if i >= self.locals.len() {
@@ -1711,7 +1722,80 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
     }
 
     fn simd(&mut self) -> Res<()> {
-        let _ = simd::shape;
-        self.r.fail("operations on 128 bits are not supported")
+        let n = self.r.u32()?;
+        let op = |b, c: u32| Op::new(Code::Simd, 0, b, c).with(n as u16);
+        // The logarithm of the number of bytes read or written.
+        let size = match n {
+            0x00 | 0x0B => 4,
+            0x01..=0x06 | 0x0A | 0x5D => 3,
+            0x07..=0x09 => n - 7,
+            0x54..=0x5B => n % 4,
+            _ => 2,
+        };
+        match n {
+            0x00..=0x0A | 0x5C | 0x5D => {
+                let offset = self.memarg(size)?;
+                let addr = self.pop(I32)?;
+                let b = self.reg(addr);
+                self.result(V128, op(b, offset));
+            }
+            0x0B => {
+                let offset = self.memarg(size)?;
+                let v = self.pop(V128)?;
+                let addr = self.pop(I32)?;
+                let (a, b) = (self.reg(v), self.reg(addr));
+                self.op(Op { a, ..op(b, offset) });
+            }
+            0x0C => {
+                let v: [u8; 16] = self.r.array()?;
+                self.result(V128, op(0, 0));
+                self.trail_op(halves(v).map(Op::wide_data));
+            }
+            0x0D => {
+                let lanes: [u8; 16] = self.r.array()?;
+                if lanes.iter().any(|&l| l >= 32) {
+                    return self.r.fail("invalid lane index");
+                }
+                let y = self.pop(V128)?;
+                let x = self.pop(V128)?;
+                let (b, c) = (self.reg(x), self.reg(y));
+                self.result(V128, op(b, c as u32));
+                self.trail_op(halves(lanes).map(Op::wide_data));
+            }
+            0x54..=0x5B => {
+                let offset = self.memarg(size)?;
+                let lane = self.lane(16 >> size)?;
+                let v = self.pop(V128)?;
+                let addr = self.pop(I32)?;
+                let (a, b) = (self.reg(v), self.reg(addr));
+                if n < 0x58 {
+                    self.result(V128, op(b, offset));
+                } else {
+                    self.op(op(b, offset));
+                }
+                self.trail_op([Op::new(Code::Data, a, lane, 0u32)]);
+            }
+            _ => {
+                let Some(shape) = simd::shape(n) else { return self.r.fail(format!("invalid numeric opcode 0xfd{n:02x}")) };
+                let mut fields = [0; 3];
+                for (f, k) in fields.iter_mut().zip(shape.args) {
+                    if let Field::Lane(n) = *k {
+                        *f = self.lane(n)?;
+                    }
+                }
+                for (f, k) in fields.iter_mut().zip(shape.args).rev() {
+                    if let Field::Value(t) = *k {
+                        let v = self.pop(t)?;
+                        *f = self.reg(v);
+                    }
+                }
+                self.result(shape.result, op(fields[0], fields[1] as u32 | (fields[2] as u32) << 16));
+            }
+        }
+        Ok(())
+    }
+    fn lane(&mut self, count: u8) -> Res<u16> {
+        let l = self.r.byte()?;
+        if l >= count { self.r.fail("invalid lane index") } else { Ok(l as u16) }
     }
 }

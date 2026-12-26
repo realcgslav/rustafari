@@ -10,8 +10,9 @@ use crate::exec::Instr;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Op {
     pub code: Code,
-    /// The number of an operation in a group of rare ones. It lies in the upper half of `c`.
-    pub x: u8,
+    /// The number of an operation in a group of rare ones. It lies in the upper half of `c`, but not for
+    /// [`Code::Simd`], where every number has a function.
+    pub x: u16,
     pub a: u16,
     pub b: u16,
     pub c: u32,
@@ -25,8 +26,12 @@ impl Op {
     pub fn data(imm: u32) -> Op {
         Op::new(Code::Data, 0, 0, imm)
     }
-    pub fn with(self, x: u8) -> Op {
-        Op { x, ..self }
+    /// The same with 64 bits.
+    pub fn wide_data(v: u64) -> Op {
+        Op::new(Code::Data, (v >> 32) as u16, (v >> 48) as u16, v as u32)
+    }
+    pub fn with(self, x: impl Into<u16>) -> Op {
+        Op { x: x.into(), ..self }
     }
 }
 
@@ -224,7 +229,7 @@ pub(crate) enum Code {
     /// conversions that never trap, the second of the two.
     Num1,
     Num2,
-    /// Operations on 128 bits.
+    /// Operations on 128 bits. `x` is the number that the standard gives them. See `simd.rs`.
     Simd,
 }
 
