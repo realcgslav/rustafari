@@ -811,6 +811,7 @@ fn names_in_brackets() {
     check(&[
         (r##"const o = {a: 1, "b c": 2, "#p": 3, "": 4}; o["d"] = 5; o["d"]++; [o["a"], o["b c"], o["#p"], o[""], o["\x61"], o["\u{64}"], delete o["a"], "a" in o].join()"##, "1,2,3,4,1,6,true,false"),
         (r##"const a = [1, 2, 3]; a["1"] = 7; a["length"] = 2; a["01"] = 8; [a["0"], a[1], a["01"], a["length"], "xyz"["length"], "xyz"["1"], a["-0"], a["1.0"]].join()"##, "1,7,8,2,3,y,,"),
+        (r##"const p = Object.getPrototypeOf(Int8Array.prototype); p["-0"] = p["1.1"] = p["2"] = p["NaN"] = p["Infinity"] = p["x"] = 9; const t = new Int8Array([4]); [t["-0"], t["1.1"], t["2"], t["NaN"], t["Infinity"], t["x"], t["0"]].join()"##, ",,,,,9,4"),
         (r##"const o = {f() { return this === o; }}; [o["f"](), o?.["f"](), null?.["f"]["g"], o["g"]?.()].join()"##, "true,true,,"),
         (r##"class A { get v() { return this.w; } m() { return "m"; } } class B extends A { w = 4; t() { return super["v"] + super["m"](); } } new B().t()"##, "4m"),
         (r##"class P { #p = 1; t() { this["#p"] = 2; return this.#p + this["#p"]; } } new P().t()"##, "3"),
