@@ -211,6 +211,9 @@ pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
     let function_shape = vm.heap.root_shape(function_proto);
     let s = vm.heap.shape_add(object_shape, atoms::value, crate::heap::WEC);
     let result_shape = vm.heap.shape_add(s, atoms::done, crate::heap::WEC);
+    let desc_shape = [atoms::writable, atoms::enumerable, atoms::configurable]
+        .into_iter()
+        .fold(s, |s, k| vm.heap.shape_add(s, k, crate::heap::WEC));
     let s = vm.heap.shape_add(object_shape, atoms::length, crate::heap::WC);
     let s = vm.heap.shape_add(s, atoms::sym_iterator, crate::heap::WC);
     let args_shapes = [crate::heap::WC, crate::heap::ACC].map(|flags| vm.heap.shape_add(s, atoms::callee, flags));
@@ -230,6 +233,7 @@ pub(crate) fn create_realm(vm: &mut Vm, global: ObjId) -> usize {
         args_shapes,
         args_callee: ObjId::NONE,
         result_shape,
+        desc_shape,
         regexp_shape: object_shape,
         regexp_slots: Vec::new(),
         last_match: Default::default(),

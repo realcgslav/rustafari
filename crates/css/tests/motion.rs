@@ -161,6 +161,28 @@ fn dodawanie_i_wlasne_funkcje() {
     assert!((1250.0..1251.0).contains(&next), "{next}");
 }
 
+/// Between two equal keyframes nothing moves, so nothing wakes up either.
+#[test]
+fn a_still_part_of_an_animation() {
+    let css = "@keyframes b { 0% { opacity: 1 } 13% { opacity: 0 } 50% { opacity: 0 } 63% { opacity: 1 } to { opacity: 1 } } #t { animation: b 1s infinite }";
+    let mut s = Scene::new(css);
+    s.set("");
+    s.tick(0.0);
+    let mut next = |t: f64| {
+        s.tick(t);
+        s.motion.borrow().next().unwrap().round()
+    };
+    assert_eq!([50.0, 131.0, 300.0, 501.0, 629.0, 700.0, 1001.0].map(&mut next), [50.0, 500.0, 500.0, 501.0, 629.0, 1000.0, 1001.0]);
+    // Backwards every second time, so a part is still only when its mirror image is too.
+    s.set("animation-direction: alternate");
+    s.tick(2000.0);
+    let mut next = |t: f64| {
+        s.tick(t);
+        s.motion.borrow().next().unwrap().round()
+    };
+    assert_eq!([2200.0, 2400.0, 2700.0].map(&mut next), [2370.0, 2400.0, 2870.0]);
+}
+
 /// Radii stop at zero, positions don't, and an added figure sums with the one underneath.
 #[test]
 fn figures() {
