@@ -3467,6 +3467,54 @@ Where that could go wrong:
 
 **Checked.** The parts of test262 for the language, `Function`, `JSON` and annex B give the same three failures as before (25,141 passed), and a new test covers the cases above.
 
+## 138. WebAssembly: the engine, without the browser yet
+
+The design of section 122 is built, up to the point where JavaScript begins: `crates/wasm` reads and checks modules and runs them. No page can use it yet. Pages lose and gain nothing so far.
+
+**What changed against the design, and why.**
+
+- *A crate of its own.* The plan put it into `rf-js`, because functions, errors, the collector and `ArrayBuffer` are shared. But a call to JavaScript is not a call back here. The interpreter stops and says what it needs, like it does when its time is up. So the core needs nothing from the JavaScript engine, borrows nothing while scripts run, and is built and tested in seconds.
+- *Operations of 16 bytes instead of 8.* See below. Code that has run takes more memory for it, code that hasn't still takes none.
+- *SIMD and exceptions came with the rest*, because the official tests made it cheap to check them. So did tail calls.
+- *Atomic operations.* ffmpeg's build for one thread is full of them. On memory that isn't shared they are ordinary operations, so they are here, and shared memory still isn't.
+
+**What the others teach.** [Titzer's interpreter in place](https://arxiv.org/abs/2205.01183) and JavaScriptCore's IPInt run the module's own bytes, which starts at once and takes little memory, but both are written in assembler, which is where their speed comes from. [Whose baseline compiler is it anyway?](https://arxiv.org/abs/2305.13241) and [Copy-and-Patch](https://arxiv.org/abs/2011.13127) make machine code in one walk; that needs memory that can be executed, so `unsafe` and a much larger target for attacks. [wasmi's change to registers](https://wasmi-labs.github.io/blog/posts/wasmi-v0.32) and wasm3 stay within reach of plain code. The one trick of wasm3 that seemed out of reach was the last step of every operation: a jump to the next one, with the state of the machine in registers. Rust has no guaranteed tail calls yet (`become` is not stable). But an optimised build does turn a last call into a jump, if nothing is left on the stack.
+
+**Speed.** Millions of processor instructions (`tools/licznik.py`), which don't depend on the load. Six small programs from C, `clang -O2`. The same results as node in all of them.
+
+| | fib 32 | SHA | sieve | matrices | sorting | n-body |
+|---|---:|---:|---:|---:|---:|---:|
+| one loop with a `match`, 8 bytes | 1410 | 4563 | 3471 | 3266 | 5516 | 2070 |
+| a function for each operation | 1062 | 2840 | 2128 | 2051 | 3530 | 1291 |
+| 16 bytes, with the function in it and constants of 32 bits | 977 | 2347 | 1508 | 1810 | 3070 | 1134 |
+| pairs of operations in one | 977 | 2183 | 1508 | 1471 | 2934 | 1035 |
+| wasm3 | 766 | 1503 | 1029 | 1033 | 2538 | 620 |
+
+So wasm3, in C, is still ahead: by time 1.0 to 1.5 times. We check every access to code and memory, and count jumps so that a page can be stopped. Next to a compiler every interpreter is slow: node needs 28 ms for the first and we about 130, for the matrices 35 and 205.
+
+- The loop with a `match` lost its time around the operations, about 20 instructions for each: the compiler kept the state in memory and took all fields of an operation apart before it knew which it was. With a function for each operation the state is in its arguments, and there are only as many as a call passes in registers.
+- *Nothing says when a last call isn't a jump.* The stack just grows until the program dies. A long loop on a small stack found it in the first run: an array of lanes read at a variable place, and a function that gave its result back through memory. Now a test runs each of the about 470 operations 40,000 times on 128 KB of stack. Builds without optimisation go back to a loop after every operation.
+- `Option<u64>` comes back in registers and `Result<u64, Trap>` doesn't. That alone decided whether one operation could jump.
+
+**Start.** Everything is checked when the module is read, since `compile` has to report errors, and a function gets its code at its first call. Checking goes through several threads when there is much of it.
+
+| | MB | one thread, ms | several, ms | node, ms |
+|---|---:|---:|---:|---:|
+| sql.js | 0.7 | 13 | 5–8 | 3 |
+| ffmpeg | 32 | 448 | 98–103 | 72 |
+| OpenCASCADE | 66 | 874 | 228–229 | 157 |
+
+In memory such a module takes its own size and 32 bytes for each function until something runs.
+
+**Tests.**
+
+- The official suite of version 2.0: 52,732 passed, 6 failed. The six expect an error where version 3.0, and Chrome, allow a constant to read a global variable of the same module.
+- The suite of version 3.0: 58,176 passed, 63 failed and 3,954 not read by the parser of the test. That is what isn't built: several memories, memory with 64-bit addresses, types with a garbage collector, references to functions with a type.
+- The older form of exceptions, which compilers still write: 88 of 88. Atomic operations: 305 of 307, and the two wait on shared memory.
+- 85,680 damaged modules, of which about 8,000 were still valid and were run: no panic. Another 16,060 with overflow checks on, the same.
+
+**Not yet:** JavaScript, a comparison on CoreMark, several memories.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
