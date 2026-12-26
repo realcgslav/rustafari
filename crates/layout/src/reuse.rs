@@ -246,7 +246,7 @@ impl Join<'_> {
             return;
         }
         let b = &mut self.tree.boxes[to];
-        let (style, widget, mut marker, alone) = (b.style.clone(), b.widget, b.marker.take(), b.alone);
+        let (style, widget, mut marker, alone) = (b.style.clone(), b.widget, b.marker.take(), (b.alone, b.quoted));
         let a = &mut self.tree.boxes[from];
         let changed = a.widget != widget || !Rc::ptr_eq(&a.style, &style) && a.style != style;
         if changed || a.kind == Kind::Replaced || a.marker.is_some() {
@@ -255,7 +255,7 @@ impl Join<'_> {
         if let (Some(old), Some(new)) = (&a.marker, &mut marker) {
             new.shift = old.shift;
         }
-        (a.style, a.widget, a.marker, a.alone) = (style, widget, marker, alone);
+        (a.style, a.widget, a.marker, (a.alone, a.quoted)) = (style, widget, marker, alone);
         match self.tree.counts.remove(&to) {
             Some(c) => drop(self.tree.counts.insert(from, c)),
             None => drop(self.tree.counts.remove(&from)),

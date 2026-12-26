@@ -288,7 +288,7 @@ fn hidden_markers_and_percent_shifts() {
     hover(shift, "<div id=x data-deep><b></b><ul><h1>a</h1></ul></div>");
 }
 
-/// The numbers of a list depend on nothing outside it, so a change next to it leaves the boxes around the list alone.
+/// The numbers of a list and closed quotations depend on nothing outside, so a change next to them leaves the boxes around alone.
 #[test]
 fn numbers_of_a_list_stay_when_something_else_changes() {
     let list = "<section><div><ol><li>a<li>b<li>c</ol></div></section>";
@@ -307,6 +307,13 @@ fn numbers_of_a_list_stay_when_something_else_changes() {
     let css = "p:hover{padding:9px} li{counter-increment:list-item n} ol{counter-reset:n} ";
     assert_eq!(made(css, list), made(css, ""));
     assert_eq!(made(&format!("{css} li::before{{content:counter(n)}}"), list), made(css, ""));
+    let quote = "<section><div><p>a <q>b <q>c</q></q></p></div></section>";
+    assert_eq!(made(css, quote), made(css, ""));
+    // Inside of a quotation, or when one is left open, the marks do depend on what is before them.
+    assert!(made(&format!("{css} b::before{{content:open-quote}}"), &format!("<b></b>{quote}")) > made(css, "<b></b>") + 1);
+    for css in ["#x:hover::before{content:open-quote}", "#x:hover{quotes:'<' '>'}", "p::before{content:open-quote} #x:hover::after{content:close-quote}"] {
+        hover(css, &format!("<p id=x>one <q>two</q></p>{quote}<div><q>three</q></div>"));
+    }
     // `counters()` shows the ones from outside, too.
     assert!(made(&format!("{css} li::before{{content:counters(n,'.')}}"), list) > made(css, ""));
     // Changes that do reach the numbers.

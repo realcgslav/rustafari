@@ -183,6 +183,8 @@ pub struct Box {
     pub(crate) free: bool,
     /// Neither depends on counters and quotes from before the element nor changes them further on.
     pub(crate) alone: bool,
+    /// There are quotation marks inside. If it is also `alone`, it begins and ends outside of any quotation.
+    pub(crate) quoted: bool,
     /// Pushed by `clear` below a float, so its margins don't join those above.
     pub(crate) cleared: bool,
     /// The last pass gave the content its place on the page. It leaves out what `line-clamp` cuts off.
@@ -228,6 +230,7 @@ impl Box {
             leaks: false,
             free: false,
             alone: false,
+            quoted: false,
             cleared: false,
             placed: false,
         }
@@ -487,6 +490,8 @@ pub struct Builder<'a> {
     /// The earliest element whose counter was read or changed inside the current one, and by its own `count`.
     touched: usize,
     counted: usize,
+    /// Whether the element being built has quotation marks inside.
+    quoted: bool,
     /// Values with which counters left the elements that started them, if their content changed them.
     counts: HashMap<Id, Vec<(Rc<str>, i32)>>,
     /// Elementy śródliniowe zamienione na bloki, bo mają bloki w środku.
@@ -628,7 +633,7 @@ impl<'a> Builder<'a> {
     /// Takes the boxes out of the tree and builds behind them.
     fn over(tree: &mut Tree, doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, natural: NaturalOf<'a>, kept: Option<Kept<'a>>) -> Self {
         let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
-        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
+        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, quoted: false, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
     }
 
     fn made(self) -> Made {
@@ -764,7 +769,9 @@ impl Builder<'_> {
             }
         }
         let (touched, counted) = (std::mem::replace(&mut self.touched, usize::MAX), std::mem::replace(&mut self.counted, usize::MAX));
+        let (quoted, quotes) = (std::mem::take(&mut self.quoted), self.quotes);
         if let Some(id) = self.graft(n, &style) {
+            self.quoted = self.boxes[id].quoted;
             self.count(Some(n), &style);
             for (name, v) in self.counts.get(&id).into_iter().flatten() {
                 self.counters.iter_mut().rfind(|c| c.name == *name).into_iter().for_each(|c| c.value = *v);
@@ -776,8 +783,9 @@ impl Builder<'_> {
             if let [id] = out[first..]
                 && self.boxes[id].node == Some(n)
                 && self.touched >= own
+                && (!self.quoted || (quotes, self.quotes) == (0, 0))
             {
-                self.boxes[id].alone = true;
+                (self.boxes[id].alone, self.boxes[id].quoted) = (true, self.quoted);
                 let left: Vec<_> = self.counters.iter().filter(|c| c.by == own && c.level == self.level).map(|c| (c.name.clone(), c.value)).collect();
                 if !left.is_empty() {
                     self.counts.insert(id, left);
@@ -786,6 +794,7 @@ impl Builder<'_> {
         }
         self.touched = self.touched.min(self.counted).min(touched);
         self.counted = counted;
+        self.quoted |= quoted;
     }
 
     /// The old box of an element that comes out the same as before.
@@ -795,7 +804,7 @@ impl Builder<'_> {
         let b = &self.boxes[id];
         // Text next to lines, parts of tables and what the layout itself changes are cheap to build again.
         let whole = matches!(b.kind, Kind::Block | Kind::Lines | Kind::Flex | Kind::Grid | Kind::Table | Kind::Replaced | Kind::Cell { .. }) && matches!(b.widget, Widget::None | Widget::Button | Widget::Fieldset | Widget::Legend);
-        if !whole || !b.alone || b.opened || b.captioned || b.item != self.item || style.display == Display::None {
+        if !whole || !b.alone || b.quoted && self.quotes > 0 || b.opened || b.captioned || b.item != self.item || style.display == Display::None {
             return None;
         }
         let style = self.fitted(n, style.clone());
@@ -928,7 +937,7 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for c in content.iter() {
             if matches!(c, Content::OpenQuote | Content::CloseQuote | Content::SkipQuote { .. }) {
-                self.touched = 0;
+                self.quoted = true;
             }
             match c {
                 Content::Text(t) => text += t,
