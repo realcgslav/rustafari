@@ -790,3 +790,21 @@ fn functions_made_of_text() {
         assert_eq!(text(&mut vm, src), want, "{src}");
     }
 }
+
+/// `x["name"]` is the same as `x.name`, also with letters written as escapes, and numbers in quotes are still indices.
+#[test]
+fn names_in_brackets() {
+    check(&[
+        (r##"const o = {a: 1, "b c": 2, "#p": 3, "": 4}; o["d"] = 5; o["d"]++; [o["a"], o["b c"], o["#p"], o[""], o["\x61"], o["\u{64}"], delete o["a"], "a" in o].join()"##, "1,2,3,4,1,6,true,false"),
+        (r##"const a = [1, 2, 3]; a["1"] = 7; a["length"] = 2; a["01"] = 8; [a["0"], a[1], a["01"], a["length"], "xyz"["length"], "xyz"["1"], a["-0"], a["1.0"]].join()"##, "1,7,8,2,3,y,,"),
+        (r##"const o = {f() { return this === o; }}; [o["f"](), o?.["f"](), null?.["f"]["g"], o["g"]?.()].join()"##, "true,true,,"),
+        (r##"class A { get v() { return this.w; } m() { return "m"; } } class B extends A { w = 4; t() { return super["v"] + super["m"](); } } new B().t()"##, "4m"),
+        (r##"class P { #p = 1; t() { this["#p"] = 2; return this.#p + this["#p"]; } } new P().t()"##, "3"),
+        (r##"let x = {}; [x["a"], x["b"]] = [1, 2]; ({ q: x["c"] = 3 } = {}); for (x["d"] of [4]); JSON.stringify(x)"##, r##"{"a":1,"b":2,"c":3,"d":4}"##),
+        (r##"function f(a) { return arguments["length"] + arguments["0"]; } f(5, 6)"##, "7"),
+        (r##"const o = {}; o["__proto__"] = {z: 1}; [o.z, Object.keys(o).length].join()"##, "1,0"),
+        (r##"try { undefined["abc"] } catch (e) { e.message }"##, "Cannot read properties of undefined (reading 'abc')"),
+        (r##"try { ({})["abc"]() } catch (e) { e.name }"##, "TypeError"),
+        (r##""use strict"; try { Object.freeze({a: 1})["a"] = 2; } catch (e) { e.name }"##, "TypeError"),
+    ]);
+}
