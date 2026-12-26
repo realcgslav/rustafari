@@ -1159,12 +1159,7 @@ impl Vm {
         }
     }
     pub(crate) fn is_callable(&self, v: Value) -> bool {
-        let Some(o) = v.as_obj() else { return false };
-        match &self.heap.objs[o.0].kind {
-            Kind::Function(_) | Kind::Native(_) | Kind::HostFn(_) | Kind::Bound(_) => true,
-            Kind::Proxy(p) => p.callable,
-            _ => false,
-        }
+        self.heap.is_callable(v)
     }
     pub(crate) fn is_constructor(&self, v: Value) -> bool {
         let Some(mut o) = v.as_obj() else { return false };
@@ -1242,5 +1237,16 @@ fn self_len(k: &Kind) -> u32 {
         Kind::Array(a) => a.len() as u32,
         Kind::SlowArray(n) => *n,
         _ => NONE,
+    }
+}
+
+impl crate::heap::Heap {
+    pub(crate) fn is_callable(&self, v: Value) -> bool {
+        let Some(o) = v.as_obj() else { return false };
+        match &self.objs[o.0].kind {
+            Kind::Function(_) | Kind::Native(_) | Kind::HostFn(_) | Kind::Bound(_) => true,
+            Kind::Proxy(p) => p.callable,
+            _ => false,
+        }
     }
 }
