@@ -3634,7 +3634,9 @@ Every meeting of two edges has a first and a last moment, because a sticky box c
 - A script heard that its animation was ready only if it asked. When a layout, and not a frame, started the animation, nobody told the script, and `await animation.ready` waited for ever.
 - `scrollLeft = -50` did nothing on a page that begins on the right, while `scrollTo(-50, 0)` worked: negative places were taken for the beginning.
 
-WPT `scroll-animations`: 29 of 34 pictures (0 before) and 981 of 1059 assertions. What is missing: names of timelines kept apart between a shadow tree and the page, scrollers that scroll one way only and are passed over by the other axis, `ident()`, sums as `CSSMathSum`, and shorthands put together again in `style.cssText`.
+`@supports (animation-timeline: view())` says yes again (section 141 had turned it off). Al Jazeera's front page, which was blank because of it, shows its articles at the top and further down.
+
+WPT `scroll-animations`: 29 of 34 pictures (0 before) and 980 of 1059 assertions. What is missing: names of timelines kept apart between a shadow tree and the page, scrollers that scroll one way only and are passed over by the other axis, `ident()`, sums as `CSSMathSum`, and shorthands put together again in `style.cssText`.
 
 
 ## Do zbadania
