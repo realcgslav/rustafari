@@ -1,6 +1,6 @@
 //! Runs JavaScript files: `cargo run --release -p rf-js --example js -- file.js [-- arguments of the script]`.
 //! Gives scripts `console.log`, `performance.now` and the functions of the JavaScriptCore shell that JetStream
-//! needs. `--stats` adds memory, and `--start` alone measures the cost of an empty realm.
+//! needs. `--stats` adds memory, `--tables FILE` keeps what was learned about functions for the next run, and `--start` alone measures the cost of an empty realm.
 
 use rf_js::{Args, Handle, JsResult, Value, Vm};
 use std::cell::RefCell;
@@ -137,8 +137,14 @@ fn main() {
     let (g, own) = (vm.global(), vm.array(own));
     vm.define_value(g, "arguments", own.into(), true);
     let mut stats = false;
+    let mut tables = None;
     let mut code = 0;
-    for f in std::env::args().skip(1).take_while(|a| a != "--") {
+    let mut files = std::env::args().skip(1).take_while(|a| a != "--");
+    while let Some(f) = files.next() {
+        if f == "--tables" {
+            tables = files.next();
+            continue;
+        }
         if f == "--stats" {
             stats = true;
             continue;
@@ -150,7 +156,9 @@ fn main() {
                 std::process::exit(2);
             }
         };
-        let mut r = vm.eval(&src, &f).and_then(|_| vm.run_microtasks());
+        // With this option there is one file, so the table needs no key.
+        let known = tables.as_ref().map(|t| rf_js::Known { key: [0; 32], table: std::fs::read(t).ok() });
+        let mut r = vm.compile_known(&src, &f, known).and_then(|s| vm.run(&s)).and_then(|_| vm.run_microtasks());
         // Nothing else happens in this program, so timers run in their order without waiting for their time.
         while r.is_ok() && !timers.borrow().is_empty() {
             let f = timers.borrow_mut().remove(0).1.get(&vm);
@@ -166,6 +174,9 @@ fn main() {
             eprintln!("{}:{}:{}: {}\n{}", i.file, i.line, i.column, i.message, i.stack);
             code = 1;
         }
+    }
+    if let (Some(t), Some((_, table))) = (tables, vm.take_learned().pop()) {
+        std::fs::write(t, table).expect("the table is written");
     }
     if stats {
         let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

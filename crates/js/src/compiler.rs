@@ -151,7 +151,10 @@ type CResult<T = ()> = PResult<T>;
 /// Compiles a function from its description, parsing again only its piece.
 pub fn compile_function(heap: &mut Heap, t: &Template, stack_limit: usize) -> CResult<Rc<Code>> {
     let src = t.script.src.clone();
-    let p = Parser::function(&src, heap, &t.script.table, t.func, t.script.is_module, stack_limit)?;
+    let mut p = Parser::function(&src, heap, &t.script.table.borrow(), t.func, t.script.is_module, stack_limit)?;
+    // The collector may have been through this script already.
+    p.table.free.iter().for_each(|&k| heap.keep_key(k));
+    t.script.table.borrow_mut().ran(t.func.head, std::mem::take(&mut p.table));
     // Things known only from the context in which the function stood.
     let func = Func { kind: t.func.kind, start: t.func.start, ..p.ast.funcs[p.root as usize] };
     let fs = FnState::new(func, t.ctx, t.scope.clone());

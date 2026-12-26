@@ -8,9 +8,9 @@
 //! PATH is a clone of https://github.com/tc39/test262 or `-`, a tar archive from the input. Prefixes (such as
 //! `built-ins/Array`) narrow the set down. Options: `--fails` lists failed tests with the reason, `--threads N`,
 //! `--stress` collects garbage at every occasion, `--ms N` is the time limit of a test, `--part K/N` takes every Nth
-//! test.
+//! test. `--again` runs each test twice, the second time with what the first learned about its functions.
 
-use rf_js::{Handle, ModuleId, ObjId, RealmId, Throw, Value, Vm};
+use rf_js::{Handle, Known, ModuleId, ObjId, RealmId, Throw, Value, Vm};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -21,6 +21,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 type Files = HashMap<String, Vec<u8>>;
+
+thread_local! {
+    /// What earlier runs learned, with `--again`.
+    static LEARNED: RefCell<Option<HashMap<[u8; 32], Vec<u8>>>> = const { RefCell::new(None) };
+}
+
+fn known(src: &str, module: bool) -> Option<Known> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    LEARNED.with_borrow(|l| {
+        let mut h = DefaultHasher::new();
+        (src, module).hash(&mut h);
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&h.finish().to_le_bytes());
+        l.as_ref().map(|l| Known { key, table: l.get(&key).cloned() })
+    })
+}
 
 /// Proposals outside of the published standard and things that the engine does not have.
 const SKIP: &[&str] = &[
@@ -183,7 +199,7 @@ fn load(vm: &mut Vm, h: &Rc<Host>, path: &str, kind: &str) -> Result<ModuleId, T
         h.modules.borrow_mut().insert(key, m);
         return Ok(m);
     }
-    let m = vm.compile_module(&src, path)?;
+    let m = vm.compile_module_known(&src, path, known(&src, true))?;
     h.modules.borrow_mut().insert(key, m);
     let mut deps = Vec::new();
     for (spec, kind) in vm.module_requests(m) {
@@ -255,7 +271,7 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
         inc.extend(m.includes.iter().map(|s| s.as_str()));
         for i in inc {
             let s = files.get(&format!("harness/{i}")).map(|b| String::from_utf8_lossy(b)).unwrap_or_default();
-            if let Err(e) = vm.eval(&s, i) {
+            if let Err(e) = vm.compile_known(&s, i, known(&s, false)).and_then(|s| vm.run(&s)) {
                 return Err(format!("{i}: {}", fail(&mut vm, e)));
             }
         }
@@ -277,7 +293,7 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
         }
     } else {
         let text = if strict { format!("\"use strict\";\n{src}") } else { src.to_string() };
-        vm.compile(&text, path).and_then(|s| {
+        vm.compile_known(&text, path, known(&text, false)).and_then(|s| {
             phase = "runtime";
             vm.run(&s)
         })
@@ -286,6 +302,7 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
     if r.is_ok() {
         r = vm.run_microtasks();
     }
+    LEARNED.with_borrow_mut(|l| l.iter_mut().for_each(|l| l.extend(vm.take_learned())));
     if r.is_ok()
         && let Some(p) = &promise
         && let Some(p) = p.obj(&vm)
@@ -321,17 +338,19 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
 
 struct Opt {
     stress: bool,
+    again: bool,
     ms: u64,
 }
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (mut path, mut only, mut fails, mut threads, mut part) = (None, Vec::new(), false, 4, (0, 1));
-    let mut opt = Opt { stress: false, ms: 10_000 };
+    let mut opt = Opt { stress: false, again: false, ms: 10_000 };
     while let Some(a) = args.next() {
         match a.as_str() {
             "--fails" => fails = true,
             "--stress" => opt.stress = true,
+            "--again" => opt.again = true,
             "--threads" => threads = args.next().and_then(|n| n.parse().ok()).unwrap_or(4),
             "--ms" => opt.ms = args.next().and_then(|n| n.parse().ok()).unwrap_or(10_000),
             "--part" => {
@@ -389,6 +408,10 @@ fn main() {
                     let mut res = Ok(());
                     for &strict in modes {
                         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            if opt.again {
+                                LEARNED.set(Some(HashMap::new()));
+                                _ = run(files, p, &src, &m, strict, &opt);
+                            }
                             run(files, p, &src, &m, strict, &opt)
                         }));
                         res = r.unwrap_or_else(|_| Err(format!("PANIKA: {}", PANIC.with(|p| p.borrow().clone()))));

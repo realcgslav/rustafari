@@ -12,35 +12,8 @@ use crate::ast::*;
 use crate::atoms;
 use crate::heap::{FxMap, Heap};
 use crate::lexer::{Lexer, PResult, SyntaxError, Tok, Token, cook, is_strict_reserved, raw_text};
+use crate::table::{F_ARROW, F_ASYNC, F_EAGER, F_EVAL, F_GEN, F_STRICT, FnInfo, FnTable};
 use crate::value::PropKey;
-
-#[derive(Clone, Copy, Debug)]
-pub struct FnInfo {
-    pub head: u32,
-    pub end: u32,
-    free: u32,
-    nfree: u32,
-    length: u32,
-    flags: u16,
-}
-const F_ASYNC: u16 = 1;
-const F_GEN: u16 = 2;
-const F_STRICT: u16 = 4;
-const F_ARROW: u16 = 8;
-const F_EVAL: u16 = 16;
-
-/// Wiedza o funkcjach zebrana przy pierwszym parsowaniu skryptu.
-#[derive(Default, Debug)]
-pub struct FnTable {
-    pub infos: Vec<FnInfo>,
-    pub free: Vec<PropKey>,
-}
-
-impl FnTable {
-    fn get(&self, head: u32) -> Option<&FnInfo> {
-        self.infos.binary_search_by_key(&head, |i| i.head).ok().map(|i| &self.infos[i])
-    }
-}
 
 #[derive(Clone, Copy)]
 struct Ref {
@@ -99,6 +72,8 @@ pub struct Options<'a> {
     /// Nazwy prywatne widoczne na zewnątrz `eval`.
     pub private_names: &'a [PropKey],
     pub stack_limit: usize,
+    /// What an earlier visit learned about this very source.
+    pub known: Option<&'a FnTable>,
 }
 
 pub struct Parsed {
@@ -148,6 +123,8 @@ pub struct Parser<'a> {
     /// Funkcje async i generatory w blokach: ich nazw nie wolno powtarzać.
     special_funcs: Vec<(u32, PropKey)>,
     known: Option<&'a FnTable>,
+    /// This is one function that was already checked, read without what stood around it.
+    again: bool,
     module: Option<ModuleAst>,
     is_module: bool,
     is_eval: bool,
@@ -229,6 +206,7 @@ impl<'a> Parser<'a> {
             table: FnTable::default(),
             special_funcs: Vec::new(),
             known: None,
+            again: false,
             module: None,
             is_module: module,
             is_eval: false,
@@ -241,6 +219,7 @@ impl<'a> Parser<'a> {
     pub fn program(src: &'a [u8], heap: &'a mut Heap, opt: Options) -> PResult<Parsed> {
         let mut p = Parser::new(src, heap, 0, opt.module, opt.stack_limit);
         p.is_eval = opt.eval;
+        p.known = opt.known;
         p.ctx = opt.ctx;
         if opt.module {
             p.module = Some(ModuleAst::default());
@@ -323,10 +302,12 @@ impl<'a> Parser<'a> {
     ) -> PResult<Parsed> {
         let mut p = Parser::new(src, heap, f.head as usize, module, stack_limit);
         p.known = Some(known);
+        p.again = true;
         p.ctx = Ctx { strict: f.strict, super_prop: true, super_call: true, new_target: true, ..Ctx::default() };
         p.lx.pos = f.head as usize;
         p.skip()?;
         let root = if f.kind == FnKind::Arrow { p.arrow_direct(f)? } else { p.function_rest(Func { eager: true, ..f })? };
+        p.table.infos.sort_unstable_by_key(|i| i.head);
         Ok(Parsed { ast: p.ast, root, table: p.table, module: None })
     }
 
@@ -667,8 +648,8 @@ impl<'a> Parser<'a> {
             is_async: f.is_async,
             is_gen: f.is_gen,
             in_params: true,
-            super_prop: !matches!(f.kind, FnKind::Normal) || self.known.is_some(),
-            super_call: f.kind == FnKind::DerivedCtor || self.known.is_some(),
+            super_prop: !matches!(f.kind, FnKind::Normal) || self.again,
+            super_call: f.kind == FnKind::DerivedCtor || self.again,
             new_target: true,
             can_return: true,
             ..Ctx::default()
@@ -747,7 +728,7 @@ impl<'a> Parser<'a> {
         if f.expr == 0 {
             self.skip()?;
         }
-        if self.known.is_none() {
+        if self.known.is_none_or(|k| k.get(f.head).is_none()) {
             let free = self.table.free.len() as u32;
             let from = self.ast.scopes[f.param_scope as usize].refs as usize;
             self.table.free.extend(self.refs[from..].iter().map(|r| r.name));
@@ -762,7 +743,8 @@ impl<'a> Parser<'a> {
                     | flag(f.is_gen, F_GEN)
                     | flag(f.strict, F_STRICT)
                     | flag(f.kind == FnKind::Arrow, F_ARROW)
-                    | flag(f.has_eval, F_EVAL),
+                    | flag(f.has_eval, F_EVAL)
+                    | flag(f.eager, F_EAGER),
             });
         }
         if f.eager {
@@ -788,7 +770,7 @@ impl<'a> Parser<'a> {
         let n = f.name;
         // Przy ponownym parsowaniu nazwa może pochodzić z przypisania, a nie z kodu.
         if f.strict
-            && self.known.is_none()
+            && !self.again
             && f.kind == FnKind::Normal
             && (n == atoms::eval || n == atoms::arguments || is_strict_reserved(n))
         {
@@ -872,7 +854,7 @@ impl<'a> Parser<'a> {
 
     fn skip_function(&mut self, mut f: Func, i: FnInfo, known: &'a FnTable) -> PResult<u32> {
         let pos = f.head;
-        for &name in &known.free[i.free as usize..(i.free + i.nfree) as usize] {
+        for &name in known.names(&i) {
             self.refs.push(Ref { name, pos, crossed: true });
         }
         f.end = i.end;
@@ -2022,7 +2004,7 @@ impl<'a> Parser<'a> {
     fn data(&mut self, start: u32) -> Option<usize> {
         if start >= self.looked {
             // Code of a function may run many times, and then ready instructions win unless there would be very many.
-            let least = if self.known.is_some() { 4096 } else { 256 };
+            let least = if self.again { 4096 } else { 256 };
             self.long.clear();
             // What stopped this look would stop those that begin before it too, so nothing is looked at twice.
             let (Ok(at) | Err(at)) = crate::builtins::json::data_end(self.lx.src, start as usize, least, &mut self.long);

@@ -298,6 +298,8 @@ pub struct Vm {
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
     pub(crate) can_block: bool,
+    /// Scripts of the page with their keys, until the host asks what was learned about them.
+    pub(crate) learning: Vec<([u8; 32], Rc<crate::code::Script>)>,
 }
 
 const FUEL: i32 = 5_000;
@@ -982,7 +984,7 @@ impl Vm {
     }
     fn mark_step(&mut self, size: usize) {
         let Vm {
-            heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, names, kept, ..
+            heap, stack, top, frames, cur, realm, realms, jobs, modules, handles, weak, rejections, symbols, names, kept, learning, ..
         } = self;
         let roots = |m: &mut Marker, h: &Heap| {
             let top = frames.iter().map(|f| f.base + f.code.nregs as usize).max().unwrap_or(0).max(*top);
@@ -1024,6 +1026,7 @@ impl Vm {
                 m.str(y);
             }
             names.values().for_each(|&y| m.str(y));
+            learning.iter().for_each(|(_, s)| s.trace(m));
         };
         let more = |m: &mut Marker, h: &Heap| {
             for (i, r) in realms.iter().enumerate().filter(|r| !r.1.is_dead()) {

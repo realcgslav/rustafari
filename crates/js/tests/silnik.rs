@@ -822,3 +822,83 @@ fn names_in_brackets() {
         (r##""use strict"; try { Object.freeze({a: 1})["a"] = 2; } catch (e) { e.name }"##, "TypeError"),
     ]);
 }
+
+/// Functions of every kind, with some that never run and some that run only when asked.
+const LEARNED: &str = r#"
+var out = [], żółw = 3, later;
+function plain(a, b = 2) { function deep() { return function () { return żółw + a; }; } return deep()() + b; }
+function never() { function inside() { return [1, 2].map(x => x * 7); } class C { #p = 1; m() { return this.#p; } } return inside(); }
+(function () { var self = this; out.push(typeof self, plain(1)); later = () => never().join(); })();
+class A { #x = 5; static s = (() => 'st')(); get x() { return this.#x; } set x(v) { this.#x = v; } *gen() { yield this.#x; yield* [1]; } async run() { await 0; return arguments.length; } }
+class B extends A { constructor() { super(); this.f = () => super.x + 1; } ['comp' + 1]() { return new.target === undefined; } }
+var b = new B(); b.x = 9; out.push(A.s, b.x, [...b.gen()].join('-'), b.f(), b.comp1());
+var o = { m() { return eval('żółw + 1'); }, get g() { return (a => a + this.k)(1); }, k: 4, 'use': function named() { return typeof named; } };
+out.push(o.m(), o.g, o.use(), (async x => { 'use strict'; return x; })(1) instanceof Promise, ((a, ...r) => r.length)(1, 2, 3));
+function strict() { 'use strict'; return this === undefined && (function () { return this; })() === undefined; }
+out.push(strict(), /[/}]/.test('}'), `${(() => `in${plain(2)}`)()}`, plain.length, (function (a, b, c) { }).length);
+out.join('|')"#;
+
+fn learn(vm: &mut Vm, table: Option<Vec<u8>>, ask: bool) -> (Result<String, String>, Option<Vec<u8>>) {
+    let made = vm.compile_known(LEARNED, "l", Some(rf_js::Known { key: [7; 32], table })).and_then(|s| {
+        let v = vm.run(&s)?;
+        let v = if ask { vm.eval("later()", "ask")? } else { v };
+        vm.to_text(v)
+    });
+    let r = made.map_err(|e| vm.describe(e).message);
+    (r, vm.take_learned().pop().map(|(k, t)| {
+        assert_eq!(k, [7; 32]);
+        t
+    }))
+}
+
+/// A script gives the same with what an earlier visit learned as without it, also when it now does what it didn't then.
+#[test]
+fn functions_known_from_an_earlier_visit() {
+    let (want, table) = learn(&mut Vm::new(), None, false);
+    assert_eq!(want.as_deref(), Ok("object|6|st|9|9-1|10|true|4|5|function|true|2|true|true|in7|1|3"));
+    let first = table.unwrap();
+    let (got, same) = learn(&mut Vm::new(), Some(first.clone()), false);
+    assert_eq!((got, same), (want.clone(), None));
+    // A function that never ran before brings what is inside of it to the table.
+    let (got, more) = learn(&mut Vm::new(), Some(first.clone()), true);
+    assert_eq!(got.as_deref(), Ok("7,14"));
+    let more = more.unwrap();
+    assert!(more.len() > first.len(), "{} {}", more.len(), first.len());
+    let (got, same) = learn(&mut Vm::new(), Some(more), true);
+    assert_eq!((got.as_deref(), same), (Ok("7,14"), None));
+    // The collector must not take names that only the table knows.
+    let mut vm = Vm::new();
+    vm.set_gc_stress(true);
+    assert_eq!(learn(&mut vm, Some(first), true).0.as_deref(), Ok("7,14"));
+}
+
+/// Whoever keeps the tables checks them, but a wrong one may still not break anything outside of its script.
+#[test]
+fn damaged_tables() {
+    let good = learn(&mut Vm::new(), None, true).1.unwrap();
+    let mut x = 88172645463325252u64;
+    let mut next = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    let mut same = 0;
+    for _ in 0..std::env::var("SEEDS").map_or(400, |s| s.parse().unwrap()) {
+        let mut t = good.clone();
+        for _ in 0..1 + next(3) {
+            let i = next(t.len());
+            match next(5) {
+                0 => t[i] = next(256) as u8,
+                1 => t[i] ^= 1 << next(8),
+                2 => t.truncate(i.max(1)),
+                3 => t[i] = t[i].wrapping_add(1),
+                _ => t.insert(i, next(256) as u8),
+            }
+        }
+        let mut vm = Vm::new();
+        vm.set_limit(Some(std::time::Duration::from_secs(2)), || None);
+        same += learn(&mut vm, Some(t), true).0.is_ok() as u32;
+    }
+    assert!(same > 0);
+}
