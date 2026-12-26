@@ -51,6 +51,8 @@ ol { list-style-type: decimal }
 li { display: list-item }
 summary { display: list-item; list-style: inside disclosure-closed; cursor: default }
 details[open] > summary:first-of-type { list-style-type: disclosure-open }
+details::details-content { display: block; content: ""; content-visibility: hidden }
+details[open]::details-content { content-visibility: visible }
 table { display: table; border-spacing: 2px; border-collapse: separate; box-sizing: border-box; text-indent: 0 }
 caption { display: table-caption; text-align: center }
 colgroup { display: table-column-group }

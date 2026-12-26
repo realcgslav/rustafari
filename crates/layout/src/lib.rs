@@ -22,6 +22,7 @@ mod size;
 mod table;
 mod tint;
 mod tree;
+mod spaces;
 mod trim;
 mod turn;
 

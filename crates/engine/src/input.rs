@@ -167,6 +167,15 @@ impl Page {
         if self.doc.element_name(node).is_some() { Some(node) } else { self.doc.flat_parent(node) }
     }
 
+    /// Whether the mouse is on the label that stands in for the missing `<summary>` of this `<details>`.
+    pub(crate) fn on_label(&self, n: NodeId) -> bool {
+        let named = self.doc.is_html(n, "details") && self.doc.summary(n).is_none();
+        let (Some(at), Some((tree, _)), true) = (self.mouse, &self.view, named) else { return false };
+        let (Some(own), Some(rect)) = (tree.box_of(n), self.window_rect(n)) else { return false };
+        // The label stands first and is as wide as the element.
+        tree.boxes[own].children.first().is_some_and(|&c| at.1 >= rect.y0 && at.1 - rect.y0 < tree.boxes[c].y + tree.boxes[c].h - tree.boxes[own].y)
+    }
+
     /// Łańcuchy przodków, których stan się zmienia. Wspólni przodkowie zostają w tym samym stanie.
     fn touched(&self, old: Option<NodeId>, new: Option<NodeId>) -> Vec<NodeId> {
         let chain = |n: Option<NodeId>| -> Vec<NodeId> { n.into_iter().flat_map(|n| [n].into_iter().chain(self.doc.flat_ancestors(n))).collect() };
@@ -474,9 +483,8 @@ impl Page {
                 self.set_focus(Some(target), self.doc.is_editable(target));
                 return self.activate(target, at, tab).or(Some(Act::Done));
             }
-            if self.doc.is_html(n, "summary")
-                && let Some(d) = self.doc.parent(n).filter(|&d| self.doc.is_html(d, "details"))
-            {
+            let folder = if self.on_label(n) { Some(n) } else { self.doc.parent(n).filter(|&d| self.doc.is_html(n, "summary") && self.doc.is_html(d, "details")) };
+            if let Some(d) = folder {
                 if self.doc.attr(d, "open").is_some() { self.doc.remove_attr(d, "open") } else { self.doc.set_attr(d, "open", "") }
                 self.stale.push(d);
                 return Some(Act::Done);

@@ -2,6 +2,7 @@
 
 mod caret;
 mod download;
+mod early;
 mod edit;
 mod events;
 mod find;

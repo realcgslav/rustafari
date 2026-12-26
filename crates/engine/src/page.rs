@@ -182,8 +182,8 @@ pub struct Page {
     pub(crate) repaint: bool,
     /// Czy ruch zmienił samą listę poleceń, bez potrzeby budowania jej od nowa.
     touched: bool,
-    /// Elementy z obrazem o danym adresie i proporcje założone dla nich w układzie. Zero oznacza, że nie były znane.
-    assumed: HashMap<String, HashMap<NodeId, f32>>,
+    /// The elements with a picture from this address and the size the layout assumed for each. Zeros stand for an unknown one.
+    assumed: HashMap<String, HashMap<NodeId, (f32, f32)>>,
     /// Elementy, którym zmieniły się reguły, i takie, którym zmieniła się treść.
     font_version: u32,
     pub(crate) restyle: Vec<NodeId>,
@@ -779,10 +779,15 @@ impl Page {
 
     fn arrived(&mut self, url: String, picture: Option<Picture>) {
         if let Some(p) = &picture {
-            // Układ zmienia tylko obraz o innych proporcjach, niż założyliśmy. Tło nigdy go nie zmienia.
-            let real = p.natural().ratio.unwrap_or(f32::NAN);
-            let wrong = self.assumed.get(&url).into_iter().flatten().filter(|(_, a)| !((*a / real - 1.0).abs() <= 0.02));
-            let wrong: Vec<NodeId> = wrong.map(|(&n, _)| n).collect();
+            // Only a picture of other proportions than assumed changes the layout, or one of another width where that is
+            // looked at. A background never does.
+            let real = p.natural();
+            let near = |a: f32, b: Option<f32>| b.is_some_and(|b| (a / b - 1.0).abs() <= 0.02);
+            let fits = |n: NodeId, (w, h): (f32, f32)| {
+                let wide = || real.w.map(|w| w / self.choice(n).map_or(1.0, |c| c.density));
+                near(w / h, real.ratio) && (near(w, wide()) || !self.view.as_ref().is_some_and(|v| v.0.minds_width(n)))
+            };
+            let wrong: Vec<NodeId> = self.assumed.get(&url).into_iter().flatten().filter(|&(&n, &size)| !fits(n, size)).map(|(&n, _)| n).collect();
             let wrong_size = !wrong.is_empty();
             for n in wrong {
                 if n == NodeId::ROOT {
@@ -1043,9 +1048,9 @@ impl Page {
             let Some(old) = self.image_key(n).map(|u| u.to_string()) else { continue };
             self.places.insert(n, w);
             let Some(url) = self.image_key(n).filter(|u| u.to_string() != old) else { continue };
-            let ratio = self.assumed.get_mut(&old).and_then(|a| a.remove(&n)).unwrap_or(0.0);
+            let size = self.assumed.get_mut(&old).and_then(|a| a.remove(&n)).unwrap_or_default();
             let key = url.to_string();
-            self.assumed.entry(key.clone()).or_default().insert(n, ratio);
+            self.assumed.entry(key.clone()).or_default().insert(n, size);
             match self.images.get(&key) {
                 Some(Some(p)) => self.arrived(key, Some(p.clone())),
                 Some(None) => {}
@@ -1147,14 +1152,14 @@ impl Page {
         let source = |n: NodeId| self.choice(n);
         let ground = |src: &str| self.ground(src, fonts, bare, &asks);
         let of_node = |n: NodeId| image(source(n)?.url);
-        let note = |n: NodeId, ratio: f32| {
+        let note = |n: NodeId, size: (f32, f32)| {
             if let Some(u) = source(n).and_then(|s| self.resolve(s.url)) {
-                assumed.borrow_mut().entry(u.to_string()).or_default().insert(n, ratio);
+                assumed.borrow_mut().entry(u.to_string()).or_default().insert(n, size);
             }
         };
         let natural = |n: NodeId, content: Option<&str>| {
             if let Some(src) = content {
-                assumed.borrow_mut().entry(self.resolve(src)?.to_string()).or_default().insert(n, 0.0);
+                assumed.borrow_mut().entry(self.resolve(src)?.to_string()).or_default().insert(n, Default::default());
                 return image(src).map(|p| p.natural());
             }
             if doc.ns(n) == Some(Ns::Svg) {
@@ -1167,7 +1172,7 @@ impl Page {
             if self.frame_key(n).is_some() {
                 return Some(Natural::default());
             }
-            note(n, 0.0);
+            note(n, Default::default());
             if let Some(p) = self.film(n, || of_node(n)).map(|p| p.natural()).filter(|p| p.w.is_some()) {
                 return Some(p);
             }
@@ -1181,14 +1186,14 @@ impl Page {
                 return Some(Natural { w: n.w.map(|v| v / k), h: n.h.map(|v| v / k), ..n });
             }
             let size = Some((attr("width")?, attr("height")?));
-            size.inspect(|(w, h)| note(n, w / h)).map(|(w, h)| Natural::fixed(w, h))
+            size.inspect(|&size| note(n, size)).map(|(w, h)| Natural::fixed(w, h))
         };
         // Obraz użyty w `<svg>` jest częścią sceny, więc po pobraniu trzeba ją złożyć od nowa.
         let inner = |src: &str| {
             let u = self.resolve(src)?;
             ground(src).or_else(|| {
                 // Scena powstaje razem z całym układem, więc wystarczy oznaczyć dokument.
-                assumed.borrow_mut().entry(u.to_string()).or_default().insert(NodeId::ROOT, 0.0);
+                assumed.borrow_mut().entry(u.to_string()).or_default().insert(NodeId::ROOT, Default::default());
                 None
             })
         };
@@ -1697,7 +1702,7 @@ fn refresh(s: &str) -> Option<(f32, &str)> {
 }
 
 /// Czy któryś z elementów z tym obrazem prosi o zgodę na czytanie jego pikseli.
-fn asked_consent(doc: &Document, nodes: Option<&HashMap<NodeId, f32>>) -> (bool, Credentials) {
+fn asked_consent<S>(doc: &Document, nodes: Option<&HashMap<NodeId, S>>) -> (bool, Credentials) {
     Credentials::of(nodes.into_iter().flat_map(|n| n.keys()).find_map(|&n| doc.attr(n, "crossorigin")))
 }
 
