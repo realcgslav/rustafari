@@ -355,6 +355,7 @@ impl Driver {
             "right" => {
                 self.browser.moved(self.target(&words)?);
                 self.browser.press_right();
+                self.browser.release_right();
             }
             "fill" => self.browser.fill(rest != "off"),
             "dark" | "light" => self.browser.recolor(cmd == "dark"),

@@ -387,6 +387,8 @@ fn key(e: KeyEvent, mods: Mods) -> Option<Key> {
             NamedKey::End => Key::End,
             NamedKey::PageUp => Key::PageUp,
             NamedKey::PageDown => Key::PageDown,
+            NamedKey::ContextMenu => Key::Menu,
+            NamedKey::F10 => Key::Text("F10".into()),
             NamedKey::Space => Key::Text(" ".into()),
             NamedKey::F3 => Key::Text("F3".into()),
             NamedKey::F5 => Key::Text("F5".into()),
@@ -491,6 +493,7 @@ impl Screen {
                 (MouseButton::Middle, ElementState::Pressed) => b.press(true),
                 (MouseButton::Middle, _) => b.release(true),
                 (MouseButton::Right, ElementState::Pressed) => b.press_right(),
+                (MouseButton::Right, _) => b.release_right(),
                 (MouseButton::Back, ElementState::Pressed) => b.go(-1),
                 (MouseButton::Forward, ElementState::Pressed) => b.go(1),
                 _ => {}

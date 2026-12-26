@@ -2,6 +2,7 @@
 
 use crate::{
     edit::{Edit, Step},
+    events::{LEFT, MIDDLE},
     form,
     page::{Page, controls::Part},
     text::Pos,
@@ -33,6 +34,8 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
+    /// The key that opens a menu.
+    Menu,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -177,7 +180,7 @@ impl Page {
         out
     }
 
-    fn set_hover(&mut self, n: Option<NodeId>) {
+    pub(crate) fn set_hover(&mut self, n: Option<NodeId>) {
         if self.state.hover != n {
             let touched = self.touched(self.state.hover, n);
             self.change(stir::HOVER, &touched, |p| p.state.hover = n);
@@ -276,7 +279,7 @@ impl Page {
     }
 
     /// Punkt okna we współrzędnych układu pola, nawet gdy leży poza nim.
-    fn field_point(&self, n: NodeId, at: (f32, f32)) -> Option<(f32, f32)> {
+    pub(crate) fn field_point(&self, n: NodeId, at: (f32, f32)) -> Option<(f32, f32)> {
         let (tree, list) = self.view.as_ref()?;
         let mut id = tree.box_of(n)?;
         while tree.boxes[id].lines.is_empty() {
@@ -310,7 +313,7 @@ impl Page {
         }
         self.set_active(n);
         self.clicks = clicks;
-        if !self.tell_press(n, at, clicks, mods, false) {
+        if !self.tell_press(n, at, clicks, mods, LEFT) {
             return Some(Act::Done);
         }
         // Skrypt mógł przebudować stronę pod myszą.
@@ -370,7 +373,7 @@ impl Page {
             return (None, Some(self.film_released(n, part, at)));
         }
         let up = self.node_at(at);
-        self.tell_release(up, at, mods, middle);
+        self.tell_release(up, at, mods, if middle { MIDDLE } else { LEFT });
         let pressed = self.state.active.filter(|&n| self.doc.is_connected(n));
         self.set_active(None);
         let drag = self.drag.take();
@@ -397,7 +400,7 @@ impl Page {
         }
         let n = self.node_at(at);
         self.set_active(n);
-        self.tell_press(self.state.active, at, 1, Mods::default(), true);
+        self.tell_press(self.state.active, at, 1, Mods::default(), MIDDLE);
     }
 
     /// Działanie klikniętego elementu albo jego najbliższego przodka, który ma jakieś działanie.

@@ -1019,7 +1019,7 @@ impl Page {
         out
     }
 
-    pub(super) fn image_key(&self, n: NodeId) -> Option<Url> {
+    pub(crate) fn image_key(&self, n: NodeId) -> Option<Url> {
         self.resolve(self.choice(n)?.url)
     }
 
