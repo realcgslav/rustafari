@@ -1,6 +1,7 @@
 //! Jedna otwarta strona.
 
 pub(crate) mod controls;
+mod drawing;
 mod frames;
 mod lent;
 mod live;
@@ -153,6 +154,7 @@ pub struct Page {
     sources: Vec<(String, String)>,
     /// Rysunki z elementów `<svg>` strony i rozmiary, dla których powstały.
     drawings: HashMap<NodeId, (Rc<Scene>, (f32, f32), Rc<Style>)>,
+    pointed: Option<drawing::Pointed>,
     /// Systemowe fonty razem z fontami tej strony.
     pub(crate) fonts: Option<Rc<Fonts>>,
     waiting: usize,
@@ -333,7 +335,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None, alone: false }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), pointed: None, waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None, alone: false }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -809,7 +811,7 @@ impl Page {
     /// After a change of width the page scrolls to what was at the top of the window, unless something else is being held.
     fn keep_place(&mut self) {
         if self.scroll.1 > 0.0 && self.top.is_none() {
-            let top = self.node_at((self.size.0 / 2.0, 4.0));
+            let top = self.boxed_at((self.size.0 / 2.0, 4.0));
             let at = |n: NodeId| self.rect(n).map(|(r, _)| Hold { node: n, text: None, part: (self.scroll.1 - r.y0) / r.h().max(1.0), y: 0.0 });
             self.top = top.and_then(at);
         }
@@ -820,7 +822,7 @@ impl Page {
         let line = at.1 + self.scroll.1;
         let hold = |node, text, (top, tall): (f32, f32)| Hold { node, text, part: (line - top) / tall.max(1.0), y };
         let word = self.pos_at(at).and_then(|p| self.row_of(p).filter(|r| (r.0 - 4.0..r.0 + r.1 + 4.0).contains(&line)).map(|r| hold(p.node, Some(p), r)));
-        self.top = word.or_else(|| self.node_at(at).and_then(|n| self.rect(n).map(|(r, _)| hold(n, None, (r.y0, r.h())))));
+        self.top = word.or_else(|| self.boxed_at(at).and_then(|n| self.rect(n).map(|(r, _)| hold(n, None, (r.y0, r.h())))));
     }
 
     /// Where the page would be scrolled for the picture under the loupe, and the point of the window the fingers are really over.

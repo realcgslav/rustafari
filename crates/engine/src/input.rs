@@ -7,8 +7,8 @@ use crate::{
     text::Pos,
 };
 use rf_css::{selector::stir, style::{Cursor, WritingMode}};
-use rf_dom::{Control, NodeId};
-use rf_layout::Kind;
+use rf_dom::{Control, NodeId, Ns};
+use rf_layout::{Id, Kind};
 use rf_script::Order;
 use rf_net::{Request, Url};
 use rf_render::{Hit, Motion, Rect, thumb, wide};
@@ -143,7 +143,23 @@ impl Page {
     pub(crate) fn hit(&mut self, at: (f32, f32)) -> Option<Hit> {
         // What can be hit is known only together with the paint commands.
         self.completed();
-        self.hit_ready(at)
+        let (tree, list) = self.view.as_ref()?;
+        let (hit, veils) = list.hit_all(tree, at, self.scroll);
+        // A drawing that lets the pointer through may have parts that don't. Maps are made this way.
+        for v in veils.into_iter().rev() {
+            if let Some(svg) = self.drawing_in(v.id)
+                && !self.drawn_at(svg, v.at, true).is_empty()
+            {
+                return Some(v);
+            }
+        }
+        hit
+    }
+
+    /// The `<svg>` that the box belongs to, if it is one.
+    fn drawing_in(&self, id: Id) -> Option<NodeId> {
+        let b = &self.view.as_ref()?.0.boxes[id];
+        b.node.filter(|&n| b.kind == Kind::Replaced && self.doc.ns(n) == Some(Ns::Svg))
     }
 
     /// The same among what is ready to be painted.
@@ -152,9 +168,29 @@ impl Page {
         list.hit(tree, at, self.scroll)
     }
 
-    /// Element pod punktem okna strony.
+    /// The element under a point of the window, which may be a part of a drawing.
     pub fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
+        self.nodes_at(at, true).into_iter().next()
+    }
+
+    /// The same with the other parts of the same drawing that lie under the point, unless `one` is enough. The topmost comes first.
+    pub(crate) fn nodes_at(&mut self, at: (f32, f32), one: bool) -> Vec<NodeId> {
+        let Some(hit) = self.hit(at) else { return vec![] };
+        let Some(svg) = self.drawing_in(hit.id) else { return self.node_of(hit).into_iter().collect() };
+        let mut all = self.drawn_at(svg, hit.at, one);
+        if all.is_empty() || !one {
+            all.push(svg);
+        }
+        all
+    }
+
+    /// The element with a box under a point of the window.
+    pub(crate) fn boxed_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
         let hit = self.hit(at)?;
+        self.node_of(hit)
+    }
+
+    fn node_of(&self, hit: Hit) -> Option<NodeId> {
         let (tree, _) = self.view.as_ref()?;
         let node = tree.boxes[hit.id].node.or_else(|| {
             // Pudełko pseudoelementu lub anonimowe należy do najbliższego elementu wyżej.
@@ -462,7 +498,12 @@ impl Page {
         if self.bar_at(at).is_some() {
             return Cursor::Default;
         }
-        let (Some(hit), Some((tree, _))) = (self.hit(at), &self.view) else { return Cursor::Default };
+        let Some(hit) = self.hit(at) else { return Cursor::Default };
+        if self.drawing_in(hit.id).is_some() {
+            let style = self.node_at(at).and_then(|n| self.style_for(n, "cursor"));
+            return style.map(|s| s.0.cursor).filter(|c| *c != Cursor::Auto).unwrap_or(Cursor::Default);
+        }
+        let Some((tree, _)) = &self.view else { return Cursor::Default };
         let b = &tree.boxes[hit.id];
         match b.style.cursor {
             Cursor::Auto if matches!(b.kind, Kind::Text(_)) && b.style.selectable => Cursor::Text,

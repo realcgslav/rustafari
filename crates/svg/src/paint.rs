@@ -45,8 +45,28 @@ enum Ink {
 }
 
 impl<'a> Builder<'a> {
-    /// Maluje ścieżkę: wypełnienie i obrys w kolejności z `paint-order`. `total` to `pathLength`.
-    pub(crate) fn paint(&mut self, path: Path, style: &Rc<Style>, cx: &Cx, total: Option<f32>, out: &mut Vec<Node>) {
+    /// The stroke of a path, if it has one. `total` is its `pathLength`.
+    pub(crate) fn pen(&self, path: &Path, style: &Style, cx: &Cx, total: Option<f32>) -> Option<Stroke> {
+        let r = &style.rare;
+        let base = percent_base(cx.size, 2);
+        let width = r.stroke_width.resolve(base);
+        (r.stroke != style::Fill::None && width > 0.0).then(|| {
+            let scale = total.filter(|t| *t > 0.0).map_or(1.0, |t| path.length() / t);
+            Stroke {
+                width,
+                cap: r.line_cap,
+                join: r.line_join,
+                miter: r.miter_limit,
+                dashes: r.dashes.iter().flat_map(|l| l.iter()).map(|d| d.resolve(base) * scale).collect(),
+                offset: r.dash_offset.resolve(base) * scale,
+                dots: true,
+            }
+        })
+    }
+
+    /// Paints a path: its fill and its stroke in the order of `paint-order`. `total` is its `pathLength`, and `area` the box that
+    /// gradients and patterns are measured in, if it isn't that of the path.
+    pub(crate) fn paint(&mut self, path: Path, style: &Rc<Style>, cx: &Cx, total: Option<f32>, area: Option<Rect>, out: &mut Vec<Node>) {
         let r = &style.rare;
         if cx.mode == Mode::Outline {
             let area = path.bounds(&IDENTITY).unwrap_or_default().grow([half_stroke(style, cx); 4]);
@@ -58,26 +78,14 @@ impl<'a> Builder<'a> {
         if !style.visible {
             return;
         }
-        let base = percent_base(cx.size, 2);
-        let width = r.stroke_width.resolve(base);
-        let stroke = (r.stroke != style::Fill::None && width > 0.0).then(|| {
-            let scale = total.filter(|t| *t > 0.0).map_or(1.0, |t| path.length() / t);
-            Stroke {
-                width,
-                cap: r.line_cap,
-                join: r.line_join,
-                miter: r.miter_limit,
-                dashes: r.dashes.iter().flat_map(|l| l.iter()).map(|d| d.resolve(base) * scale).collect(),
-                offset: r.dash_offset.resolve(base) * scale,
-                dots: true,
-            }
-        });
+        let area = area.or_else(|| path.bounds(&IDENTITY).filter(|_| [&r.fill, &r.stroke].iter().any(|f| matches!(f, style::Fill::Url(..)))));
+        let stroke = self.pen(&path, style, cx, total);
         let mut both = [Some((None, &r.fill, r.fill_opacity)), stroke.map(|s| (Some(s), &r.stroke, r.stroke_opacity))];
         if r.stroke_first {
             both.reverse();
         }
         for (stroke, fill, opacity) in both.into_iter().flatten() {
-            let Some(ink) = self.ink(fill, opacity, style, &path, cx) else { continue };
+            let Some(ink) = self.ink(fill, opacity, style, area, cx) else { continue };
             self.budget = self.budget.saturating_sub(path.len());
             let grow = stroke.as_ref().map_or(0.0, |s| s.width);
             let even_odd = stroke.is_none() && r.fill_even_odd;
@@ -94,7 +102,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn ink(&mut self, fill: &style::Fill, opacity: f32, s: &Style, path: &Path, cx: &Cx) -> Option<Ink> {
+    fn ink(&mut self, fill: &style::Fill, opacity: f32, s: &Style, area: Option<Rect>, cx: &Cx) -> Option<Ink> {
         let flat = |p: Paint| Some(faded(p.resolve(s.color), opacity)).filter(|c| c.a > 0).map(|c| Ink::Fill(Fill::Color(c)));
         let (id, fallback) = match fill {
             style::Fill::None => return None,
@@ -103,7 +111,7 @@ impl<'a> Builder<'a> {
         };
         let Some(n) = self.by_id(id) else { return fallback.and_then(flat) };
         if is(self.doc, n, "pattern") {
-            return self.guarded(n, |this| this.pattern(n, s, path, cx)).flatten();
+            return self.guarded(n, |this| this.pattern(n, s, area?, cx)).flatten();
         }
         let radial = is(self.doc, n, "radialGradient");
         if !radial && !is(self.doc, n, "linearGradient") {
@@ -114,7 +122,7 @@ impl<'a> Builder<'a> {
         let mut m = self.chained(&chain, "gradientTransform").map_or(IDENTITY, number::transform);
         if boxed {
             // Prostokąt bez szerokości lub wysokości nie ma jednostek, więc gradient znika.
-            let b = path.bounds(&IDENTITY).filter(|b| b.w() > 0.0 && b.h() > 0.0)?;
+            let b = area.filter(|b| b.w() > 0.0 && b.h() > 0.0)?;
             m = mul(&unit(&b), &m);
         }
         let ramp = match self.ramps.get(&n) {
@@ -185,9 +193,8 @@ impl<'a> Builder<'a> {
         Some(Ramp::vector(kind, spread, &stops))
     }
 
-    fn pattern(&mut self, n: NodeId, s: &Style, path: &Path, cx: &Cx) -> Option<Ink> {
+    fn pattern(&mut self, n: NodeId, s: &Style, area: Rect, cx: &Cx) -> Option<Ink> {
         let chain = self.inherited(n);
-        let area = path.bounds(&IDENTITY)?;
         let relative = self.chained(&chain, "patternUnits") != Some("userSpaceOnUse");
         let base = if relative { (1.0, 1.0) } else { cx.size };
         let get = |name, axis| self.chained(&chain, name).and_then(|v| number::length(v, s.font_size, percent_base(base, axis))).unwrap_or(0.0);
@@ -256,21 +263,7 @@ impl<'a> Builder<'a> {
                 nodes = vec![Node::Filter { nodes, effects, matrix: cx.matrix }];
             }
         }
-        let shape = match r.clip_path.as_deref() {
-            None => None,
-            // Odwołanie donikąd nic nie zmienia, za to pusty `<clipPath>` ukrywa wszystko.
-            Some(ClipPath::Url(id)) => self.target(id, "clipPath").map(|c| {
-                let area = self.ref_box(RefBox::Fill, own, style, &nodes, cx);
-                let mut shapes = Vec::new();
-                self.guarded(c, |this| this.clip_shapes(c, &area, cx, &mut shapes));
-                shapes
-            }),
-            Some(ClipPath::Shape(figure, which)) => {
-                let (path, even_odd) = figure_path(figure, self.ref_box(*which, own, style, &nodes, cx).into());
-                Some(vec![white(path, cx.matrix, even_odd)])
-            }
-        };
-        if let Some(shapes) = shape {
+        if let Some(shapes) = self.cut(own, style, &nodes, cx) {
             nodes = vec![Node::Group { nodes, opacity: 1.0, mask: Some((shapes, false)) }];
         }
         if cx.mode == Mode::Paint && r.mask_image.is_some() && let Some(mask) = self.masks(own, style, &nodes, cx) {
@@ -286,6 +279,23 @@ impl<'a> Builder<'a> {
             }
         }
         out.extend(nodes);
+    }
+
+    /// The shapes that `clip-path` leaves of an element, if it has any.
+    pub(crate) fn cut(&mut self, own: Option<(NodeId, &str)>, style: &Rc<Style>, nodes: &[Node], cx: &Cx) -> Option<Vec<Node>> {
+        match style.rare.clip_path.as_deref()? {
+            // A reference to nowhere changes nothing, while an empty `<clipPath>` hides everything.
+            ClipPath::Url(id) => self.target(id, "clipPath").map(|c| {
+                let area = self.ref_box(RefBox::Fill, own, style, nodes, cx);
+                let mut shapes = Vec::new();
+                self.guarded(c, |this| this.clip_shapes(c, &area, cx, &mut shapes));
+                shapes
+            }),
+            ClipPath::Shape(figure, which) => {
+                let (path, even_odd) = figure_path(figure, self.ref_box(*which, own, style, nodes, cx).into());
+                Some(vec![white(path, cx.matrix, even_odd)])
+            }
+        }
     }
 
     /// Pudełko, od którego liczą się miary przycinania i maski. Bez elementu jest nim prostokąt wokół węzłów.

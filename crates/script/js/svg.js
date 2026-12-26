@@ -77,33 +77,15 @@
     const r = svg.getBoundingClientRect();
     return new DOMRect(0, 0, r.width, r.height);
   };
-  /** How the content of an outer `<svg>` lands in its box. */
-  const fit = (svg, w, h) => {
-    const v = view(svg), how = svg.getAttribute('preserveAspectRatio') ?? '', [sx, sy] = [w / v.width || 1, h / v.height || 1];
-    if (/none/.test(how)) return [sx, 0, 0, sy, -v.x * sx, -v.y * sy];
-    const s = /slice/.test(how) ? Math.max(sx, sy) : Math.min(sx, sy), at = (k) => ({ Min: 0, Max: 1 })[k] ?? 0.5;
-    const [, x, y] = /x(M..)Y(M..)/.exec(how) ?? [];
-    return [s, 0, 0, s, (w - v.width * s) * at(x) - v.x * s, (h - v.height * s) * at(y) - v.y * s];
-  };
-  const matrix = (el, screen) => {
-    let m = new DOMMatrix(), svg = el;
-    for (; svg.ownerSVGElement; svg = svg.parentNode) {
-      if (svg.localName === 'svg') m = new DOMMatrix([1, 0, 0, 1, lengthOf(svg, 'x').baseVal.value, lengthOf(svg, 'y').baseVal.value]).multiply(m);
-      m = matrixOf(svg.getAttribute('transform')).multiply(m);
-    }
-    const r = svg.getBoundingClientRect(), c = getComputedStyle(svg), px = (k) => parseFloat(c[k]) || 0;
-    const [l, t] = [px('borderLeftWidth') + px('paddingLeft'), px('borderTopWidth') + px('paddingTop')];
-    const inner = fit(svg, r.width - l - px('borderRightWidth') - px('paddingRight'), r.height - t - px('borderBottomWidth') - px('paddingBottom'));
-    m = new DOMMatrix(inner).multiply(m);
-    return screen ? new DOMMatrix([1, 0, 0, 1, r.x + l, r.y + t]).multiply(m) : m;
-  };
-  const box = (el) => {
-    const r = el.getBoundingClientRect();
-    if (!r.width && !r.height) return new DOMRect();
-    const m = matrix(el, true).inverse(), all = [[r.left, r.top], [r.right, r.top], [r.left, r.bottom], [r.right, r.bottom]].map(([x, y]) => new DOMPoint(x, y).matrixTransform(m));
-    const [xs, ys] = [all.map((p) => p.x), all.map((p) => p.y)], [x, y] = [Math.min(...xs), Math.min(...ys)];
-    return new DOMRect(x, y, Math.max(...xs) - x, Math.max(...ys) - y);
-  };
+  /** What the drawing says of its part: its box, `getCTM` and `getScreenCTM`. What isn't laid out has no place. */
+  const NOWHERE = [0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0];
+  const place = (el, from, to) => ($.placeInDrawing(el) ?? NOWHERE).slice(from, to);
+  /** The letters of a text: x, line, width, top, height, and 1 for the second unit of a letter that has two. */
+  const letters = (el) => { const v = $.letters(el), out = []; for (let i = 0; i < v.length; i += 6) out.push(v.slice(i, i + 6)); return out; };
+  const letter = (el, i) => letters(el)[i >>> 0] ?? outside(`The charnum provided (${i >>> 0}) is out of range.`);
+  const outside = (text) => { throw new ($.use('DOMException'))(text, 'IndexSizeError'); };
+  const length = (list) => list.reduce((sum, l) => sum + (l[5] ? 0 : l[2]), 0);
+  const touches = (el, p, stroke) => $.touches(el, +(p?.x ?? 0), +(p?.y ?? 0), stroke);
 
   class SVGTransform {
     #m; #type; #angle;
@@ -175,7 +157,15 @@
       : name === 'viewBox' ? new SVGAnimatedRect(own, el) : name === 'transform' ? new SVGAnimatedTransformList(own, el) : lengthOf(el, name);
   };
   const methods = {
-    getBBox: box, getCTM: (el) => matrix(el, false), getScreenCTM: (el) => matrix(el, true),
+    getBBox: (el) => new DOMRect(...place(el, 0, 4)), getCTM: (el) => new DOMMatrix(place(el, 4, 10)), getScreenCTM: (el) => new DOMMatrix(place(el, 10, 16)),
+    isPointInFill: (el, p) => touches(el, p, false), isPointInStroke: (el, p) => touches(el, p, true),
+    getNumberOfChars: (el) => letters(el).length, getComputedTextLength: (el) => length(letters(el)),
+    getSubStringLength: (el, from, n) => { const all = letters(el); if (from >>> 0 >= all.length) outside(`The charnum provided (${from >>> 0}) is out of range.`); return length(all.slice(from >>> 0, (from >>> 0) + (n >>> 0))); },
+    getStartPositionOfChar: (el, i) => { const [x, y] = letter(el, i); return new DOMPoint(x, y); },
+    getEndPositionOfChar: (el, i) => { const [x, y, w] = letter(el, i); return new DOMPoint(x + w, y); },
+    getExtentOfChar: (el, i) => { const [x, , w, top, h] = letter(el, i); return new DOMRect(x, top, w, h); },
+    getRotationOfChar: (el, i) => { letter(el, i); return 0; },
+    getCharNumAtPosition: (el, p) => letters(el).findLastIndex(([x, , w, top, h, half]) => !half && p.x >= x && p.x < x + w && p.y >= top && p.y < top + h),
     getTotalLength: (el) => $.trace(outline(el), 0)[0],
     getPointAtLength: (el, at) => { const [, x, y] = $.trace(outline(el), Math.max(0, +at || 0)); return new DOMPoint(x, y); },
     createSVGPoint: () => new DOMPoint(), createSVGMatrix: () => new DOMMatrix(), createSVGRect: () => new DOMRect(), createSVGNumber: () => ({ value: 0 }),

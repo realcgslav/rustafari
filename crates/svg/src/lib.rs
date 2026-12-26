@@ -5,9 +5,11 @@
 mod filter;
 mod number;
 mod paint;
+mod place;
 mod text;
 
 use number::{length, points};
+pub use place::{Letter, Place};
 use rf_css::{
     Cascade, Sheet, State, Style,
     style::{BgBox, Display, Overflow, Size, TransformBox},
@@ -18,6 +20,8 @@ use rf_render::{Defs, Fit, IDENTITY, Matrix, Node, Path, Picture, Ramp, Rect, Sc
 use rf_text::Fonts;
 use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
+/// What may be under the pointer in a drawing, and the area it reaches.
+pub type Spots = Vec<(NodeId, Rect)>;
 /// Dostęp do obrazów z `<image>`.
 pub type Images<'a> = &'a dyn Fn(&str) -> Option<Picture>;
 /// Access to the files with shapes for `<use href="icons.svg#name">`.
@@ -231,15 +235,13 @@ impl<'a> Builder<'a> {
     /// Rysunek z elementu `<svg>` o znanym stylu i rozmiarze pudełka w pikselach CSS.
     pub fn scene(&mut self, svg: NodeId, style: &Rc<Style>, size: (f32, f32)) -> Scene {
         self.scope = self.doc.scope(svg);
-        // Inside, one unit is one CSS pixel. `zoom` enlarges the finished drawing.
         let k = style.rare.zoomed;
-        let (plain, size) = if k == 1.0 { (style.clone(), size) } else { (Rc::new(style.magnified(1.0 / k)), (size.0 / k, size.1 / k)) };
+        let (plain, size) = unzoomed(style, size);
         let style = &plain;
         let mut view = view_box(self.doc, svg);
         let (mut nodes, before) = (Vec::new(), self.budget);
         if self.doc.attr(svg, "viewBox").is_none() || view.is_some() {
-            let cx = Cx { matrix: IDENTITY, size: view.map_or(size, |v| (v.w(), v.h())), mode: Mode::Paint };
-            self.children(svg, style, &cx, &mut nodes);
+            self.children(svg, style, &within(view, size, IDENTITY, Mode::Paint), &mut nodes);
         }
         let mut fit = fit(self.doc, svg);
         if view.is_none() && k != 1.0 {
@@ -348,7 +350,7 @@ impl<'a> Builder<'a> {
         }
         let doc = self.doc;
         let tag = doc.tag(n).unwrap_or_default();
-        if !matches!(tag, "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image") {
+        if !place::drawn(tag) {
             return;
         }
         self.budget = self.budget.saturating_sub(8);
@@ -402,20 +404,19 @@ impl<'a> Builder<'a> {
         match tag {
             "g" | "a" => self.children(n, style, cx, nodes),
             "switch" => {
-                // Pierwszy wariant, który umiemy pokazać. Warianty językowe pomijamy.
-                let doc = self.doc;
-                let usable = |&c: &NodeId| doc.ns(c) == Some(Ns::Svg) && doc.tag(c) != Some("foreignObject") && doc.attr(c, "systemLanguage").is_none();
-                if let Some(c) = doc.children(n).find(usable) {
+                if let Some(c) = self.chosen(n) {
                     self.element(c, style, cx, nodes);
                 }
             }
-            "svg" | "use" => {
+            "svg" => {
+                let (at, size) = self.frame(n, style, cx);
+                self.viewport(n, style, at, size, cx, nodes);
+            }
+            "use" => {
                 let get = |name, axis| self.geometry(n, name, style, cx, axis);
                 let at = (get("x", 0).unwrap_or(0.0), get("y", 1).unwrap_or(0.0));
                 let (w, h) = (get("width", 0), get("height", 1));
-                if tag == "svg" {
-                    self.viewport(n, style, at, (w.unwrap_or(cx.size.0), h.unwrap_or(cx.size.1)), cx, nodes);
-                } else if let Some(t) = self.linked(n) {
+                if let Some(t) = self.linked(n) {
                     self.guarded(t, |this| this.reuse(t, style, at, (w, h), cx, nodes));
                 } else if let Some((file, sprite)) = self.href(n).filter(|h| !h.starts_with('#')).and_then(|h| Some((h, (self.sprites)(h)?))) {
                     let state = State::default();
@@ -438,7 +439,7 @@ impl<'a> Builder<'a> {
                         self.markers(&path, style, cx, &mut above);
                     }
                     let total = self.attr(n, "pathLength").and_then(|v| v.trim().parse().ok());
-                    self.paint(path, style, cx, total, nodes);
+                    self.paint(path, style, cx, total, None, nodes);
                     nodes.extend(above);
                 }
             }
@@ -468,12 +469,30 @@ impl<'a> Builder<'a> {
         if !(w > 0.0 && h > 0.0) {
             return;
         }
+        let (place, inner) = self.inner(n, at, (w, h), cx);
+        let mut nodes = Vec::new();
+        self.children(n, style, &inner, &mut nodes);
+        clip_to(nodes, (w, h), place, style.overflow_x != Overflow::Visible, out);
+    }
+
+    /// Where a nested drawing area starts, and what surrounds its content.
+    fn inner(&self, n: NodeId, at: (f32, f32), (w, h): (f32, f32), cx: &Cx) -> (Matrix, Cx) {
         let place = mul(&cx.matrix, &[1.0, 0.0, 0.0, 1.0, at.0, at.1]);
         let view = view_box(self.doc, n);
-        let inner = view.map_or(place, |v| mul(&place, &fit(self.doc, n).matrix(&v, w, h)));
-        let mut nodes = Vec::new();
-        self.children(n, style, &Cx { matrix: inner, size: view.map_or((w, h), |v| (v.w(), v.h())), mode: cx.mode }, &mut nodes);
-        clip_to(nodes, (w, h), place, style.overflow_x != Overflow::Visible, out);
+        let matrix = view.map_or(place, |v| mul(&place, &fit(self.doc, n).matrix(&v, w, h)));
+        (place, within(view, (w, h), matrix, cx.mode))
+    }
+
+    /// The corner and the size of a nested `<svg>`.
+    fn frame(&self, n: NodeId, style: &Style, cx: &Cx) -> ((f32, f32), (f32, f32)) {
+        let get = |name, axis| self.geometry(n, name, style, cx, axis);
+        ((get("x", 0).unwrap_or(0.0), get("y", 1).unwrap_or(0.0)), (get("width", 0).unwrap_or(cx.size.0), get("height", 1).unwrap_or(cx.size.1)))
+    }
+
+    /// The one child of a `<switch>` that shows: the first we can draw. Those for a language are left out.
+    fn chosen(&self, n: NodeId) -> Option<NodeId> {
+        let doc = self.doc;
+        doc.children(n).find(|&c| doc.ns(c) == Some(Ns::Svg) && doc.tag(c) != Some("foreignObject") && doc.attr(c, "systemLanguage").is_none())
     }
 
     fn image(&mut self, n: NodeId, style: &Rc<Style>, cx: &Cx, out: &mut Vec<Node>) {
@@ -613,6 +632,28 @@ impl Defs for Builder<'_> {
     fn filter(&mut self, url: &str, area: &Rect, reach: &Rect, tainted: bool) -> Option<Program> {
         self.program_for(url, reach, (area.w(), area.h()), tainted)
     }
+}
+
+/// Inside, one unit is one CSS pixel. `zoom` enlarges the finished drawing.
+fn unzoomed(style: &Rc<Style>, size: (f32, f32)) -> (Rc<Style>, (f32, f32)) {
+    let k = style.rare.zoomed;
+    if k == 1.0 { (style.clone(), size) } else { (Rc::new(style.magnified(1.0 / k)), (size.0 / k, size.1 / k)) }
+}
+
+/// Whether the nodes, or the shapes of a mask, cover a point.
+fn covers(nodes: &[Node], at: (f32, f32)) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Path { path, matrix, stroke: Some(s), .. } => path.stroke_holds(s, matrix, at),
+        Node::Path { path, matrix, even_odd, .. } => path.holds(matrix, at, *even_odd),
+        Node::Image { size, matrix, .. } => invert(matrix).is_some_and(|m| Rect::new(0.0, 0.0, size.0, size.1).holds(apply(&m, at))),
+        Node::Group { nodes, mask, .. } => covers(nodes, at) && mask.as_ref().is_none_or(|m| covers(&m.0, at)),
+        Node::Filter { nodes, .. } => covers(nodes, at),
+    })
+}
+
+/// What surrounds the content of a drawing area of this size.
+fn within(view: Option<Rect>, size: (f32, f32), matrix: Matrix, mode: Mode) -> Cx {
+    Cx { matrix, size: view.map_or(size, |v| (v.w(), v.h())), mode }
 }
 
 fn percent_base((w, h): (f32, f32), axis: usize) -> f32 {

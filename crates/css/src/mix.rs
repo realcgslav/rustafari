@@ -86,7 +86,7 @@ macro_rules! discrete {
 
 discrete! {
     u8 Rc<str> Box<str> TextAlign TextTransform TextJustify Hyphens WhiteSpace WordBreak LineBreak OverflowWrap Cursor ListStyle WritingMode Display Position Float Clear Overflow BorderStyle LineStyle FlexDirection FlexWrap
-    Align GridLine Lanes Rendering ObjectFit Content LineCap LineJoin TextAnchor WrapStyle Numbering TextOrientation Image Attach Repeat BgBox RefBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis UnderlineAt SkipSpaces
+    Align GridLine Lanes Rendering ObjectFit Content LineCap LineJoin TextAnchor Pointing WrapStyle Numbering TextOrientation Image Attach Repeat BgBox RefBox Blend Composite Break UnicodeBidi ContainerType TransformBox Contain Emphasis UnderlineAt SkipSpaces
     TextEdge TextTrim Sink Continue Target Rc<Reach> Zone Visibility Try Order Rc<Style> Cut Beside Run<BorderStyle>
     font::Alternate font::FontPalette font::Palette Direction FillMode Stacking Easing Vec<Box<str>>
 }

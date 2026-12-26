@@ -958,11 +958,6 @@ pub(crate) const BOX_METHODS: &[Method] = &[
     ("scrollTo", 0, scroll_to), ("scrollBy", 0, scroll_by), ("checkVisibility", 0, check_visibility),
 ];
 
-fn text_length(vm: &mut Vm, a: Args) -> R {
-    let n = this_element(vm, &a)?;
-    Ok(Value::num(bounds(&rects_of(vm, n)?)[2] as f64))
-}
-pub(crate) const TEXT_LENGTH: &[Method] = &[("getComputedTextLength", 0, text_length)];
 
 // --- Reszta ---
 

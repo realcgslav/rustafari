@@ -546,7 +546,8 @@ fn active_element(vm: &mut Vm, a: Args) -> R {
     Ok(wrap_opt(vm, r))
 }
 
-fn point(vm: &mut Vm, a: &Args) -> R<Option<NodeId>> {
+/// The elements of this tree under the point: parts of a drawing from the top, and then the element with a box.
+fn point(vm: &mut Vm, a: &Args) -> R<Vec<NodeId>> {
     let n = this_node(vm, a)?;
     vm.need_args(a, 2, "elementFromPoint' on 'Document")?;
     let (x, y) = (a.at(vm, 0), a.at(vm, 1));
@@ -554,24 +555,29 @@ fn point(vm: &mut Vm, a: &Args) -> R<Option<NodeId>> {
     let w = world(vm);
     let v = w.host.borrow().viewport();
     if !(0.0..=v.0).contains(&x) || !(0.0..=v.1).contains(&y) {
-        return Ok(None);
+        return Ok(vec![]);
     }
-    let hit = w.host.borrow_mut().node_at((x, y));
-    Ok(w.doc(|d| {
-        let mut f = hit?;
+    let hits = w.host.borrow_mut().nodes_at((x, y));
+    let here = |d: &Document, mut f: NodeId| {
         while d.root(f) != n {
             f = d.host(d.root(f))?;
         }
         Some(f)
+    };
+    Ok(w.doc(|d| {
+        let mut all: Vec<NodeId> = hits.into_iter().filter_map(|f| here(d, f)).collect();
+        all.dedup();
+        all
     }))
 }
 fn from_point(vm: &mut Vm, a: Args) -> R {
-    let n = point(vm, &a)?;
+    let n = point(vm, &a)?.first().copied();
     Ok(wrap_opt(vm, n))
 }
 fn all_from_point(vm: &mut Vm, a: Args) -> R {
-    let n = point(vm, &a)?;
-    let list = world(vm).doc(|d| std::iter::successors(n, |&n| d.parent(n)).filter(|&n| d.element_name(n).is_some()).collect());
+    let mut list = point(vm, &a)?;
+    let last = list.pop();
+    list.extend(world(vm).doc(|d| std::iter::successors(last, |&n| d.parent(n)).filter(|&n| d.element_name(n).is_some()).collect::<Vec<_>>()));
     Ok(lists::array(vm, list))
 }
 fn sheets(vm: &mut Vm, a: Args) -> R {
