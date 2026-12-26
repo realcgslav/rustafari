@@ -435,7 +435,12 @@ fn react_attr(vm: &Vm, n: NodeId, name: &str, old: Option<&str>, new: Option<&st
 
 /// Elementy poddrzewa, które obchodzą nas po dołączeniu lub odłączeniu.
 fn notable(d: &Document, n: NodeId) -> bool {
-    d.is_html(n, "script") || d.is_html(n, "style") || d.is_html(n, "link") || d.is_html(n, "base") || d.is_html(n, "title") || d.ns(n) == Some(Ns::Svg) && d.tag(n) == Some("script")
+    d.is_html(n, "script") || d.is_html(n, "style") || d.is_html(n, "link") || d.is_html(n, "base") || d.is_html(n, "title") || colours(d, n) || d.ns(n) == Some(Ns::Svg) && d.tag(n) == Some("script")
+}
+
+/// Whether this is `<meta name="color-scheme">`.
+fn colours(d: &Document, n: NodeId) -> bool {
+    d.is_html(n, "meta") && d.attr(n, "name").is_some_and(|v| v.eq_ignore_ascii_case("color-scheme"))
 }
 
 /// Whether an element says something about the whole page: its styles, title, base address or refreshing.
@@ -789,6 +794,7 @@ pub(crate) fn set_attr_full(vm: &mut Vm, n: NodeId, ns: Option<&str>, name: &str
     }
     match (&*tag, name) {
         ("link", "href" | "rel" | "media" | "disabled" | "type") | ("style", "media" | "type") | ("base", "href") if page => w.changed(Change::Sheets),
+        ("meta", "name" | "content") if page && (name == "name" || w.doc(|d| colours(d, n))) => w.changed(Change::Sheets),
         ("script", "src") if value.is_some() && w.doc(|d| d.is_connected(n)) => scripts::prepare(vm, n)?,
         ("iframe" | "frame", "src" | "srcdoc" | "name" | "sandbox" | "loading" | "scrolling") | ("object", "data" | "type" | "name") | ("embed", "src" | "type" | "name") if w.doc(|d| d.is_connected(n)) => frames::embed(vm, n, Some(name))?,
         ("canvas", "width" | "height") => crate::canvas::resized(vm, n),

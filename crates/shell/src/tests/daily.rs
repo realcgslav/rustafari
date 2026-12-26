@@ -4,7 +4,7 @@ use super::*;
 use crate::popup::Kind;
 
 /// Answers `GET path` with what `page` gives: the headers and the body.
-fn serve(page: impl Fn(&str, &str) -> (String, Vec<u8>) + Send + Sync + 'static) -> String {
+pub(super) fn serve(page: impl Fn(&str, &str) -> (String, Vec<u8>) + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let page = Arc::new(page);
@@ -33,7 +33,7 @@ fn serve(page: impl Fn(&str, &str) -> (String, Vec<u8>) + Send + Sync + 'static)
     base
 }
 
-fn html(text: &str) -> (String, Vec<u8>) {
+pub(super) fn html(text: &str) -> (String, Vec<u8>) {
     ("Content-Type: text/html; charset=utf-8\r\n".into(), text.into())
 }
 
@@ -167,4 +167,46 @@ fn the_keyboard_opens_menus() {
     assert_eq!(d.clipboard, "abc def");
     run(&mut d, "key Ctrl+l\nkey Menu");
     assert!(rows(&d).contains(&"Paste and go".into()));
+}
+
+#[test]
+fn a_page_names_its_colours_in_the_head() {
+    let page = |name: &str, head: &str| std::fs::write(name, format!("<!doctype html><title>x</title>{head}<p id=t>text</p><p id=own style='color-scheme: light; color: light-dark(red, blue)'>x</p><script>const c = () => getComputedStyle(t).color;</script>")).unwrap();
+    let place = Place::new("scheme");
+    let file = place.0.join("a.html").to_string_lossy().into_owned();
+    let mut d = place.driver();
+    let (white, black) = ("rgb(255, 255, 255)", "rgb(0, 0, 0)");
+    for (head, colour) in [
+        ("<meta name=Color-Scheme content='only dark'>", white),
+        ("<meta name=color-scheme content='1'><meta name=color-scheme content=dark><meta name=color-scheme content=light>", white),
+        ("<meta name=color-scheme content=normal><meta name=color-scheme content=dark>", black),
+        ("<meta name=color-scheme content=dark><style>html { color-scheme: light }</style>", black),
+        ("<meta name=color-scheme content=dark><style>html { color-scheme: normal }</style>", white),
+        ("<style>html { color-scheme: dark }</style>", white),
+    ] {
+        page(&file, head);
+        run(&mut d, &format!("open file://{file}\nwait"));
+        assert_eq!(js(&mut d, "c()"), colour, "{head}");
+        assert_eq!(js(&mut d, "getComputedStyle(own).color"), "rgb(255, 0, 0)");
+    }
+    // A script may say it later, and take it back.
+    page(&file, "");
+    run(&mut d, &format!("open file://{file}\nwait\njs const m = document.createElement('meta'); m.name = 'color-scheme'; m.content = 'dark'; document.head.append(m)"));
+    assert_eq!(js(&mut d, "c()"), white);
+    assert_eq!(js(&mut d, "m.content = 'light'; c()"), black);
+    assert_eq!(js(&mut d, "m.content = 'dark'; c()"), white);
+    assert_eq!(js(&mut d, "m.remove(); c()"), black);
+}
+
+#[test]
+fn a_page_from_the_disk_opens_its_neighbour_in_a_new_tab() {
+    let place = Place::new("neighbour");
+    let at = place.0.to_string_lossy().into_owned();
+    std::fs::write(place.0.join("a.html"), "<a id=go href=b.html>b</a>").unwrap();
+    std::fs::write(place.0.join("b.html"), "<title>b</title>").unwrap();
+    let mut d = place.driver();
+    run(&mut d, &format!("open file://{at}/a.html\nwait\nright #go"));
+    pick(&mut d, "Open link in new tab");
+    run(&mut d, "wait\nkey Ctrl+Tab\nwait");
+    assert_eq!((d.browser.tabs.len(), url(&d)), (2, format!("file://{at}/b.html")));
 }

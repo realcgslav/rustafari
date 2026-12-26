@@ -1735,12 +1735,9 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
     match name {
         "color" => set!(color = color::raw(c).map(|r| r.color())),
         "color-scheme" => {
-            let (mut light, mut dark) = (false, false);
-            while let Some(word) = c.ident() {
-                light |= word.eq_ignore_ascii_case("light");
-                dark |= word.eq_ignore_ascii_case("dark");
-            }
-            set!(dark = Some(dark && (!light || crate::sheet::dark())));
+            let words: Vec<_> = std::iter::from_fn(|| c.ident()).collect();
+            // `normal` leaves it to the page.
+            set!(dark = Some(prefers(words.iter().map(|w| &**w)).unwrap_or(cx.units.dark)));
         }
         "font-family" => set!(font_family = families(c).map(list)),
         "font-size" => (s.font_size, s.absolute_size) = font_size(c, cx.parent)?,
@@ -4336,4 +4333,14 @@ fn content(c: &mut Cur) -> Option<List<Content>> {
     }
     // Pusty tekst też tworzy pudełko, więc lista nie może być pusta.
     Some(Some(out.into()))
+}
+
+/// Whether an element that supports these colour schemes is a dark one. `None` when it names none of the two.
+pub(crate) fn prefers<'a>(words: impl Iterator<Item = &'a str>) -> Option<bool> {
+    let (mut light, mut dark) = (false, false);
+    for word in words {
+        light |= word.eq_ignore_ascii_case("light");
+        dark |= word.eq_ignore_ascii_case("dark");
+    }
+    (light || dark).then(|| dark && (!light || crate::sheet::dark()))
 }

@@ -467,6 +467,13 @@ impl Cascade {
     }
 
     /// Dodaje arkusze, które działają tylko w cieniu o korzeniu `root`.
+    /// The colour schemes from `<meta name=color-scheme>`, for elements which don't have their own. Comes before the first style.
+    pub fn page_scheme(&mut self, schemes: &str) {
+        let mut root = (*self.root).clone();
+        root.dark = crate::style::prefers(schemes.split_ascii_whitespace()).unwrap_or_default();
+        self.root = Rc::new(root);
+    }
+
     pub fn add_shadow(&mut self, root: NodeId, sheets: Vec<Rc<Sheet>>) {
         let numbers: Option<Vec<u32>> = sheets.iter().map(|s| self.number(s)).collect();
         let known = numbers.and_then(|n| self.scopes[DOCUMENT + 1..].iter().position(|s| s.sheets == n));
@@ -1238,6 +1245,9 @@ impl Cascade {
             let em = if step <= Step::Font { parent.font_size } else { s.font_size };
             let current = if step <= Step::Font { parent.color } else { s.color };
             let mut units = Units { rem: self.top.font_size, viewport: self.viewport, vertical: s.writing_mode.vertical(), container, current, dark: s.dark, zoom: s.rare.zoomed, ..Units::new(em) };
+            if step == Step::Mode {
+                units.dark = self.root.dark;
+            }
             let bigger = s.rare.zoomed / self.top.rare.zoomed;
             units.rem *= bigger;
             let mut cx = Context { units, parent, step: Some(step) };
