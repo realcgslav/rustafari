@@ -33,7 +33,7 @@ impl Tree {
         out
     }
 
-    pub(crate) fn descendants(&self, id: Id) -> Vec<Id> {
+    pub fn descendants(&self, id: Id) -> Vec<Id> {
         let mut out = vec![id];
         let mut i = 0;
         while i < out.len() {
@@ -80,15 +80,34 @@ pub fn swap(tree: &mut Tree, changes: &[motion::Change], known: &mut Moving) -> 
 
 /// Walks the whole tree, so once for each thing that moves and not once a frame.
 fn find(tree: &Tree, changes: &[motion::Change], known: &mut Moving) {
-    let olds: FastMap<*const Style, usize> = changes.iter().enumerate().map(|(i, c)| (Rc::as_ptr(&c.old), i)).collect();
-    let nodes: FastMap<NodeId, usize> = changes.iter().enumerate().filter(|(_, c)| c.place.1.is_none()).map(|(i, c)| (c.place.0, i)).collect();
-    // Text shares the style of its parent, and a child of a flex box has a corrected copy of its own.
     let mut found: Vec<Vec<Id>> = vec![Vec::new(); changes.len()];
+    let mut places: FastMap<NodeId, Vec<usize>> = FastMap::default();
+    changes.iter().enumerate().for_each(|(i, c)| places.entry(c.place.0).or_default().push(i));
+    let element = |b: &Box| b.node.filter(|_| !is_text(b));
+    let mut rest = Vec::new();
+    let olds: FastMap<*const Style, ()> = changes.iter().map(|c| (Rc::as_ptr(&c.old), ())).collect();
     for (i, b) in tree.boxes.iter().enumerate() {
-        let own = b.node.filter(|_| !is_text(b)).and_then(|n| nodes.get(&n));
-        if let Some(&c) = olds.get(&Rc::as_ptr(&b.style)).or(own) {
-            found[c].push(i);
+        match element(b) {
+            Some(n) => places.get(&n).into_iter().flatten().filter(|&&c| changes[c].place.1.is_none()).for_each(|&c| found[c].push(i)),
+            None if olds.contains_key(&Rc::as_ptr(&b.style)) => rest.push(i),
+            None => {}
         }
+    }
+    // Text shares the style of its element, and what is generated has one of its own. Elements that look alike may share a style
+    // too, so the box around tells whose it is. Only an element without a box, as with `display: contents`, is known by the style alone.
+    if !rest.is_empty() {
+        let parents = tree.parents();
+        let boxes: FastMap<NodeId, ()> = tree.boxes.iter().filter_map(element).filter(|n| places.contains_key(n)).map(|n| (n, ())).collect();
+        for i in rest {
+            let up = std::iter::successors(Some(i), |&i| Some(parents[i]).filter(|&p| p != i));
+            let owner = up.into_iter().find_map(|i| element(&tree.boxes[i]));
+            let same = |c: &usize| Rc::ptr_eq(&changes[*c].old, &tree.boxes[i].style);
+            let own = owner.and_then(|n| places.get(&n)?.iter().copied().find(same));
+            if let Some(c) = own.or_else(|| (0..changes.len()).find(|c| same(c) && !boxes.contains_key(&changes[*c].place.0))) {
+                found[c].push(i);
+            }
+        }
+        found.iter_mut().for_each(|f| f.sort_unstable());
     }
     known.extend(changes.iter().map(|c| c.place).zip(found));
 }
