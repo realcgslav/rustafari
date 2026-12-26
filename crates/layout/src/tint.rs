@@ -8,7 +8,7 @@ use rf_css::{
     selector::Pseudo,
     style::{Content, Display, Image, ListStyle},
 };
-use rf_dom::{Document, FastMap, NodeData, NodeId};
+use rf_dom::{Document, NodeData, NodeId};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -17,6 +17,34 @@ use std::{
 /// Boxes with their new styles.
 type Fresh = Vec<(Id, Rc<Style>)>;
 
+/// The boxes of every element: the first one, and for each box the next one. Two arrays, because a page has tens of thousands
+/// of them and a change asks about a few.
+struct Index {
+    first: Vec<u32>,
+    next: Vec<u32>,
+}
+
+impl Index {
+    const NONE: u32 = u32::MAX;
+
+    /// `boxes` from the last to the first.
+    fn new(count: usize, boxes: impl Iterator<Item = (NodeId, Id)>) -> Index {
+        let mut x = Index { first: Vec::new(), next: vec![Self::NONE; count] };
+        for (n, id) in boxes {
+            if n.index() >= x.first.len() {
+                x.first.resize(n.index() + 1, Self::NONE);
+            }
+            x.next[id] = std::mem::replace(&mut x.first[n.index()], id as u32);
+        }
+        x
+    }
+
+    fn of(&self, n: NodeId) -> Vec<Id> {
+        let some = |i: u32| (i != Self::NONE).then_some(i as Id);
+        std::iter::successors(self.first.get(n.index()).copied().and_then(some), |&i| some(self.next[i])).collect()
+    }
+}
+
 struct Tint<'a> {
     tree: &'a Tree,
     doc: &'a Document,
@@ -24,9 +52,9 @@ struct Tint<'a> {
     state: &'a State,
     changes: &'a Changes,
     /// The boxes of elements and texts.
-    boxes: FastMap<NodeId, Vec<Id>>,
+    boxes: Index,
     /// The boxes of generated content under its element.
-    dressed: FastMap<NodeId, Vec<Id>>,
+    dressed: Index,
     done: HashSet<NodeId>,
     fresh: Fresh,
 }
@@ -69,20 +97,14 @@ pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state
 
 /// The new styles of boxes, and all elements that were looked at.
 fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> Option<(Fresh, HashSet<NodeId>)> {
-    let (mut boxes, mut dressed): (FastMap<NodeId, Vec<Id>>, FastMap<NodeId, Vec<Id>>) = Default::default();
     let parents = tree.parents();
-    for (i, b) in tree.boxes.iter().enumerate() {
-        match b.node {
-            Some(n) => boxes.entry(n).or_default().push(i),
-            None if b.style.content.is_some() => {
-                let mut above = std::iter::successors(Some(i), |&i| Some(parents[i]).filter(|&p| p != i));
-                if let Some(n) = above.find_map(|i| tree.boxes[i].node) {
-                    dressed.entry(n).or_default().push(i);
-                }
-            }
-            None => {}
-        }
-    }
+    let all = || tree.boxes.iter().enumerate().rev();
+    let boxes = Index::new(tree.boxes.len(), all().filter_map(|(i, b)| Some((b.node?, i))));
+    let dressed = all().filter(|(_, b)| b.node.is_none() && b.style.content.is_some()).filter_map(|(i, _)| {
+        let mut above = std::iter::successors(Some(i), |&i| Some(parents[i]).filter(|&p| p != i));
+        Some((above.find_map(|i| tree.boxes[i].node)?, i))
+    });
+    let dressed = Index::new(tree.boxes.len(), dressed);
     let mut t = Tint { tree, doc, cascade, state, changes, boxes, dressed, done: HashSet::new(), fresh: Vec::new() };
     // An outer element first, because the ones inside may inherit from it.
     let mut all: Vec<(usize, NodeId)> = changes.nodes.iter().chain(&changes.deep).map(|&n| (doc.flat_ancestors(n).count(), n)).collect();
@@ -105,7 +127,7 @@ impl Tint<'_> {
         if !self.done.insert(n) {
             return Some(());
         }
-        let ids = self.boxes.get(&n).cloned().unwrap_or_default();
+        let ids = self.boxes.of(n);
         if let (Some(m), Some(&id)) = (&self.cascade.motion, ids.first()) {
             // Transitions begin from the style on the screen.
             m.borrow_mut().remember(n, &tree.boxes[id].style, false);
@@ -140,7 +162,7 @@ impl Tint<'_> {
         }
         // A text has the style of its element.
         for c in doc.flat_children(n).filter(|&c| matches!(doc.data(c), NodeData::Text(_))) {
-            for i in self.boxes.get(&c).cloned().unwrap_or_default() {
+            for i in self.boxes.of(c) {
                 self.change(i, new.clone())?;
             }
         }
@@ -167,7 +189,7 @@ impl Tint<'_> {
 
     /// `::before` and `::after`. Their boxes don't tell which of the two they come from, so when there are both, neither may change.
     fn generated(&mut self, n: NodeId, own: &Rc<Style>) -> Option<()> {
-        let ids = self.dressed.get(&n).cloned().unwrap_or_default();
+        let ids = self.dressed.of(n);
         let mut new = Vec::new();
         for which in [Pseudo::Before, Pseudo::After] {
             let style = self.cascade.pseudo(self.doc, n, which, own, self.state);

@@ -944,8 +944,9 @@ impl Builder<'_> {
                 Content::CloseQuote => {}
                 Content::SkipQuote { open } => self.quotes = if *open { self.quotes + 1 } else { self.quotes.saturating_sub(1) },
                 Content::Counter(name, separator, kind) => {
-                    // Of all the counters with that name, so also of those started far above.
-                    self.touched = 0;
+                    // `counters()` shows all the ones with that name, so also those started far above.
+                    let by = if separator.is_some() { 0 } else { self.counter(name).1 };
+                    self.touched = self.touched.min(by);
                     let write = |n| self.cascade.counters.write(kind, n, false);
                     let mut values = self.counters.iter().filter(|c| c.name == *name).map(|c| write(c.value)).collect::<Vec<_>>();
                     if values.is_empty() {
@@ -1239,6 +1240,11 @@ impl Builder<'_> {
         s.counter_set.iter().flat_map(|l| l.iter()).for_each(|(name, to)| change(self, name, &|_| *to));
     }
 
+    /// The value of the innermost counter with this name, and the element that has set it.
+    fn counter(&self, name: &str) -> (i32, usize) {
+        self.counters.iter().rfind(|c| &*c.name == name).map_or((0, 0), |c| (c.value, c.by))
+    }
+
     fn quote(&self, n: NodeId, s: &Style, open: bool) -> Rc<str> {
         let pick = |a: &Rc<str>, b: &Rc<str>| if open { a.clone() } else { b.clone() };
         if let Some(list) = &s.quotes {
@@ -1278,9 +1284,9 @@ impl Builder<'_> {
         } else if kind == ListStyle::None {
             return None;
         } else {
-            // The number of the item itself, so its place in the list matters.
-            self.touched = 0;
-            let value = self.counters.iter().rfind(|c| &*c.name == "list-item").map_or(0, |c| c.value);
+            // Its place in the list matters, but nothing outside the list does.
+            let (value, by) = self.counter("list-item");
+            self.touched = self.touched.min(by);
             Mark::Text(own.rare.numbering.as_ref().map_or_else(|| format!("{value}. "), |k| self.cascade.counters.write(k, value, true)).into())
         };
         let style = match (&mark, ruled) {
