@@ -1878,7 +1878,7 @@ impl Layout<'_> {
             None => place(false, top, bottom, cy, ch, b.h, (margin.top, margin.bottom), (auto[0], auto[2]), flow.1),
         };
         (b.x, b.y) = (x, y);
-        let holds = |at: f32, size: f32, room: (f32, f32)| at >= room.0 - 0.05 && at + size <= room.1 + 0.05;
+        let holds = |at: f32, size: f32, room: (f32, f32)| at >= room.0 - crate::attach::SLACK && at + size <= room.1 + crate::attach::SLACK;
         holds(x - margin.left, whole_w, x_room) && holds(y - margin.top, whole_h, y_room)
     }
 }
