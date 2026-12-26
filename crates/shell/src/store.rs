@@ -404,6 +404,8 @@ impl Store {
 
     pub fn wipe_history(&mut self) {
         self.past = None;
+        // Tables that pages have left but nobody has taken yet would be written after the deletion.
+        drop(rf_engine::table_changes());
         self.change(Todo::wipe);
         self.save_now();
     }
@@ -512,6 +514,7 @@ impl Store {
     /// Deletes everything that sites have kept, also in open pages.
     pub fn empty_sites(&mut self) {
         rf_engine::forget_sites();
+        drop(rf_engine::table_changes());
         self.change(Todo::empty_sites);
         self.save_now();
     }
@@ -739,6 +742,27 @@ mod tests {
         s.visit(&at("https://b.pl/"), "B");
         s.finish(&client);
         assert_eq!(std::fs::read_to_string(d.join(HISTORY)).unwrap().lines().count(), 2);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// What the engine learned about scripts goes with the history and with the data of sites, also when it hasn't been
+    /// written yet. What comes later stays.
+    #[test]
+    fn deleting_takes_tables_too() {
+        let (d, client) = (dir("tables"), Client::default());
+        let file = |name: &str| d.join(TABLES).join(name);
+        let learn = |s: &mut Store, name: &str| s.change(|t| t.tables.push((file(name), vec![([1; 32], vec![1])])));
+        let mut s = Store::new(Some(d.clone()), &client);
+        for delete in [Store::wipe_history, Store::empty_sites] {
+            learn(&mut s, "written");
+            s.finish(&client);
+            assert!(file("written").exists());
+            learn(&mut s, "waiting");
+            delete(&mut s);
+            learn(&mut s, "later");
+            s.finish(&client);
+            assert_eq!([file("written").exists(), file("waiting").exists(), file("later").exists()], [false, false, true]);
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 
