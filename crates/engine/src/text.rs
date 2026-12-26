@@ -132,6 +132,9 @@ impl Page {
     }
 
     pub(crate) fn caret(&self, fonts: &Fonts) -> Option<(Id, Rect)> {
+        if let Some(o) = &self.over {
+            return o.caret;
+        }
         match &self.edit {
             Some(e) => self.place(self.state.focus?, Some(e).filter(|e| e.range().is_empty())?.caret(), fonts),
             None => self.caret_rect(self.marked.caret.filter(|c| self.writes_in().is_some_and(|h| self.doc.editing_host(c.0) == Some(h)))?),

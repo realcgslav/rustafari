@@ -221,7 +221,7 @@ impl Browser {
                 self.new_tab(Some(Request { from, activated: true, ..url.into() }), show);
             }
             Do::Copy(text) => {
-                self.wants.push(Want::Copy(text));
+                self.wants.push(Want::Copy(rf_engine::Load::plain(&text)));
                 self.say("Copied".into());
             }
             Do::Save(act) => self.act(self.at, Some(*act), false),

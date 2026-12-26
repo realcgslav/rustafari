@@ -8,7 +8,7 @@ mod media;
 mod motion;
 pub(crate) mod paper;
 
-pub(crate) use frames::{nobody, number};
+pub(crate) use frames::{Nook, nobody, number};
 use lent::{Drift, Habits};
 pub use lent::Lent;
 pub use media::ALL_MAY_START;
@@ -212,6 +212,10 @@ pub struct Page {
     pub(crate) clicks: u8,
     /// The buttons of the mouse that are down, as events count them.
     pub(crate) buttons: f64,
+    /// What the pressed button could carry away, or already does.
+    pub(crate) lift: Option<crate::drag::Lift>,
+    /// What is held over the page.
+    pub(crate) over: Option<crate::drag::Over>,
     /// Tekst pola, w którym się pisze. Należy do elementu z fokusem.
     pub(crate) edit: Option<Edit>,
     /// Początek i koniec zaznaczenia tekstu strony.
@@ -356,7 +360,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, scheme: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, buttons: 0.0, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false }
+        Page { id, url, base: None, title: String::new(), refresh: None, scheme: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, buttons: 0.0, lift: None, over: None, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -397,10 +401,6 @@ impl Page {
                 let url = if target.is_empty() { self.url.clone() } else { self.resolve(target).filter(|u| !matches!(&*u.scheme, "data" | "blob"))? };
                 Some((delay, url))
             });
-    }
-
-    /// Address of the icon the page asks for, or the one every server may have.
-    pub fn icon(&self) -> Option<Url> {
         let valid = |s: &str| {
             let words: Vec<_> = s.split_ascii_whitespace().map(str::to_ascii_lowercase).collect();
             // `only` alone says nothing, and `normal` stands alone.
@@ -412,6 +412,10 @@ impl Page {
             self.scheme = scheme;
             (self.cascade, self.dirty) = (None, true);
         }
+    }
+
+    /// Address of the icon the page asks for, or the one every server may have.
+    pub fn icon(&self) -> Option<Url> {
         let doc = &self.doc;
         let is = |n: NodeId, name: &str, word: &str| doc.attr(n, name).is_some_and(|v| v.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case(word)));
         let links = || doc.descendants(NodeId::ROOT).filter(|&n| doc.is_html(n, "link") && is(n, "rel", "icon"));
@@ -576,13 +580,13 @@ impl Page {
         let mut c = Cascade::new(sheets(NodeId::ROOT), viewport, self.doc.quirks);
         let shadows: HashSet<NodeId> = self.slots.iter().map(|s| s.scope).filter(|&s| s != NodeId::ROOT).collect();
         shadows.into_iter().for_each(|root| c.add_shadow(root, sheets(root)));
+        if let Some(s) = &self.scheme {
+            c.page_scheme(s);
+        }
         c
     }
 
     /// Orders something. What is behind a `blob:` address only the script that made it knows.
-        if let Some(s) = &self.scheme {
-            c.page_scheme(s);
-        }
     fn push(&mut self, loader: &Loader, job: Job) {
         if let Job::Sheet { url, .. } | Job::Image(url, _) | Job::Font(url, _) = &job
             && url.scheme == "blob"
@@ -1562,7 +1566,7 @@ impl Page {
         // A script in the middle of its work may have laid the page out without an update.
         self.complete(fonts, loader);
         self.each_kid(|p| p.complete(fonts, loader));
-        let caret = if self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
+        let caret = if self.over.is_some() || self.focused && self.blink { self.caret(self.fonts.as_deref().unwrap_or(fonts)) } else { None };
         // Once the page has loaded, a frame decodes a million pixels itself, about 10 ms of work, so a jump shows a complete page. A big
         // picture takes up to half a second: it is ordered ahead, and when the reader is faster, it comes when it is ready.
         let decode = match loader {

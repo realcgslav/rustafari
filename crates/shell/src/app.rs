@@ -2,12 +2,12 @@
 
 use crate::{
     browser::{Browser, Want},
-    clipboard::Clipboard,
+    clipboard::{Carried, Clipboard},
     meanwhile,
     system::{self, Dirs},
     ui,
 };
-use rf_engine::{Cursor, Key, Loader, Mods};
+use rf_engine::{Cursor, Key, Load, Loader, Mods};
 use std::{
     cell::RefCell,
     num::NonZeroU32,
@@ -35,6 +35,8 @@ type Surface = softbuffer::Surface<OwnedDisplayHandle, Arc<Window>>;
 enum Msg {
     Window(Arc<Window>, OwnedDisplayHandle),
     Event(WindowEvent),
+    /// From the clipboard, or something dragged.
+    Carried(Carried),
     /// Something came from the network.
     Wake,
 }
@@ -42,6 +44,10 @@ enum Msg {
 /// The window as the browser has it. Input reaches it also in the middle of a page's script, see `meanwhile`.
 struct Screen {
     events: Receiver<Msg>,
+    /// For what comes from other threads than the window's.
+    front: Front,
+    /// The number of what is held over the window, and whether it was let go before its data came.
+    over: (u32, bool),
     /// Came during a layout and has to wait for its end.
     next: Option<Msg>,
     // The order of fields matters: the clipboard uses the window's connection, so it goes first.
@@ -60,6 +66,7 @@ struct Screen {
 }
 
 /// The thread that talks to the system. It does nothing else, so it always has time for input.
+#[derive(Clone)]
 struct Front {
     browser: Sender<Msg>,
     waiting: Arc<AtomicBool>,
@@ -77,12 +84,13 @@ pub fn run(start: Option<&str>) {
     rf_media::sound::allow();
     let (tx, events) = channel();
     let waiting = Arc::new(AtomicBool::new(false));
-    let mut front = Front { browser: tx.clone(), waiting: waiting.clone(), window: false };
+    let front = Front { browser: tx.clone(), waiting: waiting.clone(), window: false };
     let (ready, proxy) = channel();
+    let mut own = front.clone();
     let system = std::thread::spawn(move || {
         let events = anywhere(EventLoop::builder()).build().expect("no window system");
         let _ = ready.send(events.create_proxy());
-        if let Err(e) = events.run_app(&mut front) {
+        if let Err(e) = events.run_app(&mut own) {
             eprintln!("the window failed: {e}");
         }
     });
@@ -101,7 +109,7 @@ pub fn run(start: Option<&str>) {
     } else {
         browser.restore();
     }
-    let screen = Rc::new(RefCell::new(Screen { events, next: None, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false, framing: false }));
+    let screen = Rc::new(RefCell::new(Screen { events, front, over: (0, false), next: None, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false, framing: false }));
     let desk = screen.clone();
     browser.meanwhile.waiting = waiting;
     browser.meanwhile.desk = Some(Rc::new(move |b, sleep| {
@@ -201,6 +209,7 @@ impl Screen {
                 me.borrow_mut().draw(b);
             }
             Msg::Event(e) => Screen::handle(me, b, e),
+            Msg::Carried(c) => Screen::carried(me, b, c),
             Msg::Wake => {}
         }
     }
@@ -238,7 +247,10 @@ impl Screen {
             eprintln!("couldn't show a frame: {e}");
         }
         // The Wayland clipboard has to see the window's events before anyone copies text, but it can wait for the first frame.
-        self.clipboard.get_or_insert_with(|| Clipboard::new(window));
+        self.clipboard.get_or_insert_with(|| {
+            let front = self.front.clone();
+            Clipboard::new(window, move |c| front.tell(Msg::Carried(c)))
+        });
     }
 
     fn resized(me: &Rc<RefCell<Screen>>, b: &mut Browser) {
@@ -253,15 +265,22 @@ impl Screen {
 
     /// After every event: the clipboard, the title, the cursor and perhaps a new frame.
     fn follow(me: &Rc<RefCell<Screen>>, b: &mut Browser) {
-        let mut pasted: Vec<(fn(&mut Browser, &str), String)> = Vec::new();
+        let mut pasted: Vec<(bool, Load)> = Vec::new();
         for want in std::mem::take(&mut b.wants) {
             let me = &mut *me.borrow_mut();
             let Some((_, window)) = &me.window else { continue };
             match want {
-                Want::Copy(s) => me.clipboard.iter_mut().for_each(|c| c.set(s.clone())),
-                Want::Paste | Want::PasteAndGo => {
-                    let put = if want == Want::Paste { Browser::paste } else { Browser::go_to };
-                    pasted.push((put, me.clipboard.as_mut().map(Clipboard::get).unwrap_or_default()));
+                Want::Copy(l) => me.clipboard.iter_mut().for_each(|c| c.copy(l.clone())),
+                Want::Mark(s) => me.clipboard.iter_mut().for_each(|c| c.mark(&s)),
+                Want::Paste | Want::PasteMarked | Want::PasteAndGo => {
+                    let load = me.clipboard.as_mut().and_then(|c| c.paste(want == Want::PasteMarked));
+                    pasted.extend(load.map(|l| (want == Want::PasteAndGo, l)));
+                }
+                Want::Drag(f) => {
+                    let k = window.scale_factor().ceil();
+                    if let Some(c) = &me.clipboard {
+                        c.lift(&f, b.haul_icon(k as f32), k as i32);
+                    }
                 }
                 Want::Launch(path) => system::launch(path),
                 Want::Reveal(path) => system::reveal(path),
@@ -280,7 +299,9 @@ impl Screen {
             }
         }
         // Scripts may run now, so nobody holds the window.
-        pasted.iter().for_each(|(put, text)| put(b, text));
+        for (go, load) in pasted {
+            if go { b.go_to(load.text("text/plain").unwrap_or_default()) } else { b.paste(load) }
+        }
         let me = &mut *me.borrow_mut();
         let Some((_, window)) = &me.window else { return };
         let title = b.tab().title();
@@ -299,6 +320,55 @@ impl Screen {
         }
         if b.needs_draw() {
             me.ask(b);
+        }
+    }
+
+    /// The clipboard, or something dragged by the system.
+    fn carried(me: &Rc<RefCell<Screen>>, b: &mut Browser, c: Carried) {
+        let turn = me.borrow().over.0;
+        let answer = |e: u8| me.borrow().clipboard.iter().for_each(|c| c.answer(me.borrow().over.0, e));
+        let fall = |b: &mut Browser| {
+            let e = b.haul_drop();
+            me.borrow().clipboard.iter().for_each(|c| c.taken(turn, e));
+        };
+        match c {
+            Carried::Late(load) => b.paste(load),
+            Carried::Enter { turn, at, own } => {
+                me.borrow_mut().over = (turn, false);
+                if own {
+                    b.haul_shown();
+                    answer(b.haul_to(at));
+                } else {
+                    b.mouse = at;
+                }
+            }
+            Carried::Brought { turn, freight } => {
+                // By now it may be gone, or something else may have come.
+                if me.borrow().over.0 != turn {
+                    return;
+                }
+                b.haul_in(freight);
+                answer(b.haul_to(b.mouse));
+                if me.borrow().over.1 {
+                    fall(b);
+                }
+            }
+            Carried::Move(at) if b.hauls() => answer(b.haul_to(at)),
+            Carried::Move(at) => b.mouse = at,
+            Carried::Ctrl(on) => {
+                b.mods.ctrl = on;
+                if b.hauls() {
+                    answer(b.haul_to(b.mouse));
+                }
+            }
+            Carried::Leave => {
+                me.borrow_mut().over.0 = 0;
+                b.mods.ctrl = false;
+                b.haul_leave();
+            }
+            Carried::Drop if b.hauls() => fall(b),
+            Carried::Drop => me.borrow_mut().over.1 = true,
+            Carried::Done(e) => b.haul_end(e),
         }
     }
 
@@ -469,6 +539,10 @@ impl Screen {
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => b.insert(&text),
+            // X11 and Windows. They tell of one file at a time, and let all of them go with the first `DroppedFile`.
+            WindowEvent::HoveredFile(path) => b.haul_file(&path),
+            WindowEvent::HoveredFileCancelled => b.haul_leave(),
+            WindowEvent::DroppedFile(_) => _ = b.haul_drop(),
             WindowEvent::CursorMoved { position, .. } => {
                 let k = scale() as f32;
                 let at = (position.x as f32 / k, position.y as f32 / k);

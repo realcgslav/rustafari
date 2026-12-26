@@ -7,7 +7,7 @@ use crate::{
     system::{self, Dirs},
     ui,
 };
-use rf_engine::{Key, Loader, Mods, Page};
+use rf_engine::{COPY, Freight, Key, LINK, Load, Loader, MOVE, Mods, Page};
 use std::{
     cell::RefCell,
     io::BufRead,
@@ -24,6 +24,8 @@ pub struct Driver {
     pub browser: Browser,
     pub px: Vec<u32>,
     pub clipboard: String,
+    copied: Load,
+    marked: String,
     /// What the browser asked the window to do.
     pub window: Vec<Want>,
     /// Rings when something is ready in the background, like the event that wakes a window.
@@ -53,7 +55,8 @@ enum Hand {
     Text(Vec<char>),
 }
 
-const HELP: &str = "commands: open ADDRESS | visit ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag X Y X Y
+const HELP: &str = "commands: open ADDRESS | visit ADDRESS | wait | move TARGET | click TARGET | dblclick TARGET | tripleclick TARGET | middle TARGET | right TARGET | drag TARGET TARGET | pull TARGET TARGET | release
+  | bring TARGET FILES or TEXT | drop | leave
   | wheel DY [X Y] | flick DY [X Y] | roll DY FRAMES | ride DY SECONDS | hold KEY SECONDS | write TEXT | swipe DX [X Y] | pinch DY [FRAMES] | type TEXT | key [Ctrl+][Shift+][Alt+]KEY | paste TEXT | size WIDTH HEIGHT | fill [off] | dark | light | shot file.png | state | js CODE
   | clipboard | sleep | crash | mem | watch SECONDS | time N COMMAND [; COMMAND]
 TARGET is X Y in the window or #id of an element";
@@ -92,7 +95,7 @@ impl Driver {
         rf_engine::on_release(system::trim_memory);
         let mut browser = Browser::new(Loader::new(move || _ = ring.try_send(())), dirs);
         browser.resize(size, scale);
-        let mut d = Driver { browser, px: vec![], clipboard: String::new(), window: vec![], bell };
+        let mut d = Driver { browser, px: vec![], clipboard: String::new(), copied: Load::default(), marked: String::new(), window: vec![], bell };
         d.draw();
         d
     }
@@ -102,9 +105,14 @@ impl Driver {
         for want in std::mem::take(&mut self.browser.wants) {
             match want {
                 Want::MoveWindow | Want::Maximize | Want::WindowMenu | Want::Fullscreen | Want::NewWindow | Want::Minimize | Want::Launch(_) | Want::Reveal(_) => self.window.push(want),
-                Want::Copy(s) => self.clipboard = s,
+                Want::Copy(l) => (self.clipboard, self.copied) = (l.text("text/plain").unwrap_or_default().to_owned(), l),
+                Want::Mark(s) => self.marked = s,
                 Want::PasteAndGo => self.browser.go_to(&self.clipboard.clone()),
-                Want::Paste => self.browser.paste(&self.clipboard.clone()),
+                Want::Paste if self.copied.text("text/plain") == Some(&*self.clipboard) => self.browser.paste(self.copied.clone()),
+                Want::Paste => self.browser.paste(Load::plain(&self.clipboard)),
+                Want::PasteMarked => self.browser.paste(Load::plain(&self.marked)),
+                // Nobody else carries it here, so the browser does.
+                Want::Drag(_) => {}
             }
         }
         self.browser.settle();
@@ -388,16 +396,35 @@ impl Driver {
                 self.browser.mods.ctrl = false;
                 self.browser.lift(Instant::now());
             }
-            "drag" => {
-                let (from, to) = (self.target(&words)?, self.target(words.get(2..).unwrap_or_default())?);
+            // `pull` leaves the button down.
+            "drag" | "pull" => {
+                let next = if words.first().is_some_and(|w| w.starts_with('#')) { 1 } else { 2 };
+                let (from, to) = (self.target(&words)?, self.target(words.get(next..).unwrap_or_default())?);
                 self.browser.moved(from);
                 self.browser.last = None;
                 self.browser.press(false);
                 self.browser.moved(((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0));
                 self.draw();
                 self.browser.moved(to);
-                self.browser.release(false);
+                if cmd == "drag" {
+                    self.browser.release(false);
+                }
             }
+            "release" => self.browser.release(false),
+            // Files or a text from another program, held over the window until `drop` or `leave`.
+            "bring" => {
+                let next = if words.first().is_some_and(|w| w.starts_with('#')) { 1 } else { 2 };
+                let what = words.get(next..).unwrap_or_default();
+                let mut f = Freight { allowed: COPY | MOVE | LINK, ..Freight::files(&what.iter().map(Into::into).collect::<Vec<_>>()) };
+                if f.load.files.is_empty() {
+                    let kind = if what.first().is_some_and(|w| w.starts_with("http")) { "text/uri-list" } else { "text/plain" };
+                    f.load.texts.push((kind.into(), what.join(" ")));
+                }
+                self.browser.haul_in(f);
+                out = self.browser.haul_to(self.target(&words)?).to_string();
+            }
+            "drop" => out = self.browser.haul_drop().to_string(),
+            "leave" => self.browser.haul_leave(),
             "wheel" => {
                 if words.len() > 1 {
                     self.browser.moved(self.target(&words[1..])?);
@@ -441,7 +468,7 @@ impl Driver {
                     self.draw();
                 }
             }
-            "paste" => self.browser.paste(rest),
+            "paste" => self.browser.paste(Load::plain(rest)),
             "key" => self.key(rest)?,
             "size" => {
                 let (w, h) = self.target(&words)?;

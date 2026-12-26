@@ -17,6 +17,7 @@ use std::{
 };
 
 mod daily;
+mod drag;
 
 const PAGE: &str = include_str!("../testy/formularz.html");
 const SCRIPTS: &str = include_str!("../testy/skrypty.html");
@@ -465,7 +466,7 @@ fn typing_before_the_first_frame_of_a_tab() {
     d.draw();
     assert_eq!(d.browser.field().unwrap().page.text_in("field"), "rs");
     d.browser.new_tab(None, true);
-    d.browser.paste("clip");
+    d.browser.paste(rf_engine::Load::plain("clip"));
     d.draw();
     assert_eq!(d.browser.field().unwrap().page.text_in("field"), "clip");
 }
