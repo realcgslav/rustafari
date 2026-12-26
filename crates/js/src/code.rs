@@ -143,6 +143,8 @@ pub enum Op {
     Ext(u32),
     Throw { src: R },
 
+    /// The object or array that the source describes from `start`; its length is in `Ext`.
+    Data { dst: R, start: u32 },
     NewObject { dst: R },
     ObjLit { dst: R, first: R, lit: u16 },
     NewArray { dst: R, first: R, n: u16 },

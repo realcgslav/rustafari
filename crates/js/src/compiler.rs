@@ -294,7 +294,7 @@ impl Compiler<'_> {
         self.jump_op(Op::Jump { to: 0 }, l);
     }
     fn err<T>(&self, msg: &str) -> CResult<T> {
-        Err(SyntaxError { msg: msg.into(), pos: self.fs.pos })
+        Err(Box::new(SyntaxError { msg: msg.into(), pos: self.fs.pos }))
     }
     fn guard(&self) -> CResult {
         if stack_addr() < self.stack_limit { self.err("Maximum call stack size exceeded") } else { Ok(()) }
@@ -1618,6 +1618,7 @@ impl Compiler<'_> {
             | Node::This
             | Node::Function(_)
             | Node::Regex { .. }
+            | Node::Data { .. }
             | Node::Member { opt: false, .. }
             | Node::Index { opt: false, .. }
             | Node::Call { opt: false, .. }
@@ -2240,6 +2241,10 @@ impl Compiler<'_> {
                 self.fs.regexes.push(RegexLit { pattern, flags, prog: OnceCell::new() });
                 let k = self.fs.regexes.len() as u32 - 1;
                 self.emit(Op::RegExp { dst, k });
+            }
+            Node::Data { start, end } => {
+                self.emit(Op::Data { dst, start });
+                self.emit(Op::Ext(end - start));
             }
             Node::Null => self.load(dst, Lit::Null),
             Node::True => self.load(dst, Lit::True),

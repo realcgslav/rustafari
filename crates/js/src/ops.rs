@@ -616,7 +616,7 @@ impl Vm {
         }
         out
     }
-    pub(crate) fn compile_error(&mut self, script: &Rc<Script>, e: SyntaxError) -> Throw {
+    pub(crate) fn compile_error(&mut self, script: &Rc<Script>, e: Box<SyntaxError>) -> Throw {
         if e.msg.starts_with("Maximum call stack") {
             return self.range_error(&e.msg);
         }

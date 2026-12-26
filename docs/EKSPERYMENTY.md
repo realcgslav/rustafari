@@ -3272,6 +3272,41 @@ Wall time wasn't fit for judging this: under the same load the medians of one pr
 
 **Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
 
+## NN. Reading scripts: fewer steps for a name, and data that never becomes code
+
+GitHub, the BBC and gazeta.pl send 10.2 MB of scripts in 112 files (saved once, so every run reads the same). Before a page can do anything, each of them has to be read. Counted in instructions, one pass over all of them, `pomiar`:
+
+| | before | after | V8 without its JIT |
+|---|---:|---:|---:|
+| all 112 scripts | 1,686 M | 1,215 M | about 1,260 M |
+| a page's state written as an object, 0.8 MB | 116 M, 11.8 MB | 51 M, 9.3 MB | about 174 M |
+| the same through `JSON.parse('...')` | 103 M | 101 M | about 99 M |
+
+V8's column is node with `--jitless --single-threaded`, less what an empty program costs it.
+
+**A quadratic walk.** Closing a function removed the uses of `this` by going through the uses of all functions around it too, from the first one. In a script where everything sits in one big function, that is every function times every name. It took a sixth of the processor time of YouTube's start page. Now one pass over the function's own uses answers all five questions at once.
+
+**Results that fit in registers.** Every small function of the parser returned a result with room for an error message in it, through memory. The error is in a box now, and the next token is written over the old one instead of being carried up through four functions.
+
+**Short names as numbers.** Most names in minified scripts have fewer than 8 letters. Eight bytes are read at once, their length comes out of a few additions, and the name itself is a number that a table of 8 kB turns into the unique string. Simdjson finds the ends of strings in a similar way ([Langdale, Lemire](https://arxiv.org/abs/1902.08318)); here ordinary 64-bit numbers do.
+
+**No list of its own for each list.** Arguments, elements and statements that aren't finished yet lie in one vector shared by all constructions.
+
+**Data stays text.** Pages carry their state as an object written in the script: `var ytInitialData = {...}`, `window.__STATE__ = {...}`. We made a node of every number in it, then an instruction, then a value, and threw the first two away after one use. V8's authors [advise](https://v8.dev/blog/cost-of-javascript-2019#json) pages to write `JSON.parse('...')` instead, since JSON is simpler to read. The engine can see that by itself: a literal that is JSON all the way through is checked once, and the only thing left of it is its place in the source. When the code gets there, the reader of JSON builds the object from the source. It needs half of what `JSON.parse` of the same text does, because nobody has to unpack the string first. Names without quotes, `!0` and `!1` count as data too, since minifiers write them.
+
+Where that could go wrong:
+
+- `__proto__` is an ordinary name in JSON and sets the prototype in a script, so such an object is read as code. So are names with escapes, which could hide it.
+- `[[], {}] = x` is an assignment. A literal without a single string or number is never data.
+- Looking for data in every bracket could be quadratic in nested ones. What stopped one look would stop every one that begins before that place, so no piece is looked at twice.
+- Code of a function may run many times, and then ready instructions are quicker than reading. There data starts at 4 kB, elsewhere at 256 bytes.
+
+`new Function(text)` without parameters read the text three times: to check the body, to check the parameters, and to use it. The first two say nothing new when there are no parameters.
+
+**A measurement that misled.** The first program for this measured `new Function` on every script. Two thirds of it was turning text from one form into another and reading it again, which no page does. It showed the parser at 2.8 times V8's cost when the truth was 1.3.
+
+**Checked.** The parts of test262 for the language, `Function`, `JSON` and annex B give the same three failures as before (25,141 passed), and a new test covers the cases above.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

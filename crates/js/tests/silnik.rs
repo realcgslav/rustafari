@@ -712,3 +712,45 @@ fn only_work_counts_to_the_limit() {
     std::thread::sleep(Duration::from_millis(5));
     assert!(vm.eval("for (;;);", "a.js").is_err());
 }
+
+/// Long literals of nothing but data are read straight from the source, and nobody may see any difference.
+#[test]
+fn long_data() {
+    let pad = format!("'pad':\"{}\"", "p".repeat(300)).replace('\'', "\"");
+    let long = |s: &str| s.replace("PAD", &pad);
+    let cases = [
+        // All kinds of values, names without quotes and numbers as names.
+        (r#"const o = {PAD, a: 1, "b c": [-0, 1.5e3, "x\n\u0041", !0, !1, null, true, false, {}, []], $_1: {}, 7: "s", "3": "t"}; [Object.keys(o).join(), Object.is(o["b c"][0], -0), JSON.stringify(o["b c"]), o[7] + o[3]].join("|")"#,
+            "3,7,pad,a,b c,$_1|true|[0,1500,\"x\\nA\",true,false,null,true,false,{},[]]|st"),
+        (r#"const o = {PAD, a: "żółw \u{1F981}", "ключ": "値"}; [o.a, o["ключ"], o.a.length].join()"#, "żółw 🦁,値,7"),
+        (r#"const o = {PAD, a: "żółw", "ключ": "値"}; [o.a, o["ключ"]].join()"#, "żółw,値"),
+        // The same name twice, and names that mean something else in a script than in JSON.
+        (r#"const o = {PAD, a: 1, b: 2, a: 3}; Object.keys(o).join() + o.a"#, "pad,a,b3"),
+        (r#"const o = {PAD, "__proto__": {"q": 5}}; [o.q, Object.keys(o).join()].join()"#, "5,pad"),
+        (r#"const o = {PAD, "__\u0070roto__": {"q": 5}}; [o.q, Object.keys(o).join()].join()"#, "5,pad"),
+        // Every run gives a new object with the prototypes of the page.
+        (r#"const f = () => ({PAD, l: [1, 2]}); const a = f(), b = f(); a.l.push(3); [a !== b, b.l.length, Object.getPrototypeOf(a) === Object.prototype, a.l instanceof Array].join()"#, "true,2,true,true"),
+        (r#"let n = 0; for (let i = 0; i < 50; i++) { const o = [{PAD, k: 1}, {PAD, k: 2}]; n += o[0].k + o[1].k; } n"#, "150"),
+        // What comes after it, and data inside of code.
+        (r#"[{PAD}, 1].length / 2 + {PAD, a: [4]}.a[0] / 1"#, "5"),
+        (r#"const x = 6, o = {x, m() { return x; }, d: {PAD, a: [1, 2]}, e: [x, {PAD, b: 3},], }; [o.m(), o.d.a[1], o.e[1].b, o.e.length].join()"#, "6,2,3,2"),
+        (r#"const o = {PAD, a: 1 + 1, b: 0x10, c: 'q', d: .5, e: 1_0, f: 010}; [o.a, o.b, o.c, o.d, o.e, o.f].join()"#, "2,16,q,0.5,10,8"),
+        (r#"function f(a = {PAD, z: 1}) { return a.z; } class C { static p = {PAD, z: 2}; } f() + C.p.z"#, "3"),
+        (r#"const f = () => {PAD: 1}; typeof f()"#, "undefined"),
+    ];
+    for (src, want) in cases {
+        let src = if want == "undefined" { src.replace("PAD", "pad") } else { long(src) };
+        assert_eq!(run(&src), want, "{src}");
+        // Also in a function, which is compiled when it is called, and with a longer piece of data.
+        let src = src.replace(&"p".repeat(300), &"p".repeat(5000));
+        assert_eq!(run(&format!("(function () {{ return eval({src:?}); }})()")), want);
+    }
+    let mut vm = Vm::new();
+    // Lists that hold nothing may be the target of an assignment, and wrong ones are still errors.
+    let holes = "[],".repeat(200);
+    assert_eq!(text(&mut vm, &format!("[{holes}{{}}] = Array(201).fill([]); 'ok'")), "ok");
+    for bad in ["{PAD, a}}", "{PAD} = 1", "[{PAD}, 01x]", "{PAD, \"a\nb\": 1}", "{PAD, a: 1 b: 2}", "[{PAD]}", "{PAD, a: \"\\u12\"}"] {
+        let src = long(&format!("({bad})"));
+        assert_eq!(text(&mut vm, &format!("try {{ (0, eval)({src:?}); 'fine' }} catch (e) {{ e.name }}")), "SyntaxError", "{src}");
+    }
+}
