@@ -3417,6 +3417,56 @@ asked for in files under 512 kB, or when a round would need more than half of th
 Until the rest is here only page 1 can be seen and searched, and the corner says "loading". If the connection breaks, page 1 stays and the corner says so.
 1500 damaged files, each also opened in parts: no reader process ended.
 
+## 137. Reading scripts: fewer steps for a name, and data that never becomes code
+
+GitHub, the BBC and gazeta.pl send 10.2 MB of scripts in 112 files (saved once, so every run reads the same). Before a page can do anything, each of them has to be read. Counted in instructions, one pass over all of them, `pomiar`:
+
+| | before | after | V8 without its JIT |
+|---|---:|---:|---:|
+| all 112 scripts | 1,686 M | 1,215 M | about 1,260 M |
+| a page's state written as an object, 0.8 MB | 116 M, 11.8 MB | 51 M, 9.3 MB | about 174 M |
+| the same through `JSON.parse('...')` | 103 M | 101 M | about 99 M |
+
+V8's column is node with `--jitless --single-threaded`, less what an empty program costs it.
+
+On live pages, processor time of a screenshot in samples, two runs each in turns. "Before" is an earlier build of main, which also lacks other changes, so only the columns for reading are a comparison of this work:
+
+| | all, before | all, after | reading, before | reading, after |
+|---|---:|---:|---:|---:|
+| YouTube | 674 | 532 | 216 | 68 |
+| GitHub | 404 | 399 | 43 | 29 |
+| Naver | 341 | 347 | 59 | 53 |
+| BBC | 453 | 410 | 23 | 15 |
+| Al Jazeera | 976 | 960 | 43 | 36 |
+| Flipkart | 720 | 716 | 97 | 77 |
+
+Only on YouTube is the difference big enough to feel; elsewhere reading was between a twentieth and a sixth of the work. The table was measured before "Two more of the same kind in the compiler" below.
+
+**A quadratic walk.** Closing a function removed the uses of `this` by going through the uses of all functions around it too, from the first one. In a script where everything sits in one big function, that is every function times every name. It took a sixth of the processor time of YouTube's start page. Now one pass over the function's own uses answers all five questions at once.
+
+**Two more of the same kind in the compiler.** Before every array, object and condition it asked whether a register belongs to a variable, by going through all variables of the function. And a function that looks for a name in the scopes around it went through all their variables one by one. In a bundle wrapped in one function both are thousands. The registers of a scope follow one another, so the first is now a comparison with two numbers. For the second a big scope keeps its places sorted by name, 2 bytes each, from the first time somebody looks. A bundle of 6,000 variables and 6,000 functions that each run once: 2,302 M instructions before, 378 M after, about 540 M in V8 without its JIT. On YouTube these walks were two thirds of the time of compiling, which itself was a fifth of the whole.
+
+**Results that fit in registers.** Every small function of the parser returned a result with room for an error message in it, through memory. The error is in a box now, and the next token is written over the old one instead of being carried up through four functions.
+
+**Short names as numbers.** Most names in minified scripts have fewer than 8 letters. Eight bytes are read at once, their length comes out of a few additions, and the name itself is a number that a table of 8 kB turns into the unique string. Simdjson finds the ends of strings in a similar way ([Langdale, Lemire](https://arxiv.org/abs/1902.08318)); here ordinary 64-bit numbers do.
+
+**No list of its own for each list.** Arguments, elements and statements that aren't finished yet lie in one vector shared by all constructions.
+
+**Data stays text.** Pages carry their state as an object written in the script: `var ytInitialData = {...}`, `window.__STATE__ = {...}`. We made a node of every number in it, then an instruction, then a value, and threw the first two away after one use. V8's authors [advise](https://v8.dev/blog/cost-of-javascript-2019#json) pages to write `JSON.parse('...')` instead, since JSON is simpler to read. The engine can see that by itself: a literal that is JSON all the way through is checked once, and the only thing left of it is its place in the source. When the code gets there, the reader of JSON builds the object from the source. It needs half of what `JSON.parse` of the same text does, because nobody has to unpack the string first. Names without quotes, `!0` and `!1` count as data too, since minifiers write them.
+
+Where that could go wrong:
+
+- `__proto__` is an ordinary name in JSON and sets the prototype in a script, so such an object is read as code. So are names with escapes, which could hide it.
+- `[[], {}] = x` is an assignment. A literal without a single string or number is never data.
+- Looking for data in every bracket could be quadratic in nested ones. What stopped one look would stop every one that begins before that place, so no piece is looked at twice.
+- Code of a function may run many times, and then ready instructions are quicker than reading. There data starts at 4 kB, elsewhere at 256 bytes.
+
+`new Function(text)` without parameters read the text three times: to check the body, to check the parameters, and to use it. The first two say nothing new when there are no parameters.
+
+**A measurement that misled.** The first program for this measured `new Function` on every script. Two thirds of it was turning text from one form into another and reading it again, which no page does. It showed the parser at 2.8 times V8's cost when the truth was 1.3.
+
+**Checked.** The parts of test262 for the language, `Function`, `JSON` and annex B give the same three failures as before (25,141 passed), and a new test covers the cases above.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
