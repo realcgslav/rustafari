@@ -62,7 +62,7 @@ struct Tint<'a> {
 /// Puts new colours in the boxes of the changed elements and lists them in [`Tree::painted`].
 /// `false`: something else has changed too, or it is hard to tell, and the tree is as it was.
 pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> bool {
-    let Some((fresh, asked)) = find(tree, doc, cascade, state, changes) else { return false };
+    let Some((fresh, asked, parents)) = find(tree, doc, cascade, state, changes) else { return false };
     // Styles of a first line follow their elements, unless the line has a colour of its own, which some of them inherit.
     let mut leads: Vec<(Id, usize, Rc<Style>)> = Vec::new();
     let new: HashMap<Id, &Rc<Style>> = fresh.iter().map(|f| (f.0, &f.1)).collect();
@@ -86,6 +86,7 @@ pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state
         tree.leads.get_mut(&holder).unwrap()[at].1 = style;
     }
     let replace = |(id, style): (Id, Rc<Style>)| {
+        std::iter::successors(Some(id), |&i| Some(parents[i]).filter(|&p| p != i)).for_each(|i| tree.unsettle(i));
         let b = &mut tree.boxes[id];
         b.marker.iter_mut().filter(|m| Rc::ptr_eq(&m.style, &b.style)).for_each(|m| m.style = style.clone());
         (id, std::mem::replace(&mut b.style, style))
@@ -95,8 +96,8 @@ pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state
     true
 }
 
-/// The new styles of boxes, and all elements that were looked at.
-fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> Option<(Fresh, HashSet<NodeId>)> {
+/// The new styles of boxes, all elements that were looked at, and the box around each box.
+fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, changes: &Changes) -> Option<(Fresh, HashSet<NodeId>, Vec<Id>)> {
     let parents = tree.parents();
     let all = || tree.boxes.iter().enumerate().rev();
     let boxes = Index::new(tree.boxes.len(), all().filter_map(|(i, b)| Some((b.node?, i))));
@@ -118,7 +119,7 @@ fn find(tree: &Tree, doc: &Document, cascade: &mut Cascade, state: &State, chang
         }
         t.element(n, parent.as_ref(), changes.deep.contains(&n))?;
     }
-    Some((t.fresh, t.done))
+    Some((t.fresh, t.done, parents))
 }
 
 impl Tint<'_> {

@@ -13,6 +13,8 @@ pub struct Rect {
 impl Rect {
     pub const ALL: Rect = Rect { x0: -1e9, y0: -1e9, x1: 1e9, y1: 1e9 };
     pub const NONE: Rect = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
+    /// Adds nothing to another one in [`Rect::or`].
+    pub const NOTHING: Rect = Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN };
 
     pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Rect { x0: x, y0: y, x1: x + w, y1: y + h }
@@ -35,6 +37,9 @@ impl Rect {
     /// Najmniejszy prostokąt, który obejmuje oba.
     pub fn or(&self, o: &Rect) -> Rect {
         Rect { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1) }
+    }
+    pub fn moved(&self, x: f32, y: f32) -> Rect {
+        Rect { x0: self.x0 + x, y0: self.y0 + y, x1: self.x1 + x, y1: self.y1 + y }
     }
     pub fn center(&self) -> (f32, f32) {
         ((self.x0 + self.x1) / 2.0, (self.y0 + self.y1) / 2.0)

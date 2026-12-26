@@ -1550,6 +1550,10 @@ impl Layout<'_> {
         if still && by == (0.0, 0.0) {
             return;
         }
+        if !still {
+            self.tree.unsettle(id);
+        }
+        let b = &mut self.tree.boxes[id];
         let mut lines = std::mem::take(&mut b.lines);
         let outer = self.around;
         let (mut moved, mut holders) = (HashMap::new(), HashMap::new());

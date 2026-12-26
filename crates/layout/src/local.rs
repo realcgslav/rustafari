@@ -220,8 +220,7 @@ fn relay(tree: &mut Tree, ask: &mut crate::Ask, part: &Part) -> Option<Option<Ve
     let fits = new.filter(|&n| {
         let (a, b) = (&l.tree.boxes[id], &l.tree.boxes[n]);
         let quiet = !l.tree.annotated && !l.tree.vertical && l.tree.leads.is_empty();
-        // It was built as if outside of any quotation, and only quotation marks that were there before tell whether it is.
-        let whole = b.alone && (a.quoted || !b.quoted) && (b.item, b.opened, b.captioned) == (a.item, a.opened, a.captioned) && l.tree.counts.get(&n) == l.tree.counts.get(&id);
+        let whole = b.alone && (b.item, b.opened, b.captioned) == (a.item, a.opened, a.captioned) && l.tree.counts.get(&n) == l.tree.counts.get(&id);
         let same = Rc::ptr_eq(&a.style, &b.style) || if free { same_outside(&a.style, &b.style) } else { a.style.same_layout(&b.style) };
         let special = l.tree.boxes[start..].iter().any(|b| b.is_columns() || b.style.rare.column_span_all || b.style.attached());
         quiet && whole && same && b.kind == a.kind && !special && l.tree.seam(n) && !l.waits(n) && !l.waits(id)
@@ -278,7 +277,10 @@ fn relay(tree: &mut Tree, ask: &mut crate::Ask, part: &Part) -> Option<Option<Ve
     }
     l.settle_left();
     let inside = l.tree.boxes[id].free || free;
-    outside.iter().for_each(|&i| l.tree.boxes[i].free |= inside);
+    for &i in outside {
+        l.tree.boxes[i].free |= inside;
+        l.tree.unsettle(i);
+    }
     *tree = l.tree;
     tree.torn.is_none().then_some(None)
 }

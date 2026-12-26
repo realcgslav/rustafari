@@ -206,7 +206,7 @@ pub struct Look {
 
 impl Look {
     pub fn layout(&self, doc: &Document, old: Option<(Tree, Option<&Changes>)>, containers: &mut rf_css::Containers) -> Option<Tree> {
-        const CSS: &str = "@position-try --less { min-height: 20px; height: 20px } body { margin: 8px; font: 10px/15px Arial } .one::before { content: 'before '; display: block } .two::after { content: counter(n) ' ' open-quote; float: right } .three { counter-reset: n 4 } .three::before { content: counters(n, '.') }
+        const CSS: &str = "@position-try --less { min-height: 20px; height: 20px } body { margin: 8px; font: 10px/15px Arial } .one::before { content: 'before '; display: block } .two::after { content: counter(n) ' ' open-quote; float: right } .two::before { content: counters(n, '.') close-quote } .three { counter-reset: n 4 } .three::before { content: counters(n, '.') }
             LETTERS @container (width > 150px) { b, p { padding: 4px; font-size: 13px } } @container (height > 60px) { i { display: block } }";
         let mut c = Cascade::new(vec![Rc::new(Sheet::parse(CSS.replace("LETTERS", if self.letters { ".l::first-letter { initial-letter: 2 } .f::first-letter { font-size: 25px; float: left }" } else { "" })))], self.size, doc.quirks);
         c.measure = Some(Rc::new(|s| FONTS.with(|f| rf_layout::font_units(f, s))));

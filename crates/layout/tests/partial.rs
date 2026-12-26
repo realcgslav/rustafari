@@ -309,10 +309,16 @@ fn numbers_of_a_list_stay_when_something_else_changes() {
     assert_eq!(made(&format!("{css} li::before{{content:counter(n)}}"), list), made(css, ""));
     let quote = "<section><div><p>a <q>b <q>c</q></q></p></div></section>";
     assert_eq!(made(css, quote), made(css, ""));
-    // Inside of a quotation, or when one is left open, the marks do depend on what is before them.
-    assert!(made(&format!("{css} b::before{{content:open-quote}}"), &format!("<b></b>{quote}")) > made(css, "<b></b>") + 1);
+    // Something in the list is numbered through the whole page. As long as the number stays, so does everything.
+    let through = "<body><style></style><section><ol><li>a<li>b <i>c</i><li>d</ol></section>";
+    let all = "body{counter-reset:all} i::before{counter-increment:all;content:counter(all)}";
+    assert_eq!(made(&format!("{css} {all}"), through), made(&format!("{css} {all}"), "<style></style>"));
+    assert_eq!(made(&format!("{css} {all} b::before{{content:open-quote}}"), &format!("<b></b>{quote}")), made(&format!("{css} {all} b::before{{content:open-quote}}"), "<b></b>"));
     for css in ["#x:hover::before{content:open-quote}", "#x:hover{quotes:'<' '>'}", "p::before{content:open-quote} #x:hover::after{content:close-quote}"] {
         hover(css, &format!("<p id=x>one <q>two</q></p>{quote}<div><q>three</q></div>"));
+    }
+    for css in ["#x:hover{counter-increment:all}", "#x:hover{counter-set:all 2}", "div:hover{contain:style}", "div:hover{counter-reset:all}"] {
+        hover(&format!("{all} {css}"), "<div><p id=x>one<i></i></p><ol><li>a<li>b <i>c</i><li>d</ol></div><p><i>e</i></p>");
     }
     // `counters()` shows the ones from outside, too.
     assert!(made(&format!("{css} li::before{{content:counters(n,'.')}}"), list) > made(css, ""));
