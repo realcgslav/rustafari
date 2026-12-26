@@ -3467,6 +3467,56 @@ Where that could go wrong:
 
 **Checked.** The parts of test262 for the language, `Function`, `JSON` and annex B give the same three failures as before (25,141 passed), and a new test covers the cases above.
 
+## NN. The interpreter on live pages: where its caches miss, and what machine code could bring
+
+Before building better property caches, the engine counted what it does on five start pages (BBC, YouTube, GitHub, Al Jazeera, Flipkart).
+
+| Reads of a property the cache at that place couldn't answer | BBC | YouTube | GitHub | Al Jazeera | Flipkart |
+|---|---:|---:|---:|---:|---:|
+| the object had another class than last time | 181 k | 292 k | 275 k | 556 k | 220 k |
+| some prototype had changed since | 0.1 k | 23 k | 3 k | 2 k | 1.8 k |
+
+**One number for all prototypes is enough.** Any change of any prototype makes all caches that go through prototypes ask again. It looked wasteful, and caches that depend on names were planned instead. They would save almost nothing: see the second row.
+
+**`x["name"]` had no cache at all.** A text in brackets went the long way through a search in the class, although it is as constant as a name after a dot. Obfuscated code writes everything that way: the check for robots on Flipkart is a hash made of small functions that pass their state in `this["..."]`, more than 70% of the operations on that page. Now the parser makes the same thing of both. Numbers in quotes stay indices.
+
+**Operations that end the loop.** The short loop started its frame again after each object literal, `typeof`, `in`, joined text or property under a computed key. They work on the heap alone, so they get just that, and the loop goes on. It also no longer looks up the realm and `this` at the start of every call.
+
+| Instructions | before | after | V8 without its JIT |
+|---|---:|---:|---:|
+| a hash like the one on Flipkart, with names in brackets | 1,551 M | 840 M | about 610 M |
+| 40 programs (JetStream, microbenchmarks, our own), geometric mean, from the change of the loop alone | 1 | 0.984 | |
+
+The time of those 40 programs did not change measurably. Live pages, three pairs in turns, medians. "Before" is a build of section 137 without its "Two more of the same kind in the compiler", so a part of the difference, on YouTube probably most of it, comes from there:
+
+| | instructions before | after | processor time before | after |
+|---|---:|---:|---:|---:|
+| Flipkart | 28.3 G | 23.4 G | 7.1 s | 6.3 s |
+| YouTube | 17.9 G | 14.4 G | 5.2 s | 4.6 s |
+| BBC | 14.4 G | 13.9 G | 4.6 s | 4.5 s |
+| Al Jazeera | 32.1 G | 32.2 G | 9.5 s | 9.1 s |
+| GitHub | 14.5 G | 14.5 G | 4.6 s | 4.9 s |
+
+Al Jazeera and GitHub did not change; their times differ no more than single runs do. Memory did not change either.
+
+**Tried and dropped: a miss answered inside the loop.** A place that meets objects of many classes searched the class by itself instead of leaving the loop. A test made of nothing else took 12% fewer instructions and `splay` 10%, but most other programs took 0.1 to 2.4% more, because the loop grew. V8 keeps a table of (class, name) for such places. Ours was not built: on the BBC and YouTube the searches that come from such misses take under 2% of the time, and the table would take memory in every tab and worker.
+
+**What is left in the loop** is about 9 machine instructions to get from one operation to the next, a quarter of its work. Joining pairs of operations could save some of them; the most frequent pair on the BBC, a move before a call, is 7% of the operations there. Not tried. [Deegen](https://arxiv.org/abs/2411.11469) generates an interpreter where each operation jumps straight to the next, which needs guaranteed tail calls. Stable Rust has none.
+
+### Machine code: numbers from real pages
+
+Time in scripts that Chromium itself reports, mean of two runs on a busy computer, with and without its JIT. The last column is from our own profile: how much faster the whole page would be if the interpreter's loop, calls and rare operations took no time at all.
+
+| | Chromium without JIT | with JIT | gain in scripts | ours, whole page, at the very most |
+|---|---:|---:|---:|---:|
+| BBC | 3.9 s | 2.7 s | 1.5 times | 1.5 times |
+| YouTube | 4.7 s | 3.5 s | 1.4 | 1.2 |
+| GitHub | 1.8 s | 1.2 s | 1.5 | 1.1 |
+| Al Jazeera | 3.3 s | 1.8 s | 1.8 | 1.3 |
+| Flipkart | 6.1 s | 3.2 s | 1.9 | 1.7 |
+
+Two runs of the same page differed by up to 1.9 times, so the gains are rough. The costs from section 91 stand: 10 to 17 MB more in V8, `unsafe` that can't be avoided, a second way to get memory on Windows. The size of the program was not measured. Reading and compiling scripts takes 6 to 20% of the same pages, and a part of it could be saved on a second visit without any of those costs, so that comes first.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
