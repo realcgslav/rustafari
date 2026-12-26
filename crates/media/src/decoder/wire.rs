@@ -1,5 +1,6 @@
 //! What the browser and the decoder say to each other. Both ends are the same program, so the numbers have no versions.
 
+use super::paint::Colours;
 use crate::demux::{Codec, Micros};
 use std::io::{self, Read, Write};
 
@@ -22,8 +23,9 @@ pub enum Ask {
     End { sound: bool },
     /// Forget everything and start at `from`. What ends before it isn't shown.
     Flush { turn: u32, from: Micros },
-    /// The size of pictures, in pixels of the screen. Zero means that nobody looks.
-    Size(u32, u32),
+    /// The size of pictures, in pixels of the screen. Zero means that nobody looks. The last one asks for planes, because somebody else
+    /// makes pixels of them.
+    Size(u32, u32, bool),
     /// The picture in this slot is no longer needed.
     /// The slot can be used again. The time is that of the film's clock, so the decoder knows whether it keeps up.
     Free(u32, Micros),
@@ -34,7 +36,8 @@ pub enum Ask {
 pub enum Answer {
     /// What it can decode, and whether it is closed in its sandbox.
     Hello { closed: bool, codecs: u32 },
-    Picture { turn: u32, time: Micros, slot: u32, size: (u32, u32), full: (u32, u32) },
+    /// It has `size`, but as planes it may be smaller and has to be stretched.
+    Picture { turn: u32, time: Micros, slot: u32, size: (u32, u32), full: (u32, u32), planes: Option<Planar> },
     /// Two channels, one sample of each after another.
     Sound { turn: u32, time: Micros, rate: u32, data: Vec<f32> },
     /// A packet has been taken in.
@@ -43,6 +46,33 @@ pub enum Answer {
     /// A picture was left out, because its time had passed.
     Late { turn: u32 },
     Failed { sound: bool, why: String },
+}
+
+/// A picture left as planes of 8 bits: brightness, then two of colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Planar {
+    pub size: (u32, u32),
+    /// Whether colour has a sample for each pixel, and not half of them across and down.
+    pub dense: bool,
+    pub colours: Colours,
+}
+
+impl Planar {
+    /// The sides that brightness has in memory, and those of each colour.
+    pub fn sides(&self) -> [(usize, usize); 2] {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        if self.dense {
+            return [(w, h); 2];
+        }
+        let half = (w.div_ceil(2), h.div_ceil(2));
+        [(half.0 * 2, half.1 * 2), half]
+    }
+
+    /// Bytes of all three planes.
+    pub fn len(&self) -> usize {
+        let [light, colour] = self.sides();
+        light.0 * light.1 + colour.0 * colour.1 * 2
+    }
 }
 
 pub fn number(c: Codec) -> u32 {
@@ -124,7 +154,7 @@ impl Ask {
             Ask::Packet { sound, time, length, data } => Message::new(1).u32(*sound as u32).time(*time).time(*length).bytes(data),
             Ask::End { sound } => Message::new(2).u32(*sound as u32),
             Ask::Flush { turn, from } => Message::new(3).u32(*turn).time(*from),
-            Ask::Size(w, h) => Message::new(4).u32(*w).u32(*h),
+            Ask::Size(w, h, planes) => Message::new(4).u32(*w).u32(*h).u32(*planes as u32),
             Ask::Free(slot, now) => Message::new(5).u32(*slot).time(*now),
         }
         .send(to)
@@ -141,7 +171,7 @@ impl Ask {
             1 => Ask::Packet { sound: r.u32()? != 0, time: r.time()?, length: r.time()?, data: r.rest() },
             2 => Ask::End { sound: r.u32()? != 0 },
             3 => Ask::Flush { turn: r.u32()?, from: r.time()? },
-            4 => Ask::Size(r.u32()?, r.u32()?),
+            4 => Ask::Size(r.u32()?, r.u32()?, r.u32()? != 0),
             5 => Ask::Free(r.u32()?, r.time()?),
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
@@ -152,7 +182,13 @@ impl Answer {
     pub fn send(&self, to: &mut impl Write) -> io::Result<()> {
         match self {
             Answer::Hello { closed, codecs } => Message::new(0).u32(*closed as u32).u32(*codecs),
-            Answer::Picture { turn, time, slot, size, full } => Message::new(1).u32(*turn).time(*time).u32(*slot).u32(size.0).u32(size.1).u32(full.0).u32(full.1),
+            Answer::Picture { turn, time, slot, size, full, planes } => {
+                let m = Message::new(1).u32(*turn).time(*time).u32(*slot).u32(size.0).u32(size.1).u32(full.0).u32(full.1);
+                match planes {
+                    Some(p) => m.u32(p.size.0).u32(p.size.1).u32(p.dense as u32).u32(p.colours.matrix as u32).u32(p.colours.full as u32),
+                    None => m.u32(0),
+                }
+            }
             Answer::Sound { turn, time, rate, data } => {
                 let mut m = Message::new(2).u32(*turn).time(*time).u32(*rate);
                 m.0.extend(data.iter().flat_map(|v| v.to_le_bytes()));
@@ -177,7 +213,14 @@ impl Answer {
                 if slot as usize >= SLOTS || size.0 as u64 * size.1 as u64 * 4 > SLOT || full.0.max(full.1) > 1 << 16 {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
-                Answer::Picture { turn, time, slot, size, full }
+                let planes = match r.u32()? {
+                    0 => None,
+                    w => Some(Planar { size: (w, r.u32()?), dense: r.u32()? != 0, colours: Colours { matrix: r.u32()? as i64, full: r.u32()? != 0 } }),
+                };
+                if planes.is_some_and(|p| p.size.0 > size.0 || p.size.1 > size.1 || p.size.1 == 0) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                Answer::Picture { turn, time, slot, size, full, planes }
             }
             2 => {
                 let (turn, time, rate) = (r.u32()?, r.sane_time()?, r.u32()?);

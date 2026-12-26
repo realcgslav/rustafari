@@ -25,7 +25,7 @@ fn near(got: &[(f64, f64)], want: &[(f64, f64)]) {
 fn start(f: &Arc<Feed>) -> (Player, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let p = Player::of_script(f.clone(), seen.clone(), || {});
-    p.set_size((64, 48));
+    p.set_size((64, 48), false);
     (p, seen)
 }
 

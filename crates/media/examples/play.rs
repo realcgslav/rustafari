@@ -64,7 +64,7 @@ fn main() {
     let start = Instant::now();
     let screen = Arc::new(Last(Mutex::default(), AtomicU64::new(0), AtomicBool::new(false)));
     let p = Player::new(fetch, false, screen.clone(), move || _ = tx.send(()));
-    p.set_size(size);
+    p.set_size(size, false);
     if seek > 0.0 {
         p.seek((seek * 1e6) as i64);
     }

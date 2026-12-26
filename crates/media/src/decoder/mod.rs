@@ -17,7 +17,9 @@ mod wire;
 
 pub use serve::serve;
 pub use sandbox::{Mapped, close_in, drop_files};
-pub use wire::{Answer, Ask, SLOTS, SLOT};
+pub use paint::Colours;
+pub(crate) use paint::{Painter, Plane};
+pub use wire::{Answer, Ask, Planar, SLOTS, SLOT};
 
 use crate::demux::Codec;
 use std::{
@@ -52,7 +54,7 @@ pub struct Decoder {
 }
 
 /// A file that exists only in memory and only as long as somebody has it open.
-fn memory() -> io::Result<File> {
+pub fn memory() -> io::Result<File> {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = if std::path::Path::new("/dev/shm").is_dir() { PathBuf::from("/dev/shm") } else { std::env::temp_dir() };

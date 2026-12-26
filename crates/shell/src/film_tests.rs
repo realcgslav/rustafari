@@ -676,3 +676,121 @@ fn the_bar_learns_that_a_film_has_come() {
     run(&mut d, "size 800 601\nsize 800 600");
     assert!(before == d.px);
 }
+
+/// Pictures that came while the page was too busy to paint are dropped ones, and players choose a worse film when there are many.
+/// Those of a film that nobody sees are not.
+#[test]
+fn a_busy_page_admits_what_it_dropped() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v src=a.mp4 muted loop autoplay width=160></video>"));
+    // Only the page can start it over, so its end must not come while the page is busy.
+    until(&mut d, "v.currentTime > 0.2 && v.currentTime < 0.8");
+    let dropped = |d: &mut Driver| run(d, "js v.getVideoPlaybackQuality().droppedVideoFrames").parse::<u32>().unwrap();
+    let before = dropped(&mut d);
+    run(&mut d, "js { const t = performance.now(); while (performance.now() - t < 600); }\nwatch 0.1");
+    let busy = dropped(&mut d);
+    assert!(busy > before + 4, "{before} and {busy}");
+    run(&mut d, "cover on\nwatch 0.6\ncover off");
+    let hidden = dropped(&mut d);
+    assert!(hidden < busy + 4, "{busy} and {hidden}");
+}
+
+/// What the screen shows when the system lays the film and its lids over the window. `None` when the window paints the film itself.
+fn composed(d: &Driver) -> Option<Vec<u32>> {
+    let (still, place, shown, top) = d.browser.film()?;
+    let picture = still.source()?.downcast::<rf_media::picture::Picture>().ok()?;
+    let (mut px, w) = (d.px.clone(), d.browser.pixels().0);
+    let (x, y, n) = (place.x0 as usize, place.y0 as usize, place.w() as usize);
+    let from = ((shown.part.x0 * still.w as f32).round() as usize, (shown.part.y0 * still.h as f32).round() as usize);
+    for i in 0..place.h() as usize {
+        picture.row(from.0, from.1 + i, &mut px[(y + i) * w + x..][..n]);
+    }
+    for l in &shown.lids {
+        let [x, y, n, _] = l.place;
+        for (i, row) in l.px.chunks(n).enumerate() {
+            for (under, over) in px[(top + y + i) * w + x..].iter_mut().zip(row) {
+                let left = 255 - (over >> 24);
+                let part = |c: u32| ((over >> c & 255) + ((*under >> c & 255) * left + 127) / 255).min(255) << c;
+                *under = 0xFF00_0000 | part(16) | part(8) | part(0);
+            }
+        }
+    }
+    Some(px)
+}
+
+/// The most that any colour of any pixel differs by.
+fn differs(a: &[u32], b: &[u32]) -> u32 {
+    let one = |(a, b): (&u32, &u32)| [0, 8, 16].map(|c| (a >> c & 255).abs_diff(b >> c & 255)).into_iter().max().unwrap();
+    a.iter().zip(b).map(one).max().unwrap()
+}
+
+/// A film that the system shows by itself looks the same as a painted one, also with round corners, controls and half of it scrolled
+/// away. Popups of the browser lie on it.
+#[test]
+fn a_film_that_the_system_shows_looks_the_same() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<style>body{background:linear-gradient(90deg,#f80,#08f);height:2000px}div{position:relative;width:320px;height:180px;margin:20px;border-radius:14px;overflow:hidden}
+        p{position:absolute;left:0;right:0;bottom:0;margin:0;padding:8px;color:#fff;background:linear-gradient(#0000,#000c)}</style><div><video id=v src=a.mp4 muted loop autoplay width=320></video><p id=p>0:01 / 0:02</p></div>"));
+    d.browser.films = Some(0);
+    let left = |d: &mut Driver| {
+        let start = Instant::now();
+        while composed(d).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(15), "the film is never left to the system");
+            run(d, "watch 0.05");
+        }
+    };
+    left(&mut d);
+    run(&mut d, "watch 0.3");
+    let count = |d: &Driver| d.browser.film().unwrap().2.lids.len();
+    assert!((3..=5).contains(&count(&d)), "{}", count(&d));
+    // Only what lies on the film is painted again, and only when it changes.
+    let lid = |d: &Driver| d.browser.film().unwrap().2.lids.iter().map(|l| l.px.clone()).collect::<Vec<_>>();
+    let before = lid(&d);
+    run(&mut d, "watch 0.2");
+    assert!(before.iter().zip(&lid(&d)).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)));
+    run(&mut d, "js p.textContent = '0:02 / 0:02'\nwatch 0.1");
+    assert!(before.iter().zip(&lid(&d)).any(|(a, b)| a != b));
+    run(&mut d, "js v.pause()\nwatch 0.1");
+    for scroll in ["js 0", "js scrollTo(0, 90)", "js scrollTo(0, 0)"] {
+        run(&mut d, scroll);
+        run(&mut d, "watch 0.1");
+        let direct = composed(&d).expect(scroll);
+        d.browser.films = None;
+        d.draw();
+        assert!(d.browser.film().is_none());
+        let far = differs(&direct, &d.px);
+        assert!(far <= 3, "{scroll}: {far}");
+        d.browser.films = Some(0);
+        d.draw();
+        assert!(d.browser.film().is_some());
+    }
+    // A menu and the box for searching lie on the film, and the page paints it until they are gone.
+    run(&mut d, "size 400 500");
+    for over in ["right 100 120", "key Ctrl+f"] {
+        run(&mut d, over);
+        run(&mut d, "watch 0.1");
+        assert!(d.browser.film().is_none(), "{over}");
+        run(&mut d, "key Escape\njs v.play(), 0");
+        left(&mut d);
+    }
+    // Pictures that the decoder made while something lay on the film may still come.
+    let start = Instant::now();
+    let direct = loop {
+        run(&mut d, "js v.pause()\nwatch 0.1");
+        if let Some(px) = composed(&d) {
+            break px;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "the film is never left to the system again");
+        run(&mut d, "js v.play(), 0\nwatch 0.2");
+    };
+    // At rest the decoder and its memory go away, and the window takes the film back. The mouse lies on the film and changes nothing.
+    assert!(d.browser.mouse.1 > 100.0);
+    rested(&mut d, 0);
+    assert!(d.browser.film().is_none());
+    let far = differs(&direct, &d.px);
+    assert!(far <= 3, "at rest: {far}");
+}

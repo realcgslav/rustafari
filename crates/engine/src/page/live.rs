@@ -333,6 +333,7 @@ impl Page {
     pub fn frame(&mut self) -> bool {
         let own = |p: &mut Page| {
             p.animate();
+            p.films_turn();
             let told = p.live.as_ref().is_some_and(|l| !l.notes.is_empty());
             let now = p.motion.borrow().now;
             p.script(|r| {

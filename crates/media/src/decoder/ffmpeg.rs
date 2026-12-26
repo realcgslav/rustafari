@@ -11,7 +11,10 @@
 //! from them live no longer than the borrow of the object they come from. Nothing here is `Sync`, and a decoder moves
 //! between threads only as a whole.
 
-use super::paint::{Colours, Painter, Plane};
+use super::{
+    paint::{Colours, Painter, Plane},
+    wire::Planar,
+};
 use crate::demux::{Codec, Micros};
 use std::{
     cell::Cell,
@@ -362,6 +365,50 @@ impl Frame<'_> {
         (self.raw().width.max(0) as u32, self.raw().height.max(0) as u32)
     }
 
+    /// The numbers of the matrix and of the range.
+    fn colours(&self) -> Colours {
+        let (w, h) = self.size();
+        // Files rarely name their colours. Then small pictures have those of old television and large ones those of new.
+        let matrix = match self.d.get(c"colorspace") {
+            m @ (1 | 4..=7 | 9) => m,
+            10 => 9,
+            _ if h >= 720 || w >= 1280 => 1,
+            _ => 5,
+        };
+        Colours { matrix, full: self.d.get(c"color_range") == 2 }
+    }
+
+    /// Lets `f` work on the three planes of the picture and on the bits their samples have. `None` when it has other planes.
+    fn planes<T>(&mut self, f: impl FnOnce(&mut Painter, &[Plane; 3], u32) -> T) -> Option<T> {
+        let (w, h) = self.size();
+        let (w, h) = (w as usize, h as usize);
+        let raw = self.raw();
+        let (data, stride, format) = (raw.data.map(|p| p.cast_const()), raw.stride, raw.format);
+        let &(_, bits, share) = self.d.lib.planar.iter().find(|p| p.0 == format).filter(|_| w > 0 && h > 0)?;
+        let half = (w.div_ceil(share.0), h.div_ceil(share.1));
+        let plane = |i: usize| {
+            let (size, stride) = (if i == 0 { (w, h) } else { half }, usize::try_from(stride[i]).ok()?);
+            let row = size.0 * bits.div_ceil(8) as usize;
+            // SAFETY: a plane of this format has that many rows, `stride` bytes apart, and the frame keeps it alive.
+            (row <= stride && !data[i].is_null()).then(|| Plane { data: unsafe { std::slice::from_raw_parts(data[i], stride * (size.1 - 1) + row) }, stride, size })
+        };
+        let planes = [plane(0)?, plane(1)?, plane(2)?];
+        Some(f(&mut self.d.painter, &planes, bits))
+    }
+
+    /// Writes the picture as planes for somebody who can stretch them and make pixels of them, so it is never larger than in the film.
+    /// `None` when it has to be pixels.
+    pub fn leave(&mut self, to: (u32, u32), out: &mut [u8]) -> Option<Planar> {
+        let (full, colours) = (self.size(), self.colours());
+        let size = (to.0.min(full.0), to.1.min(full.1));
+        // Half of the samples of a smaller picture would be fewer than the film has.
+        let p = Planar { size, dense: size != full, colours };
+        let known = matches!(colours.matrix, 1 | 5 | 6 | 9) && p.size.0 > 0 && p.size.1 > 0;
+        let out = out.get_mut(..p.len()).filter(|_| known)?;
+        self.planes(|painter, planes, bits| painter.planes(planes, bits, &p, out))?;
+        Some(p)
+    }
+
     /// Writes the picture in the size `to` as pixels in the browser's order.
     pub fn scale(&mut self, to: (u32, u32), out: &mut [u8]) -> Result<(), &'static str> {
         let (w, h) = self.size();
@@ -370,25 +417,9 @@ impl Frame<'_> {
             return Err("a picture without a size");
         }
         let (data, stride, format) = (raw.data.map(|p| p.cast_const()), raw.stride, raw.format);
-        // Files rarely name their colours. Then small pictures have those of old television and large ones those of new.
-        let matrix = match self.d.get(c"colorspace") {
-            m @ (1 | 4..=7 | 9) => m as c_int,
-            10 => 9,
-            _ if h >= 720 || w >= 1280 => 1,
-            _ => 5,
-        };
-        let full = self.d.get(c"color_range") == 2;
-        if let Some(&(_, bits, share)) = lib.planar.iter().find(|p| p.0 == format).filter(|_| stride[..3].iter().all(|s| *s > 0)) {
-            let (w, h) = (w as usize, h as usize);
-            let half = (w.div_ceil(share.0), h.div_ceil(share.1));
-            let plane = |i: usize| {
-                let (size, stride) = (if i == 0 { (w, h) } else { half }, stride[i] as usize);
-                let row = size.0 * bits.div_ceil(8) as usize;
-                // SAFETY: a plane of this format has that many rows, `stride` bytes apart, and the frame keeps it alive.
-                (row <= stride && !data[i].is_null()).then(|| Plane { data: unsafe { std::slice::from_raw_parts(data[i], stride * (size.1 - 1) + row) }, stride, size })
-            };
-            let (Some(y), Some(u), Some(v)) = (plane(0), plane(1), plane(2)) else { return Err("a plane is missing") };
-            self.d.painter.paint(&[y, u, v], bits, Colours { matrix: matrix as i64, full }, (to.0 as usize, to.1 as usize), &mut out[..to.0 as usize * to.1 as usize * 4]);
+        let colours = self.colours();
+        let pixels = &mut out[..to.0 as usize * to.1 as usize * 4];
+        if self.planes(|painter, planes, bits| painter.paint(planes, bits, colours, true, (to.0 as usize, to.1 as usize), pixels)).is_some() {
             return Ok(());
         }
         // The rare rest. Bilinear, wide enough not to skip pixels, with colour spread smoothly over the pixels that share it.
@@ -401,7 +432,7 @@ impl Frame<'_> {
             if self.d.scaler.is_null() {
                 return Err("an unknown kind of pixels");
             }
-            (f.sws_setColorspaceDetails)(self.d.scaler, (f.sws_getCoefficients)(matrix), full as c_int, (f.sws_getCoefficients)(1), 1, 0, 1 << 16, 1 << 16);
+            (f.sws_setColorspaceDetails)(self.d.scaler, (f.sws_getCoefficients)(colours.matrix as c_int), colours.full as c_int, (f.sws_getCoefficients)(1), 1, 0, 1 << 16, 1 << 16);
             let (planes, strides) = ([out.as_mut_ptr(), null_mut(), null_mut(), null_mut()], [to.0 as c_int * 4, 0, 0, 0]);
             let rows = (f.sws_scale)(self.d.scaler, data.as_ptr(), stride.as_ptr(), 0, h as c_int, planes.as_ptr(), strides.as_ptr());
             if rows > 0 { Ok(()) } else { Err("the picture couldn't be scaled") }

@@ -4,6 +4,7 @@
 //! red text, and its smooth path takes a whole core for 1080p60. This one is smooth and several times cheaper, because it
 //! does nothing else: first rows are mixed, then columns, then colours.
 
+use super::wire::Planar;
 use std::ops::Range;
 
 /// Weights add up to this.
@@ -21,7 +22,7 @@ pub struct Plane<'a> {
 /// Which samples of a row or column make each output sample, and how much of each.
 #[derive(Default)]
 struct Axis {
-    key: (usize, usize, usize, bool),
+    key: (usize, usize, usize, usize, (bool, bool)),
     from: Vec<u32>,
     taps: usize,
     weights: Vec<i16>,
@@ -35,15 +36,16 @@ struct Axis {
 const SPARE: usize = 64;
 
 impl Axis {
-    /// `full` is the length of the picture, `have` of the plane. `left` means that a colour sample lies on the first of the
-    /// pixels it covers instead of in the middle.
-    fn set(&mut self, full: usize, have: usize, want: usize, left: bool) {
-        let key = (full, have, want, left);
+    /// `full` is the length of the picture and `have` of its plane, `to` and `want` those of the result. `left` means that a colour
+    /// sample lies on the first of the pixels it covers instead of in the middle, in the picture and in the result.
+    fn set(&mut self, (full, have): (usize, usize), (to, want): (usize, usize), left: (bool, bool)) {
+        let key = (full, have, to, want, left);
         if self.key == key {
             return;
         }
-        let share = (full as f64 / have as f64).round().max(1.0);
-        let step = full as f64 / want as f64 / share;
+        let shared = |all: usize, samples: usize| (all as f64 / samples as f64).round().max(1.0);
+        let (share, every) = (shared(full, have), shared(to, want));
+        let step = full as f64 / to as f64 / share * every;
         // A tent as wide as the output pixel, so nothing is skipped when the picture gets smaller.
         let reach = step.max(1.0);
         let taps = (reach.ceil() as usize * 2).min(have);
@@ -51,8 +53,8 @@ impl Axis {
         self.from.clear();
         self.weights.clear();
         for i in 0..want {
-            let pixel = (i as f64 + 0.5) * full as f64 / want as f64;
-            let middle = if left && share > 1.0 { (pixel - 0.5) / share } else { pixel / share - 0.5 };
+            let pixel = (i as f64 * every + if left.1 { 0.5 } else { every / 2.0 }) * full as f64 / to as f64;
+            let middle = if left.0 && share > 1.0 { (pixel - 0.5) / share } else { pixel / share - 0.5 };
             let first = (middle - reach).floor() as i64 + 1;
             let start = first.clamp(0, (have - taps) as i64);
             let mut w = vec![0.0; taps];
@@ -109,7 +111,7 @@ struct Band {
 const WORTH: usize = 900_000;
 
 /// How the planes make red, green and blue.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colours {
     /// FFmpeg's (and ITU-T H.273's) number of the matrix.
     pub matrix: i64,
@@ -154,11 +156,11 @@ fn down<const WIDE: bool>(p: &Plane, axis: &Axis, y: usize, up: u32, out: &mut [
 /// Mixes columns of a row.
 #[inline(always)]
 fn across<const FAST: bool>(axis: &Axis, row: &[i16], out: &mut [i16]) {
-    let (full, have, want, left) = axis.key;
-    if have == want {
+    let (full, have, _, want, left) = axis.key;
+    if have == want && left.0 == left.1 {
         return out.copy_from_slice(&row[..want]);
     }
-    if full == want && left && have * 2 == full && have > 1 {
+    if full == want && left.0 && have * 2 == full && have > 1 {
         // The most common case: every other pixel has a colour of its own, and those between take half of each neighbour.
         let row = &row[..have];
         for ((pair, a), b) in out.as_chunks_mut::<2>().0.iter_mut().zip(row).zip(&row[1..]) {
@@ -184,6 +186,19 @@ fn across<const FAST: bool>(axis: &Axis, row: &[i16], out: &mut [i16]) {
                 *o = one(&row[*from as usize..][..n], w);
             }
         }
+    }
+}
+
+/// Moves colour from the left pixel to between the two, a quarter of a sample. With a cubic filter, because a linear one blurs it.
+fn quarter(row: &[u8], out: &mut [u8]) {
+    let mix = |a: u8, b: u8, c: u8, d: u8| ((111 * b as u16 + 29 * c as u16 + 64).saturating_sub(9 * a as u16 + 3 * d as u16) >> 7).min(255) as u8;
+    let n = row.len();
+    let near = |i: usize| row[i.min(n - 1)];
+    for i in (0..n.min(1)).chain(n.saturating_sub(2).max(1)..n) {
+        out[i] = mix(near(i.saturating_sub(1)), row[i], near(i + 1), near(i + 2));
+    }
+    for (o, [a, b, c, d]) in out.iter_mut().skip(1).zip(row.array_windows()) {
+        *o = mix(*a, *b, *c, *d);
     }
 }
 
@@ -273,13 +288,13 @@ fn colour(m: &Matrix, [y, u, v]: [&[i16]; 3], out: &mut [u8]) {
 }
 
 impl Painter {
-    /// Writes `to` pixels, blue first, with no space between rows. `bits` is what a sample of the planes has.
-    pub fn paint(&mut self, planes: &[Plane; 3], bits: u32, colours: Colours, to: (usize, usize), out: &mut [u8]) {
+    /// Writes `to` pixels, blue first, with no space between rows. `bits` is what a sample of the planes has. `left` says that colour
+    /// lies on the left one of each two pixels, as in all common films, and not between them.
+    pub fn paint(&mut self, planes: &[Plane; 3], bits: u32, colours: Colours, left: bool, to: (usize, usize), out: &mut [u8]) {
         let full = planes[0].size;
         for (axes, p) in self.axes.iter_mut().zip(planes) {
-            axes[0].set(full.1, p.size.1, to.1, false);
-            // In all common films colour lies on the left one of each two pixels.
-            axes[1].set(full.0, p.size.0, to.0, true);
+            axes[0].set((full.1, p.size.1), (to.1, to.1), (false, false));
+            axes[1].set((full.0, p.size.0), (to.0, to.0), (left, false));
         }
         let (m, axes) = (Matrix::new(colours), &self.axes);
         let bands = (to.0 * to.1 / WORTH + 1).min(self.bands.len()).min(to.1);
@@ -297,9 +312,71 @@ impl Painter {
             own.into_iter().for_each(|p| p());
         });
     }
+
+    /// Writes the picture as planes of 8 bits again, one after another. Colour with half of the samples lies between two pixels, because
+    /// that is where graphics cards look for it. An odd picture repeats its last column or row then.
+    pub fn planes(&mut self, planes: &[Plane; 3], bits: u32, p: &Planar, out: &mut [u8]) {
+        let (full, to) = (planes[0].size, (p.size.0 as usize, p.size.1 as usize));
+        let [even, colour] = p.sides();
+        let (light, rest) = out.split_at_mut(even.0 * even.1);
+        let (u, v) = rest.split_at_mut(colour.0 * colour.1);
+        for (axes, (p, want)) in self.axes.iter_mut().zip(planes.iter().zip([to, colour])) {
+            axes[0].set((full.1, p.size.1), (to.1, want.1), (false, false));
+            axes[1].set((full.0, p.size.0), (to.0, want.0), (true, false));
+        }
+        for (i, (out, wide)) in [(light, even.0), (u, colour.0), (v, colour.0)].into_iter().enumerate() {
+            let axes = &self.axes[i.min(1)];
+            self.bands[0].plane(axes, &planes[i], bits, wide, out);
+        }
+        if to.0 < even.0 {
+            out.chunks_exact_mut(even.0).take(to.1).for_each(|row| row[to.0] = row[to.0 - 1]);
+        }
+        if to.1 < even.1 {
+            out.copy_within((to.1 - 1) * even.0..to.1 * even.0, to.1 * even.0);
+        }
+    }
 }
 
 impl Band {
+    /// Makes one plane, its rows `wide` bytes apart.
+    fn plane(&mut self, axes: &[Axis; 2], p: &Plane, bits: u32, wide: usize, out: &mut [u8]) {
+        let [tall, across] = axes;
+        let (full, _, to, want, left) = across.key;
+        let rows = out.chunks_exact_mut(wide).take(tall.key.3);
+        if bits == 8 && full == to && p.size == (want, tall.key.3) {
+            let half = full > want && left.0;
+            let row = |(out, row): (&mut [u8], &[u8])| if half { quarter(&row[..want], &mut out[..want]) } else { out[..want].copy_from_slice(&row[..want]) };
+            return rows.zip(p.data.chunks(p.stride)).for_each(row);
+        }
+        self.mixed.resize(p.size.0 + SPARE, 0);
+        self.rows[0].resize(want, 0);
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has just said that it knows these instructions.
+            return rows.enumerate().for_each(|(y, out)| unsafe { self.line_avx2(axes, p, bits, y, &mut out[..want]) });
+        }
+        rows.enumerate().for_each(|(y, out)| self.line::<false>(axes, p, bits, y, &mut out[..want]));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn line_avx2(&mut self, axes: &[Axis; 2], p: &Plane, bits: u32, y: usize, out: &mut [u8]) {
+        self.line::<true>(axes, p, bits, y, out);
+    }
+
+    /// One row of one plane.
+    #[inline(always)]
+    fn line<const FAST: bool>(&mut self, [tall, wide]: &[Axis; 2], p: &Plane, bits: u32, y: usize, out: &mut [u8]) {
+        if bits > 8 {
+            down::<true>(p, tall, y, BITS - bits, &mut self.mixed);
+        } else {
+            down::<false>(p, tall, y, BITS - 8, &mut self.mixed);
+        }
+        across::<FAST>(wide, &self.mixed, &mut self.rows[0]);
+        const HALF: i16 = 1 << (BITS - 9);
+        out.iter_mut().zip(&self.rows[0]).for_each(|(o, v)| *o = ((v + HALF) >> (BITS - 8)).clamp(0, 255) as u8);
+    }
+
     fn paint(&mut self, axes: &[[Axis; 2]; 2], planes: &[Plane; 3], bits: u32, m: &Matrix, wide: usize, rows: Range<usize>, out: &mut [u8]) {
         self.mixed.resize(planes[0].size.0 + SPARE, 0);
         self.rows.iter_mut().for_each(|r| r.resize(wide, 0));
@@ -353,7 +430,7 @@ mod tests {
         let data = [plane(y, (w, h)), plane(u, half), plane(v, half)];
         let planes = [0, 1, 2].map(|i| Plane { data: &data[i], stride: if i == 0 { w } else { half.0 }, size: if i == 0 { (w, h) } else { half } });
         let mut out = vec![0; to.0 * to.1 * 4];
-        Painter::default().paint(&planes, 8, c, to, &mut out);
+        Painter::default().paint(&planes, 8, c, true, to, &mut out);
         out.chunks_exact(4).map(|p| p.try_into().unwrap()).collect()
     }
 
@@ -364,6 +441,40 @@ mod tests {
             for to in [(16, 10), (7, 5), (3, 3), (40, 31), (1, 1)] {
                 for p in paint(16, 10, [&|_, _| yuv[0], &|_, _| yuv[1], &|_, _| yuv[2]], to, TV) {
                     assert!((0..3).all(|i| p[i].abs_diff(want[i]) <= 2) && p[3] == 255, "{yuv:?} {to:?} {p:?}");
+                }
+            }
+        }
+    }
+
+    /// Planes made smaller first and coloured later look like the picture made at once.
+    #[test]
+    fn planes_give_the_same_picture() {
+        let yuv: [Sample; 3] = [&|x, y| (40 + x * 2 + y) as u8, &|x, y| (90 + x * 3 + y) as u8, &|x, y| (160 - x - y * 2) as u8];
+        let (w, h) = (64, 48);
+        let half = (w / 2, h / 2);
+        let made = |size: (usize, usize), f: Sample| (0..size.0 * size.1).map(|i| f(i % size.0, i / size.0)).collect::<Vec<u8>>();
+        let data = [made((w, h), yuv[0]), made(half, yuv[1]), made(half, yuv[2])];
+        let plane = |i: usize| Plane { data: &data[i], stride: if i == 0 { w } else { half.0 }, size: if i == 0 { (w, h) } else { half } };
+        for (to, dense) in [((64, 48), false), ((40, 30), false), ((33, 25), false), ((64, 25), false), ((40, 30), true), ((33, 25), true)] {
+            let p = Planar { size: (to.0 as u32, to.1 as u32), dense, colours: TV };
+            let [even, half] = p.sides();
+            let mut out = vec![0; p.len()];
+            Painter::default().planes(&[plane(0), plane(1), plane(2)], 8, &p, &mut out);
+            if to == (w, h) {
+                assert_eq!(out[..w * h], data[0]);
+            }
+            let (light, colour) = out.split_at(even.0 * even.1);
+            let (u, v) = colour.split_at(colour.len() / 2);
+            let small = [Plane { data: light, stride: even.0, size: even }, Plane { data: u, stride: half.0, size: half }, Plane { data: v, stride: half.0, size: half }];
+            let mut later = vec![0; even.0 * even.1 * 4];
+            Painter::default().paint(&small, 8, TV, false, even, &mut later);
+            let once = paint(w, h, yuv, to, TV);
+            for (i, p) in once.iter().enumerate() {
+                let (x, y) = (i % to.0, i / to.0);
+                // At the edges there is nothing to mix with.
+                if dense || (2..to.0 - 2).contains(&x) && (2..to.1 - 2).contains(&y) {
+                    let q = &later[(y * even.0 + x) * 4..][..3];
+                    assert!((0..3).all(|c| p[c].abs_diff(q[c]) <= if dense { 2 } else { 4 }), "{to:?} {x} {y}: {p:?} {q:?}");
                 }
             }
         }
@@ -389,7 +500,7 @@ mod tests {
             let mut p = Painter::default();
             let planes = [plane(200, 100), plane(100, 50), plane(100, 50)];
             let mut fast = vec![0; to.0 * to.1 * 4];
-            p.paint(&planes, 8, TV, to, &mut fast);
+            p.paint(&planes, 8, TV, true, to, &mut fast);
             let mut plain = fast.clone();
             p.bands[0].go::<false>(&p.axes, &planes, 8, &Matrix::new(TV), to.0, 0..to.1, &mut plain);
             assert!(fast.iter().zip(&plain).all(|(a, b)| a.abs_diff(*b) <= 1), "{to:?}");
@@ -406,10 +517,10 @@ mod tests {
         let mut p = Painter::default();
         for to in [(1920, 1080), (1280, 720), (853, 480), (2560, 1440)] {
             let mut out = vec![0; to.0 * to.1 * 4];
-            p.paint(&planes, 8, TV, to, &mut out);
+            p.paint(&planes, 8, TV, true, to, &mut out);
             let run = |_| {
                 let start = std::time::Instant::now();
-                p.paint(&planes, 8, TV, to, &mut out);
+                p.paint(&planes, 8, TV, true, to, &mut out);
                 start.elapsed()
             };
             // The best run is the one that nothing else disturbed.

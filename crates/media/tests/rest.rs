@@ -34,23 +34,28 @@ fn a_resting_film_costs_nothing() {
         std::thread::sleep(Duration::from_secs(1));
         spent() - before
     };
-    p.set_size((64, 48));
+    p.set_size((64, 48), false);
     until(&p, |s| s.ready == Ready::Enough);
     // It plays for nobody.
     p.set_volume(0.0);
     p.set_speed(0.1);
     p.play();
     until(&p, |s| s.position > 20_000);
-    p.set_size((0, 0));
+    p.set_size((0, 0), false);
     std::thread::sleep(Duration::from_millis(1500));
     let c = cost();
     assert!(c <= 5, "playing for nobody took {c}% of a core");
     // Somebody looked, and paused it long ago.
-    p.set_size((64, 48));
+    p.set_size((64, 48), false);
     let shown = p.status().shown;
     until(&p, |s| s.shown > shown + 1);
     p.pause();
     std::thread::sleep(Duration::from_millis(8500));
     let c = cost();
     assert!(c <= 5, "a paused film took {c}% of a core");
+    // The mouse comes near, and the decoder is back before anybody plays the film.
+    let old = until(&p, |s| s.rests);
+    p.expect();
+    let new = until(&p, |s| s.shown > old.shown);
+    assert_eq!((new.rests, new.position, new.ready), (false, old.position, old.ready));
 }

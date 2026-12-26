@@ -58,18 +58,23 @@ struct Store(Arc<Film>);
 
 impl Screen for Store {
     fn show(&self, picture: rf_media::picture::Picture) {
-        self.0.show(picture.size, Arc::new(Lent(picture)));
+        self.0.show(picture.size, picture.time, picture.due, Arc::new(Lent(Arc::new(picture))));
     }
     fn keep(&self) {
         self.0.keep();
     }
 }
 
-struct Lent(rf_media::picture::Picture);
+struct Lent(Arc<rf_media::picture::Picture>);
 
 impl rf_render::Rows for Lent {
     fn row(&self, x: usize, y: usize, out: &mut [u32]) {
         self.0.row(x, y, out);
+    }
+
+    fn source(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.0.lent()?;
+        Some(self.0.clone())
     }
 }
 
@@ -113,6 +118,8 @@ struct Reel {
     begun: bool,
     /// A script waits for the next picture.
     watched: bool,
+    /// The last picture that a script could hear about, as [`Film::turns`] counts them.
+    heard: u64,
     told: Instant,
     came: (Instant, u64),
     played: Vec<(f64, f64)>,
@@ -129,6 +136,12 @@ struct Reel {
 }
 
 impl Reel {
+    /// Whether a script waits for the next picture and this is another one than the last time.
+    fn turned(&mut self) -> bool {
+        let now = self.show.film.turns();
+        std::mem::replace(&mut self.heard, now) != now && std::mem::take(&mut self.watched)
+    }
+
     fn new(muted: bool) -> Reel {
         let now = Instant::now();
         Reel {
@@ -157,6 +170,7 @@ impl Reel {
             through: false,
             begun: false,
             watched: false,
+            heard: 0,
             told: now,
             came: (now, 0),
             played: vec![],
@@ -646,6 +660,7 @@ impl Page {
     /// Compares what the player says with what it said before.
     pub(super) fn film_news(&mut self, n: NodeId) {
         let (looped, poster) = (self.doc.attr(n, "loop").is_some(), self.doc.attr(n, "poster").is_some());
+        let hidden = self.nest().is_some_and(|n| n.agent.get().is_some_and(|a| a.is_hidden()));
         let Some(r) = self.known_reel(n) else { return };
         if r.player.is_none() || r.error.is_some() {
             return;
@@ -693,8 +708,13 @@ impl Page {
             tell.extend(["timeupdate", "seeked"]);
         }
         let (before, now) = (old.ready, r.last.ready);
-        if s.shown > old.shown && std::mem::take(&mut r.watched) {
-            tell.push("+frame");
+        // One on the screen is told about with the frame that shows it. Out of sight pictures have no pixels, and only the player counts them.
+        if !r.seen {
+            r.show.film.turn(Instant::now(), false);
+            r.heard = r.show.film.turns();
+            if s.shown > old.shown && std::mem::take(&mut r.watched) {
+                tell.push("+frame");
+            }
         }
         if now >= Ready::Now && !std::mem::replace(&mut r.ready, true) {
             tell.push("loadeddata");
@@ -738,13 +758,16 @@ impl Page {
         let poster = uncovered && poster;
         let fresh = r.show.film.is_fresh();
         let seen = r.seen;
+        if hidden {
+            r.show.film.forgive();
+        }
         if fresh {
             r.waiting.get_or_insert_with(Instant::now);
         }
         // Also one that was paused out of sight and plays now, which nobody has painted since.
         if !r.paused && r.waiting.is_some_and(|w| w.elapsed() > UNSEEN) {
             (r.seen, r.waiting) = (false, None);
-            r.player.iter().for_each(|p| p.set_size((0, 0)));
+            r.player.iter().for_each(|p| p.set_size((0, 0), false));
         }
         let ended = s.ended && !old.ended && !r.paused;
         if ended && !looped {
@@ -841,19 +864,34 @@ impl Page {
     }
 
     pub(super) fn films_shown(&self) {
-        self.media.iter().for_each(|m| m.fresh.set(false));
+        // The next picture may be waiting for its frame already.
+        self.media.iter().for_each(|m| m.fresh.set(m.reels.values().any(|r| r.seen && r.show.film.waits())));
+    }
+
+    /// A frame begins, and each film shows in it the picture that is due.
+    pub(super) fn films_turn(&mut self) {
+        let now = Instant::now();
+        let reels = self.media.iter_mut().flat_map(|m| &mut m.reels);
+        let told: Vec<NodeId> = reels.filter(|(_, r)| r.seen).filter_map(|(&n, r)| {
+            r.show.film.turn(now, true);
+            r.turned().then_some(n)
+        }).collect();
+        told.into_iter().for_each(|n| self.tell(n, "+frame"));
     }
 
     /// The page has just been painted: the decoders learn the size their pictures have on the screen.
     pub(super) fn films_painted(&mut self) {
         for r in self.media.iter_mut().flat_map(|m| m.reels.values_mut()) {
-            let size = r.show.film.painted();
+            let (size, direct) = (r.show.film.painted(), r.show.film.direct());
             r.seen = size != (0, 0);
+            if !r.seen {
+                r.show.film.forgive();
+            }
             r.waiting = r.waiting.filter(|_| !r.seen);
             if (r.seen || !r.paused)
                 && let Some(p) = &r.player
             {
-                p.set_size(size);
+                p.set_size(size, direct);
             }
         }
         self.films().into_iter().for_each(|n| self.film_place(n));
@@ -877,6 +915,7 @@ impl Page {
         if !r.player.as_ref()?.lend(want) {
             return None;
         }
+        r.show.film.turn(Instant::now(), r.seen);
         let still = r.show.film.still()?;
         Some((still.smaller(still.level(want.0, want.1)), (size.0 as f32, size.1 as f32), !r.foreign.is_on()))
     }
@@ -921,8 +960,8 @@ impl Page {
             seekable: Some(seekable).filter(|_| known || r.feed.as_ref().is_some_and(|f| f.live().is_some())).into_iter().filter(|r| r.1 > r.0).collect(),
             played: joined(r.played.clone()),
             error: r.error.clone(),
-            frames: (s.shown + s.dropped, s.dropped),
-            shown: seconds(s.drawn),
+            frames: (s.shown + s.dropped, s.dropped + r.show.film.missed().min(s.shown)),
+            shown: seconds(r.show.film.still().filter(|_| r.seen).map_or(s.drawn, |p| p.time)),
         }
     }
 
@@ -1009,7 +1048,7 @@ impl Page {
             let size = ((area.w() * self.ratio) as u32, (area.h() * self.ratio) as u32);
             let r = self.reel(n);
             r.seen = true;
-            r.player.iter().for_each(|p| p.set_size(size));
+            r.player.iter().for_each(|p| p.set_size(size, false));
         }
     }
 
@@ -1022,8 +1061,8 @@ impl Page {
         self.film_look(n, |l| l.plan().at((at.0 - c.0, at.1 - c.1)))?
     }
 
-    /// The mouse moved. Controls come up under it.
-    pub(crate) fn film_pointed(&mut self) {
+    /// Something is under the mouse. Controls come up there. `moved` when the mouse did that, and not the page under it.
+    pub(crate) fn film_pointed(&mut self, moved: bool) {
         if self.media.is_none() {
             return;
         }
@@ -1031,7 +1070,11 @@ impl Page {
         for n in self.films() {
             let here = under == Some(n);
             let part = self.mouse.filter(|_| here).and_then(|at| self.film_part(n, at));
+            // Also under the controls that a page has made itself. Starting a decoder takes longer than a click. A film that comes to
+            // rest is painted once more, which must not wake it.
+            let near = self.mouse.zip(self.window_rect(n)).is_some_and(|((x, y), r)| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1);
             let r = self.reel(n);
+            r.player.iter().filter(|_| moved && near && r.paused).for_each(Player::expect);
             if here {
                 r.until = Some(Instant::now() + LINGER);
             } else if r.until.is_some() && r.hover.is_some() {

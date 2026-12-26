@@ -38,6 +38,8 @@ struct State {
     /// Pictures and sound.
     lanes: [Lane; 2],
     size: (u32, u32),
+    /// Whether pictures are wanted as planes.
+    planes: bool,
     /// The film's clock when it was last heard of.
     now: Micros,
     /// Slots that nobody reads.
@@ -123,7 +125,7 @@ fn run() -> io::Result<()> {
                 }
                 s.now = from;
             }
-            Ask::Size(w, h) => s.size = (w, h),
+            Ask::Size(w, h, planes) => (s.size, s.planes) = ((w, h), planes),
             Ask::Free(slot, now) => {
                 s.now = now;
                 if !s.free.contains(&slot) && (slot as usize) < SLOTS {
@@ -214,6 +216,8 @@ fn decode(shared: &Shared, lib: &Arc<Ffmpeg>, lane: usize, mut each: impl FnMut(
 
 /// Times come from files in various units, so they can be off by this much.
 const ROUNDING: Micros = 100;
+/// Up to here nobody notices that a picture comes after its sound.
+const LATE: Micros = 45_000;
 
 fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
     let mut slots: [Option<Mapped>; SLOTS] = Default::default();
@@ -226,10 +230,11 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
                 continue;
             }
             let mut s = shared.lock();
-            // A computer that can't keep up shows fewer pictures, but those at the right time. Some are shown in any case.
+            // A computer that can't keep up shows fewer pictures, but those at the right time. Painting is the smaller part of the
+            // work, so leaving out more of them would not help.
             let late = s.now - time;
             f.hurry(late > 100_000);
-            if late > length.max(10_000) && last.elapsed() < Duration::from_millis(200) {
+            if late > LATE && last.elapsed() < Duration::from_millis(33) {
                 drop(s);
                 shared.answer(Answer::Late { turn });
                 continue;
@@ -244,9 +249,10 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
                 }
                 s = shared.moved.wait(s).unwrap();
             };
-            let (full, mut size) = (f.size(), s.size);
+            let (full, mut size, wanted) = (f.size(), s.size, s.planes);
             drop(s);
             let Some(slot) = slot else { return };
+            let mut planes = None;
             if size.0 > 0 && size.1 > 0 {
                 let len = size.0 as usize * size.1 as usize * 4 + 64;
                 let place = &mut slots[slot as usize];
@@ -254,11 +260,17 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
                     *place = None;
                     *place = if len as u64 <= SLOT { Mapped::new(file, slot as u64 * SLOT, len, true).ok() } else { None };
                 }
-                if place.as_mut().is_none_or(|p| f.scale(size, p.bytes()).is_err()) {
-                    size = (0, 0);
+                match place {
+                    Some(p) => {
+                        planes = if wanted { f.leave(size, p.bytes()) } else { None };
+                        if planes.is_none() && f.scale(size, p.bytes()).is_err() {
+                            size = (0, 0);
+                        }
+                    }
+                    None => size = (0, 0),
                 }
             }
-            shared.answer(Answer::Picture { turn, time, slot, size, full });
+            shared.answer(Answer::Picture { turn, time, slot, size, full, planes });
         }
     })
 }
