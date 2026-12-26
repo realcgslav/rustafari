@@ -101,6 +101,11 @@ keywords! {
     TextOrientation { Mixed = "mixed", Upright = "upright", Sideways = "sideways" }
     LineCap { Butt = "butt", Round = "round", Square = "square" }
     LineJoin { Miter = "miter", Round = "round", Bevel = "bevel" }
+    // What of a shape answers the pointer. Boxes know only `none` and the rest.
+    Pointing {
+        Auto = "auto", None = "none", Bounds = "bounding-box", VisiblePainted = "visiblepainted", VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
+        Painted = "painted", Fill = "fill", Stroke = "stroke", All = "all",
+    }
     TextAnchor { Start = "start", Middle = "middle", End = "end" }
     // Jak warstwa maski łączy się z warstwami pod nią.
     Composite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" }
@@ -680,7 +685,7 @@ properties! { Style, LONGHANDS
         overflow_wrap: OverflowWrap = OverflowWrap::Normal, "overflow-wrap";
         visible: bool = true, "visibility";
         cursor: Cursor = Cursor::Auto, "cursor";
-        pointer_events: bool = true, "pointer-events";
+        pointer_events: Pointing = Pointing::Auto, "pointer-events";
         selectable: bool = true, "user-select";
         accent: Option<Color> = None, "accent-color";
         list_style_type: ListStyle = ListStyle::Disc, "list-style-type";
@@ -1868,7 +1873,7 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 Cursor::Default
             })));
         }
-        "pointer-events" => set!(pointer_events = c.ident().map(|i| i != "none")),
+        "pointer-events" => set!(pointer_events = kw!(Pointing, c)),
         "user-select" => set!(selectable = c.ident().map(|i| i != "none")),
         "accent-color" => set!(accent = if c.keyword("auto") { Some(None) } else { color::parse(c).map(|p| Some(p.resolve(s.color))) }),
         "appearance" => set!(native = c.ident().map(|i| i != "none")),

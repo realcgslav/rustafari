@@ -1,6 +1,7 @@
 //! Jedna otwarta strona.
 
 pub(crate) mod controls;
+mod drawing;
 mod frames;
 mod lent;
 mod live;
@@ -156,6 +157,11 @@ pub struct Page {
     sources: Vec<(String, String)>,
     /// Rysunki z elementów `<svg>` strony i rozmiary, dla których powstały.
     drawings: HashMap<NodeId, (Rc<Scene>, (f32, f32), Rc<Style>)>,
+    pointed: Option<drawing::Pointed>,
+    /// Drawings that changed when a script wanted only a place. They are drawn when somebody looks, once for all such changes.
+    undrawn: HashSet<NodeId>,
+    /// Whether the layout is only for an answer to a script.
+    asking: bool,
     /// Systemowe fonty razem z fontami tej strony.
     pub(crate) fonts: Option<Rc<Fonts>>,
     waiting: usize,
@@ -354,7 +360,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, buttons: 0.0, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, buttons: 0.0, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false, pointed: None, undrawn: HashSet::new(), asking: false }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -838,7 +844,7 @@ impl Page {
     /// After a change of width the page scrolls to what was at the top of the window, unless something else is being held.
     fn keep_place(&mut self) {
         if self.scroll.1 > 0.0 && self.top.is_none() {
-            let top = self.node_at((self.size.0 / 2.0, 4.0));
+            let top = self.boxed_at((self.size.0 / 2.0, 4.0));
             let at = |n: NodeId| self.rect(n).map(|(r, _)| Hold { node: n, text: None, part: (self.scroll.1 - r.y0) / r.h().max(1.0), y: 0.0 });
             self.top = top.and_then(at);
         }
@@ -849,7 +855,7 @@ impl Page {
         let line = at.1 + self.scroll.1;
         let hold = |node, text, (top, tall): (f32, f32)| Hold { node, text, part: (line - top) / tall.max(1.0), y };
         let word = self.pos_at(at).and_then(|p| self.row_of(p).filter(|r| (r.0 - 4.0..r.0 + r.1 + 4.0).contains(&line)).map(|r| hold(p.node, Some(p), r)));
-        self.top = word.or_else(|| self.node_at(at).and_then(|n| self.rect(n).map(|(r, _)| hold(n, None, (r.y0, r.h())))));
+        self.top = word.or_else(|| self.boxed_at(at).and_then(|n| self.rect(n).map(|(r, _)| hold(n, None, (r.y0, r.h())))));
     }
 
     /// Where the page would be scrolled for the picture under the loupe, and the point of the window the fingers are really over.
@@ -892,7 +898,7 @@ impl Page {
 
     /// Czy przed malowaniem trzeba coś przeliczyć, tu albo w widocznej ramce.
     pub fn outdated(&self) -> bool {
-        self.behind() || self.painted() || self.kids_behind() || self.any_kid(Page::painted)
+        self.behind() || self.painted() || !self.undrawn.is_empty() || self.kids_behind() || self.any_kid(Page::painted)
     }
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
@@ -962,11 +968,11 @@ impl Page {
         let shown = self.live.is_some() && !self.nested();
         let broad = self.dirty || self.resheet || self.reflow || self.live.as_ref().is_some_and(|l| l.sheets);
         if shown && broad {
-            self.complete(fonts, loader);
+            self.complete_ready(fonts, loader);
         }
         self.prepare();
         if shown && !broad && self.restyle.iter().flat_map(|&n| self.doc.descendants(n)).nth(MANY).is_some() {
-            self.complete(fonts, loader);
+            self.complete_ready(fonts, loader);
         }
         let making = self.early == Early::Making;
         let marks = self.reveal.is_some() || self.marked.chosen.is_some() || self.marked.fresh || self.behind();
@@ -1103,6 +1109,7 @@ impl Page {
         self.clock.moving.clear();
         self.motion.borrow_mut().begin(self.dirty || measures);
         let mut drawings = std::mem::take(&mut self.drawings);
+        let mut undrawn = std::mem::take(&mut self.undrawn);
         let mut known = std::mem::take(&mut self.known);
         if self.dirty || measures {
             drawings.clear();
@@ -1169,14 +1176,7 @@ impl Page {
             size.inspect(|&size| note(n, size)).map(|(w, h)| Natural::fixed(w, h))
         };
         // Obraz użyty w `<svg>` jest częścią sceny, więc po pobraniu trzeba ją złożyć od nowa.
-        let inner = |src: &str| {
-            let u = self.resolve(src)?;
-            ground(src).or_else(|| {
-                // Scena powstaje razem z całym układem, więc wystarczy oznaczyć dokument.
-                assumed.borrow_mut().entry(u.to_string()).or_default().insert(NodeId::ROOT, Default::default());
-                None
-            })
-        };
+        let inner = |src: &str| self.inner_picture(src, fonts, bare, &asks, &assumed);
         let sprites = |src: &str| self.sprite(src, &asks);
         let outline = |n: Option<NodeId>, s: &Style, b: &rf_layout::Outlined| {
             if let (Some(n), Some(Outside::Image(Image::Url(u)))) = (n, s.rare.shape_outside.as_deref()) {
@@ -1248,8 +1248,15 @@ impl Page {
             for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
                 let Some(n) = b.node.filter(|&n| doc.ns(n) == Some(Ns::Svg)) else { continue };
                 let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
-                let changed = above.contains(&n) || touched.contains(&n) || std::iter::once(n).chain(doc.flat_ancestors(n)).any(|p| deep.contains(&p));
+                let changed = undrawn.contains(&n) || above.contains(&n) || touched.contains(&n) || std::iter::once(n).chain(doc.flat_ancestors(n)).any(|p| deep.contains(&p));
                 if changed || drawings.get(&n).is_none_or(|d| d.1 != size || !Rc::ptr_eq(&d.2, &b.style) && d.2 != b.style) {
+                    // Where something moves, the old styles are known only now.
+                    if self.asking && !self.motion.borrow().watches(|m| self.drawing_of(m) == Some(n)) {
+                        undrawn.insert(n);
+                        kept = kept.filter(|_| drawings.get(&n).is_some_and(|d| d.1 == size));
+                        continue;
+                    }
+                    undrawn.remove(&n);
                     let new = Rc::new(svg.scene(n, &b.style, size));
                     match (drawings.insert(n, (new.clone(), size, b.style.clone())), &mut kept) {
                         (Some(old), Some(list)) if old.1 == size => list.redraw(&old.0, &new),
@@ -1276,7 +1283,7 @@ impl Page {
         cascade.forget();
         self.containers = cascade.containers.clone();
         (self.view, self.cascade, self.assumed, self.known) = (view, Some(cascade), assumed.into_inner(), known);
-        self.drawings = drawings;
+        (self.drawings, self.undrawn) = (drawings, undrawn);
         if !settled {
             self.grounds.clear();
         }
@@ -1311,6 +1318,12 @@ impl Page {
     /// Makes the paint commands, unless they are there. Every frame and every search under the mouse starts here, while scripts
     /// that only ask for positions never pay for it.
     pub(crate) fn complete(&mut self, fonts: &Fonts, loader: Option<&Loader>) {
+        self.draw_late(fonts, loader);
+        self.complete_ready(fonts, loader);
+    }
+
+    /// The same with the drawings as they were, for a look at the page while it is laid out again.
+    fn complete_ready(&mut self, fonts: &Fonts, loader: Option<&Loader>) {
         let window = Rect::new(self.scroll.0, self.scroll.1, self.size.0, self.size.1);
         // While the page is being laid out, its cascade is away and only what is ready can be shown.
         if self.cascade.is_none() || self.view.as_ref().is_none_or(|v| v.1.covers(&window)) {
@@ -1358,6 +1371,15 @@ impl Page {
             let loader = self.nest().map(|n| n.loader.clone());
             self.complete(&fonts, loader.as_ref());
         }
+    }
+
+    /// A picture used in an `<svg>`. The scene is made again when it comes, together with a layout, so a mark on the document is enough.
+    fn inner_picture(&self, src: &str, fonts: &Fonts, bare: bool, asks: &Asks, assumed: &RefCell<HashMap<String, HashMap<NodeId, (f32, f32)>>>) -> Option<Picture> {
+        let u = self.resolve(src)?;
+        self.ground(src, fonts, bare, asks).or_else(|| {
+            assumed.borrow_mut().entry(u.to_string()).or_default().insert(NodeId::ROOT, Default::default());
+            None
+        })
     }
 
     /// A picture of the page. The missing ones are noted down.

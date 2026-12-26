@@ -365,6 +365,22 @@ pub trait Host {
     /// Whether the box of the element cuts what sticks out of it.
     fn cuts(&mut self, n: NodeId) -> bool;
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId>;
+    /// The same with the parts of the same drawing below it.
+    fn nodes_at(&mut self, at: (f32, f32)) -> Vec<NodeId> {
+        self.node_at(at).into_iter().collect()
+    }
+    /// A part of an `<svg>` or the whole: its box in its own units, and the way from them to the nearest `<svg>` and to the window.
+    fn place_in_drawing(&mut self, _: NodeId) -> Option<([f32; 4], [[f32; 6]; 2])> {
+        None
+    }
+    /// The letters of a text in a drawing: x, the line, the width, the top, the height, and whether it is the second half of one.
+    fn letters(&mut self, _: NodeId) -> Vec<[f32; 6]> {
+        vec![]
+    }
+    /// Whether a point is in the fill or on the stroke of a shape in a drawing.
+    fn touches(&mut self, _: NodeId, _at: (f32, f32), _stroke: bool) -> bool {
+        false
+    }
     /// Where the caret stands in a place of the document: x, y and height in the window.
     fn caret_box(&mut self, _place: (NodeId, usize)) -> Option<[f32; 3]> {
         None

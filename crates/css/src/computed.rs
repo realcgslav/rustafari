@@ -335,7 +335,7 @@ impl Style {
             "tab-size" => if s.rare.tab_size.1 { px(s.rare.tab_size.0) } else { number(s.rare.tab_size.0) },
             "visibility" => kw(s.visible, "visible", if s.folded { "collapse" } else { "hidden" }),
             "cursor" => word(Cursor::TABLE, s.cursor),
-            "pointer-events" => kw(s.pointer_events, "auto", "none"),
+            "pointer-events" => word(Pointing::TABLE, s.pointer_events),
             "user-select" | "-webkit-user-select" => kw(s.selectable, "auto", "none"),
             "image-rendering" => word(Rendering::TABLE, s.rare.rendering),
             "caret-color" => color(s.rare.caret_color),

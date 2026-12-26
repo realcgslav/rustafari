@@ -5,7 +5,8 @@ use crate::{
     shape::Rect,
     space::Plane,
 };
-use rf_layout::{Frag, Id, Tree};
+use rf_css::style::Pointing;
+use rf_layout::{Frag, Id, Kind, Tree};
 
 /// Pudełko lub wiersze, które mogą złapać wskaźnik, w kolejności malowania.
 #[derive(Clone, Copy, Debug)]
@@ -31,10 +32,17 @@ pub struct Hit {
 impl List {
     /// `at` to punkt okna, a `scroll` przewinięcie strony. Wcześniej trzeba wywołać `settle`.
     pub fn hit(&self, tree: &Tree, at: (f32, f32), scroll: (f32, f32)) -> Option<Hit> {
-        self.hit_in(tree, 0..self.targets.len(), (at.0 + scroll.0, at.1 + scroll.1), at)
+        self.hit_all(tree, at, scroll).0
     }
 
-    fn hit_in(&self, tree: &Tree, range: std::ops::Range<usize>, p: (f32, f32), screen: (f32, f32)) -> Option<Hit> {
+    /// The same with the pictures above it that let the pointer through.
+    pub fn hit_all(&self, tree: &Tree, at: (f32, f32), scroll: (f32, f32)) -> (Option<Hit>, Vec<Hit>) {
+        let mut veils = vec![];
+        let hit = self.hit_in(tree, 0..self.targets.len(), (at.0 + scroll.0, at.1 + scroll.1), at, &mut veils);
+        (hit, veils)
+    }
+
+    fn hit_in(&self, tree: &Tree, range: std::ops::Range<usize>, p: (f32, f32), screen: (f32, f32), veils: &mut Vec<Hit>) -> Option<Hit> {
         let mut best = None;
         let mut i = range.start;
         while i < range.end {
@@ -51,8 +59,15 @@ impl List {
                         Some(pieces) => pieces.iter().any(|p| part_of(b, p).holds(at)),
                         None => Rect::new(b.x, b.y, b.w, b.h).holds(at),
                     };
-                    if b.seen() && b.style.pointer_events && inside() && self.uncovered(clip, p) {
-                        best = Some(Hit { id: id as Id, lines: None, at, clip });
+                    let through = b.style.pointer_events == Pointing::None;
+                    if (b.seen() && !through || through && b.kind == Kind::Replaced) && inside() && self.uncovered(clip, p) {
+                        let hit = Hit { id: id as Id, lines: None, at, clip };
+                        if through {
+                            veils.push(hit);
+                        } else {
+                            veils.clear();
+                            best = Some(hit);
+                        }
                     }
                 }
                 Target::Lines { id, clip } => {
@@ -67,10 +82,11 @@ impl List {
                     // Kawałki w przyklejonym elemencie śródliniowym mają osobne wpisy, przesunięte razem z nim.
                     let own = self.stuck.values().any(|c| *c == clip);
                     let found = found.filter(|o| self.stuck.get(o).map_or(!own, |c| *c == clip));
-                    let shown = |o: &Id| tree.boxes[*o].seen() && tree.boxes[*o].style.pointer_events;
+                    let shown = |o: &Id| tree.boxes[*o].seen() && tree.boxes[*o].style.pointer_events != Pointing::None;
                     if let Some(owner) = found.filter(shown).last()
                         && self.uncovered(clip, p)
                     {
+                        veils.clear();
                         best = Some(Hit { id: owner, lines: Some(id as Id), at, clip });
                     }
                 }
@@ -82,7 +98,7 @@ impl List {
                         let t = self.clips[item.clip as usize].total;
                         let base = if *fixed { (screen.0 - t.0, screen.1 - t.1) } else { local(item.clip) };
                         let inside = if *matrix == Plane::IDENTITY { Some(base) } else { matrix.invert().and_then(|m| m.apply(base)) };
-                        best = inside.and_then(|q| self.hit_in(tree, i..end as usize, q, screen)).or(best);
+                        best = inside.and_then(|q| self.hit_in(tree, i..end as usize, q, screen, veils)).or(best);
                     }
                     i = end as usize;
                 }

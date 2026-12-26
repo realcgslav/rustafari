@@ -591,6 +591,57 @@ mod tests {
         assert_eq!(p.selected_text(), "zaż");
     }
 
+    /// The numbers are those of Chromium, or follow from the page. What isn't drawn has an empty box in the corner, as the specification says.
+    #[test]
+    fn parts_of_a_drawing_have_places() {
+        const PAGE: &str = "<!doctype html><style>body { margin: 0 } svg { display: block } .in { cursor: help } #under:hover { fill: red }</style>
+            <div style='transform: translate(10px, 4px); width: 300px'><svg id=s width=300 height=200 viewBox='0 0 150 100' style='border: 1px solid'>
+            <g id=g transform='translate(5 30)'><rect id=turned width=10 height=10 transform='rotate(45)'/><circle id=c cx=30 cy=5 r=5 stroke=red stroke-width=4 /></g>
+            <rect id=empty x=3 y=4 width=0 height=7 /><ellipse id=round cx=9 cy=9 rx=-5 ry=2 /><g id=none display=none><rect id=lost width=5 height=6 /></g><defs><g id=kept><rect x=1 y=1 width=6 height=6 /></g></defs><use id=u href='#kept' x=60 y=60 />
+            <svg id=inner x=10 y=5 width=20 height=20 viewBox='0 0 10 10'><rect id=deep x=1 y=1 width=8 height=8 /></svg><text id=t x=100 y=50>ab  <tspan id=part>\u{1F980}d</tspan> </text></svg></div>
+            <div id=under style='height: 50px'></div>
+            <svg id=over width=300 height=50 style='margin-top: -50px; pointer-events: none'><path id=way d='M0 0h30v30h-30zM10 10v10h10v-10z' pointer-events=auto class=in /><path id=line d='M50 10h50' fill=none stroke=black stroke-width=6 pointer-events=auto />
+            <g clip-path='inset(0 0 0 20px)' pointer-events=all><rect id=cut x=200 width=40 height=20 fill=none /></g></svg><script>
+            const $ = id => document.getElementById(id), list = (...v) => v.map(v => +v.toFixed(2)).join(' ');
+            const box = id => { const b = $(id).getBBox(); return list(b.x, b.y, b.width, b.height) }, rect = id => { const b = $(id).getBoundingClientRect(); return list(b.x, b.y, b.width, b.height) };
+            const way = m => list(m.a, m.b, m.c, m.d, m.e, m.f), at = (x, y) => document.elementFromPoint(x, y)?.id;</script>";
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted(PAGE, &loader);
+        p.run(SIZE, &fonts, &loader);
+        let mut ask = |q: &str| p.eval(q).unwrap_or_else(|e| format!("{q}: {e}"));
+        for (question, answer) in [
+            ("box('turned')", "0 0 10 10"),
+            ("box('g')", "-7.07 0 42.07 14.14"),
+            ("box('c')", "25 0 10 10"),
+            ("rect('c')", "71 65 20 20"),
+            ("box('empty') + '; ' + rect('empty')", "0 0 0 0; 17 13 0 14"),
+            ("box('round')", "7 7 4 4"),
+            ("box('none') + '; ' + box('lost') + '; ' + rect('none')", "0 0 0 0; 0 0 5 6; 0 0 0 0"),
+            ("box('kept') + '; ' + $('kept').getClientRects().length", "1 1 6 6; 0"),
+            ("box('u')", "61 61 6 6"),
+            ("box('deep') + '; ' + way($('deep').getCTM()) + '; ' + way($('deep').getScreenCTM())", "1 1 8 8; 2 0 0 2 10 5; 4 0 0 4 31 15"),
+            ("way($('inner').getCTM())", "4 0 0 4 20 10"),
+            ("way($('g').getScreenCTM())", "2 0 0 2 21 65"),
+            // The space before the part belongs to the text, and the one at the end to nobody.
+            ("[$('t').getNumberOfChars(), $('part').getNumberOfChars(), $('part').getSubStringLength(1, 1)].join()", "6,3,0"),
+            ("$('t').getSubStringLength(0, 3) + $('part').getComputedTextLength() == $('t').getComputedTextLength()", "true"),
+            ("$('part').getStartPositionOfChar(0).x == 100 + $('t').getSubStringLength(0, 3) && $('t').getEndPositionOfChar(5).x == 100 + $('t').getComputedTextLength()", "true"),
+            ("try { $('part').getExtentOfChar(3) } catch (e) { e.name }", "IndexSizeError"),
+            ("const e = $('t').getExtentOfChar(1); $('t').getCharNumAtPosition({ x: e.x + 1, y: e.y + 1 })", "1"),
+            ("$('t').firstChild.data = 'abc'; $('t').getNumberOfChars()", "6"),
+            // Where nothing answers, what lies under the drawing does.
+            ("[at(5, 215), at(15, 218), at(70, 213), at(70, 230), at(210, 210), at(230, 210), at(15, 100)].join()", "way,under,line,under,under,cut,s"),
+            ("[$('way').isPointInFill({ x: 15, y: 15 }), $('way').isPointInStroke({ x: 0, y: 5 }), $('line').isPointInStroke(new DOMPoint(60, 12))].join()", "false,false,true"),
+            ("document.elementsFromPoint(85, 75).map(e => e.id || e.localName).join()", "c,s,div,body,html"),
+        ] {
+            assert_eq!(ask(question), answer, "{question}");
+        }
+        p.moved(Some((5.0, 215.0)));
+        assert_eq!((p.cursor(), p.eval("document.querySelector('path:hover')?.id").unwrap()), (rf_css::style::Cursor::Help, "way".into()));
+        p.moved(Some((15.0, 218.0)));
+        assert_eq!((p.cursor(), p.eval("document.querySelector('#under:hover') != null").unwrap()), (rf_css::style::Cursor::Default, "true".into()));
+    }
+
     /// Whatever scripts and the reader do to a page between two layouts, nothing may look for a box or a letter of the old one.
     /// `FROM` and `SEEDS` choose the seeds.
     #[test]
@@ -605,12 +656,12 @@ mod tests {
                 e.className = any(['', 's', 'k', 'f', 'h', 'c', 't', 'g', 'w', 'n', 's c']); if (e.localName == 'a') e.href = '#' + next(9);
                 if (e.localName == 'input') { e.type = any(['text', 'password', 'range', 'checkbox', 'number', 'text']); e.value = words() } else if (e.localName == 'iframe') e.srcdoc = any(['<p>in', '<input autofocus>abc', '<script>parent.kept.push(document.body)<\/script><p>q']);
                 else if (e.localName == 'img') { e.loading = any(['lazy', 'eager']); e.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=='; }
-                else if (e.localName == 'select') e.innerHTML = '<option>a<option>b'; else if (!next(3)) e.innerHTML = '<p>one <b>two</b></p><div><i>three</i></div>'.repeat(1 + next(12)); else e.textContent = words();
+                else if (e.localName == 'select') e.innerHTML = '<option>a<option>b'; else if (e.localName == 'svg') e.innerHTML = '<g transform=scale(2)><rect width=30 height=9 /><text y=20>' + words() + '</text></g><use href=#3 />'; else if (!next(3)) e.innerHTML = '<p>one <b>two</b></p><div><i>three</i></div>'.repeat(1 + next(12)); else e.textContent = words();
                 if (!next(6)) e.contentEditable = true; if (!next(6)) e.tabIndex = 0; if (!next(9)) e.autofocus = true; if (!next(6)) e.id = next(9); return e };
             const at = n => [n, next((n.data ?? n.childNodes).length + 1)];
             const deep = () => { let n = any(all()); while (n.firstChild && next(4)) n = any([...n.childNodes]); return n };
-            const ask = n => [() => n.getBoundingClientRect().y, () => n.offsetTop, () => n.offsetParent, () => n.getClientRects().length, () => getComputedStyle(n).width, () => getComputedStyle(n).color, () => n.scrollHeight, () => n.innerText, () => document.elementFromPoint(next(300), next(200)),
-                () => { const r = new Range(); r.setStart(...at(deep())); return r.getBoundingClientRect().x }, () => document.caretRangeFromPoint?.(next(300), next(200)), () => getSelection().toString(), () => n.checkVisibility()][next(13)]();
+            const ask = n => [() => n.getBoundingClientRect().y, () => n.offsetTop, () => n.offsetParent, () => n.getClientRects().length, () => getComputedStyle(n).width, () => getComputedStyle(n).color, () => n.scrollHeight, () => n.innerText, () => document.elementFromPoint(next(300), next(200)), () => any([...document.querySelectorAll('svg *')])?.getBBox(), () => any([...document.querySelectorAll('text')])?.getComputedTextLength(),
+                () => { const r = new Range(); r.setStart(...at(deep())); return r.getBoundingClientRect().x }, () => document.caretRangeFromPoint?.(next(300), next(200)), () => getSelection().toString(), () => n.checkVisibility()][next(15)]();
             const change = () => { const n = any(all()), m = any(all()), top = n == document.body;
                 [() => n.append(make()), () => n.append(make()), () => n.prepend(make()), () => !top && n.before(make()), () => !top && n.remove(), () => !top && n.replaceWith(make()), () => { if (!next(20)) document.body.innerHTML = words() }, () => { kept.push(n) }, () => { kept = [] },
                  () => n.className = any(['', 's', 'k', 'f', 'h', 'c', 't', 'n', 'n z', 'z']), () => { const t = deep(); if (t.data !== undefined) t.data = words() }, () => { const t = deep(); if (t.data !== undefined) t.splitText(next(t.length + 1)) }, () => n.normalize(),

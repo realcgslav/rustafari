@@ -15,7 +15,7 @@ use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind, Tree};
 use rf_net::{Credentials, Request, Url};
-use rf_render::{List, Picture, Surface, css_transform};
+use rf_render::{List, Matrix, Picture, Surface, css_transform};
 use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Order, Reply, Runtime, Socket, Travel, enter_window, forget_tab, window_moved, window_name};
 use rf_text::Fonts;
 use std::{
@@ -540,7 +540,9 @@ impl Page {
         if (self.behind() || size != self.size || self.reveal.is_some())
             && let Some(fonts) = self.fonts.clone()
         {
+            self.asking = true;
             self.relayout(size, &fonts, Some(&loader));
+            self.asking = false;
         }
     }
 
@@ -678,6 +680,7 @@ impl Page {
         let keep = |n: Option<NodeId>| n.filter(alive);
         self.offsets.retain(|n, _| alive(n));
         self.drawings.retain(|n, _| alive(n));
+        self.undrawn.retain(alive);
         self.known.retain(|n, _| alive(n));
         self.places.retain(|n, _| alive(n));
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
@@ -737,7 +740,7 @@ impl Page {
         self.live.as_mut().expect("tylko strona ze skryptami").boxes.insert(boxes)
     }
 
-    fn box_id(&mut self, n: NodeId) -> Option<Id> {
+    pub(super) fn box_id(&mut self, n: NodeId) -> Option<Id> {
         // A page without scripts asks only for the style of selected text, so it keeps no table.
         if self.live.is_none() {
             return self.view.as_ref()?.0.box_of(n);
@@ -754,7 +757,7 @@ impl Page {
     }
 
     /// The computed style for a question about the property `name`, and whether it was worked out without a layout.
-    fn style_for(&mut self, n: NodeId, name: &str) -> Option<(Rc<Style>, bool)> {
+    pub(crate) fn style_for(&mut self, n: NodeId, name: &str) -> Option<(Rc<Style>, bool)> {
         let early = if self.behind() && !USED.contains(&name) { self.style_now(n).filter(|s| !needs_layout(name, s)) } else { None };
         if let Some(s) = early {
             return Some((s, true));
@@ -934,12 +937,10 @@ impl Page {
 
     /// Prostokąty elementu w oknie, po przekształceniach i przewinięciach.
     fn parts(&mut self, n: NodeId) -> Vec<[f32; 4]> {
+        if self.drawing_of(n).is_some() {
+            return self.place_in_drawing(n).filter(|p| p.0.shown).map(|(p, m)| Page::turned(&p.area, &m)).into_iter().collect();
+        }
         let Some(id) = self.box_id(n) else { return vec![] };
-        let up: Vec<Id> = {
-            let path: Vec<NodeId> = [n].into_iter().chain(self.doc.flat_ancestors(n)).collect();
-            let boxes = self.boxes();
-            path.iter().filter_map(|n| boxes.get(n).copied()).collect()
-        };
         let Some((tree, list)) = &self.view else { return vec![] };
         let b = &tree.boxes[id];
         let mut holder = id;
@@ -971,30 +972,26 @@ impl Page {
             let whole = || vec![[b.x, b.y, b.w, b.h]];
             (tree.pieces.get(&id).map_or_else(whole, |p| p.iter().map(|p| [b.x + p.x, b.y + p.y, p.w, p.h]).collect()), list.clip_of(tree, id))
         };
-        let moves: Vec<_> = up
-            .iter()
-            .filter_map(|&i| {
-                let b = &tree.boxes[i];
-                css_transform(tree, i, &rf_render::Rect::new(b.x, b.y, b.w, b.h)).filter(|_| b.kind != Kind::Inline)
-            })
-            .collect();
-        let t = list.clips[clip as usize].total;
+        let Some(m) = self.outward(n, holder, Some(clip)) else { return vec![] };
+        // Without a transform the size stays exactly what the layout says.
+        let moved = |[x, y, w, h]: [f32; 4]| if m[..4] == [1.0, 0.0, 0.0, 1.0] { [x + m[4], y + m[5], w, h] } else { Page::turned(&rf_render::Rect::new(x, y, w, h), &m) };
+        rects.into_iter().map(moved).collect()
+    }
+
+    /// The way from the layout to the window for an element whose content is held by the box `holder`: transforms of everything
+    /// around it, then scrolling.
+    pub(super) fn outward(&self, n: NodeId, holder: Id, clip: Option<u32>) -> Option<Matrix> {
+        let (tree, list) = self.view.as_ref()?;
+        let around = [n].into_iter().chain(self.doc.flat_ancestors(n)).filter_map(|n| self.known_box(n));
+        let moves = around.filter_map(|i| {
+            let b = &tree.boxes[i];
+            css_transform(tree, i, &rf_render::Rect::new(b.x, b.y, b.w, b.h)).filter(|_| b.kind != Kind::Inline)
+        });
+        let m = moves.fold(rf_render::IDENTITY, |m, t| rf_render::mul(&t, &m));
+        let t = list.clips[clip.unwrap_or_else(|| list.clip_of(tree, holder)) as usize].total;
         let (by, still) = list.carried(tree, holder);
         let page = if still { (0.0, 0.0) } else { self.scroll };
-        let (dx, dy) = (t.0 + by.0 - page.0, t.1 + by.1 - page.1);
-        rects
-            .into_iter()
-            .map(|r| {
-                let [x, y, w, h] = moves.iter().fold(r, |[x, y, w, h], m| {
-                    let at = |x: f32, y: f32| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
-                    let p = [at(x, y), at(x + w, y), at(x, y + h), at(x + w, y + h)];
-                    let min = p.iter().fold((f32::MAX, f32::MAX), |a, p| (a.0.min(p.0), a.1.min(p.1)));
-                    let max = p.iter().fold((f32::MIN, f32::MIN), |a, p| (a.0.max(p.0), a.1.max(p.1)));
-                    [min.0, min.1, max.0 - min.0, max.1 - min.1]
-                });
-                [x + dx, y + dy, w, h]
-            })
-            .collect()
+        Some(rf_render::mul(&[1.0, 0.0, 0.0, 1.0, t.0 + by.0 - page.0, t.1 + by.1 - page.1], &m))
     }
 
     /// Dolny prawy róg treści pudełka, które się nie przewija, względem wnętrza obramowania.
@@ -1325,6 +1322,22 @@ impl Host for Stage {
     fn node_at(&mut self, at: (f32, f32)) -> Option<NodeId> {
         self.0.fresh();
         self.0.node_at(at)
+    }
+    fn nodes_at(&mut self, at: (f32, f32)) -> Vec<NodeId> {
+        self.0.fresh();
+        self.0.nodes_at(at, false)
+    }
+    fn place_in_drawing(&mut self, n: NodeId) -> Option<([f32; 4], [Matrix; 2])> {
+        self.0.fresh();
+        self.0.place_in_drawing(n).map(|(p, m)| ([p.area.x0, p.area.y0, p.area.w(), p.area.h()], [p.near, m]))
+    }
+    fn letters(&mut self, n: NodeId) -> Vec<[f32; 6]> {
+        self.0.fresh();
+        self.0.letters(n).iter().map(|l| [l.x, l.y, l.width, l.top, l.height, l.half as u8 as f32]).collect()
+    }
+    fn touches(&mut self, n: NodeId, at: (f32, f32), stroke: bool) -> bool {
+        self.0.fresh();
+        self.0.touches(n, at, stroke)
     }
     fn caret_box(&mut self, place: (NodeId, usize)) -> Option<[f32; 3]> {
         self.0.fresh();

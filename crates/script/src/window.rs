@@ -824,12 +824,16 @@ fn unsaved(vm: &mut Vm, _: Args) -> R {
     world(vm).unsaved.set(true);
     Ok(Value::UNDEFINED)
 }
-/// Rozmiar pudełka: treść, obramowanie i położenie treści. Dla SVG obrys.
+/// The size of a box: its content, its border and the place of the content. A part of a drawing has only the size of its shape.
 fn sizes(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let Some(n) = as_node(vm, a.at(vm, 0)).filter(|&n| w.doc(|d| d.is_connected(n))) else { return Ok(Value::NULL) };
     crate::save_sheets(vm)?;
-    let Some(m) = w.host.borrow_mut().metrics(n) else { return Ok(Value::NULL) };
+    let Some(m) = w.host.borrow_mut().metrics(n) else {
+        let place = w.host.borrow_mut().place_in_drawing(n);
+        let all = |[_, _, w, h]: [f32; 4]| [w, h, w, h, 0.0, 0.0].map(|v| Value::num(v as f64)).to_vec();
+        return Ok(place.map_or(Value::NULL, |p| vm.array(all(p.0)).into()));
+    };
     let (p, b) = (m.padding, m.border);
     let all = if m.inline { [0.0; 6] } else { [m.rect[2] - b[1] - b[3] - p[1] - p[3], m.rect[3] - b[0] - b[2] - p[0] - p[2], m.rect[2], m.rect[3], p[3], p[0]] };
     Ok(vm.array(all.map(|v| Value::num(v.max(0.0) as f64)).to_vec()).into())
@@ -899,7 +903,7 @@ fn live(vm: &mut Vm, a: Args) -> R {
 pub(crate) const PRIMITIVES: &[Method] = &[
     ("fire", 0, fire), ("handlers", 0, handlers), ("nest", 0, nest), ("brand", 0, brand), ("attributes", 0, attributes), ("report", 0, report), ("print", 0, print), ("now", 0, now), ("start", 0, start), ("stages", 0, stages), ("selected", 0, selected), ("selectedText", 0, selected_text), ("edits", 0, edits), ("select", 0, select), ("highlight", 0, highlight), ("caretBox", 0, caret_box), ("placeAt", 0, place_at), ("rangeBoxes", 0, range_boxes), ("task", 0, timers::task), ("go", 0, go), ("reload", 0, reload),
     ("step", 0, step), ("state", 0, state), ("historyLength", 0, history_length), ("pageURL", 0, page_url), ("baseURL", 0, base_url), ("url", 0, url::parse), ("urlSet", 0, url::set), ("fetch", 0, net::fetch),
-    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("socket", 0, net::socket), ("socketSend", 0, net::socket_send), ("socketClose", 0, net::socket_close), ("socketSize", 0, net::socket_size), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("crypt", 0, crypt), ("later", 0, later), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
+    ("abort", 0, net::abort), ("pull", 0, net::pull), ("zipNew", 0, zip::new), ("zip", 0, zip::step), ("socket", 0, net::socket), ("socketSend", 0, net::socket_send), ("socketClose", 0, net::socket_close), ("socketSize", 0, net::socket_size), ("agent", 0, agent), ("random", 0, random), ("active", 0, active), ("copy", 0, copy), ("mayCopy", 0, may_copy), ("trace", 0, crate::svg::trace), ("placeInDrawing", 0, crate::svg::place), ("letters", 0, crate::svg::letters), ("touches", 0, crate::svg::touches), ("crypt", 0, crypt), ("later", 0, later), ("files", 0, files), ("slice", 0, slice), ("encode", 0, encode), ("decode", 0, decode), ("encoding", 0, encoding), ("isNode", 0, is_node), ("overlaps", 0, overlaps), ("sizes", 0, sizes), ("watch", 0, watch),
     ("media", 0, media), ("accepts", 0, accepts), ("sheetText", 0, sheet_text), ("adopt", 0, adopt), ("focused", 0, focused), ("image", 0, image), ("modified", 0, wall), ("observe", 0, mutate::observe),
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),

@@ -204,13 +204,11 @@
   // --- IntersectionObserver ---
   const views = new Set(), sizes = new Set();
   const watch = () => $.watch(views.size + sizes.size > 0);
-  // Pages look for these on the prototype to learn whether we have them. YouTube put its own slow observer in place of ours.
-  const attributes = (C, read, names) => names.split(' ').forEach((k) => Object.defineProperty(C.prototype, k, { get() { return read(this)[k]; }, enumerable: true, configurable: true }));
+  // YouTube put its own slow observer in place of ours when these weren't on the prototype.
   class IntersectionObserverEntry {
-    #o;
-    constructor(o) { this.#o = o; }
-    static { attributes(this, (e) => e.#o, 'time rootBounds boundingClientRect intersectionRect isIntersecting intersectionRatio target'); }
+    constructor(o) { keepView(this, o.time, o.rootBounds ?? null, o.boundingClientRect, o.intersectionRect, o.isIntersecting, o.intersectionRatio, o.target); }
   }
+  const keepView = $.attributes(IntersectionObserverEntry, 'time rootBounds boundingClientRect intersectionRect isIntersecting intersectionRatio target');
   const margins = (s) => {
     const p = `${s ?? '0px'}`.trim().split(/\s+/).map((v) => {
       const m = /^(-?[\d.]+)(px|%)$/.exec(v) || /^([+-]?0(?:\.0*)?)()$/.exec(v);
@@ -269,15 +267,13 @@
 
   // --- ResizeObserver ---
   class ResizeObserverSize {
-    #o;
-    constructor(inlineSize, blockSize) { this.#o = { inlineSize, blockSize }; }
-    static { attributes(this, (e) => e.#o, 'inlineSize blockSize'); }
+    constructor(inline, block) { keepSize(this, inline, block); }
   }
   class ResizeObserverEntry {
-    #o;
-    constructor(o) { this.#o = o; }
-    static { attributes(this, (e) => e.#o, 'target contentRect borderBoxSize contentBoxSize devicePixelContentBoxSize'); }
+    constructor(target, rect, border, content) { keepResize(this, target, rect, [border], [content], [content]); }
   }
+  const keepSize = $.attributes(ResizeObserverSize, 'inlineSize blockSize');
+  const keepResize = $.attributes(ResizeObserverEntry, 'target contentRect borderBoxSize contentBoxSize devicePixelContentBoxSize');
   class ResizeObserver {
     #callback; #targets = new Map();
     constructor(callback) {
@@ -302,10 +298,7 @@
         const quiet = t.w < 0 && !w && !h;
         t.w = w; t.h = h;
         if (quiet) continue;
-        const size = [new ResizeObserverSize(s[0], s[1])];
-        list.push(new ResizeObserverEntry({
-          target: el, contentRect: new DOMRectReadOnly(s[4], s[5], s[0], s[1]), contentBoxSize: size, borderBoxSize: [new ResizeObserverSize(s[2], s[3])], devicePixelContentBoxSize: size
-        }));
+        list.push(new ResizeObserverEntry(el, new DOMRectReadOnly(s[4], s[5], s[0], s[1]), new ResizeObserverSize(s[2], s[3]), new ResizeObserverSize(s[0], s[1])));
       }
       if (list.length) try { ro.#callback.call(ro, list, ro); } catch (e) { $.report(e); }
       return list.length > 0;

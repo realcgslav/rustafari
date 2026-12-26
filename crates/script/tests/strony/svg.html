@@ -13,14 +13,8 @@ check('length written', c.getAttribute('r'), '4');
 const v = s.viewBox.baseVal;
 check('viewBox', [v.x, v.width, v.height], [0, 50, 50]);
 check('getElementById', [s.getElementById('p') === p, s.getElementById('none')], [true, null]);
-// Every box in this test is 100 by 50 at (10, 20).
-const m = g.getScreenCTM(), k = g.getCTM();
-check('matrices', [m.a, m.e, m.f, k.a, k.e, k.f], [2, 40, 25, 2, 30, 5]);
-const b = p.getBBox();
-check('box in own units', [b.x, b.y, b.width, b.height], [-15, -2.5, 50, 25]);
-const at = s.createSVGPoint(); at.x = 40; at.y = 27;
-const there = at.matrixTransform(m.inverse());
-check('a point on the screen', [there.x, there.y], [0, 1]);
+// This test has no layout. Places of parts are tested in the engine.
+check('nowhere', [p.getBBox().width, g.getCTM().a, t.getNumberOfChars(), p.isPointInFill(new DOMPoint())], [0, 1, 0, false]);
 const half = p.getPointAtLength(15);
 check('paths', [p.getTotalLength(), half.x, half.y, o.getTotalLength(), l.getTotalLength(), Math.round(c.getTotalLength())], [20, 10, 5, 12, 5, 25]);
 check('transform', [g.transform.baseVal.numberOfItems, g.transform.baseVal.getItem(1).matrix.a, g.transform.baseVal.consolidate().matrix.e, g.getAttribute('transform')], [2, 2, 5, 'matrix(2 0 0 2 5 5)']);
