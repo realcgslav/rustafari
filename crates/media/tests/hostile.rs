@@ -35,7 +35,7 @@ fn decoder_process() {
     let (mut turn, mut trick, mut fed) = (0, 0, false);
     while !fed || trick == 0 {
         match Ask::read(&mut from).unwrap() {
-            Ask::Size(_, h) => trick = h,
+            Ask::Size(_, h, _) => trick = h,
             Ask::Flush { turn: t, .. } => turn = t,
             Ask::Packet { .. } => fed = true,
             _ => {}
@@ -48,8 +48,8 @@ fn decoder_process() {
         let said = match TRICKS[trick as usize - 1] {
             "sound" => Answer::Sound { turn, time: 0, rate: 48_000, data: vec![0.5; 900_000] },
             "taken" => Answer::Taken { turn, sound: false },
-            "pictures" => Answer::Picture { turn, time: 1 << 40, slot: 0, size: (1, 1), full: (1, 1) },
-            "huge" => Answer::Picture { turn, time: 0, slot: 0, size: (8000, 8000), full: (1, 1) },
+            "pictures" => Answer::Picture { turn, time: 1 << 40, slot: 0, size: (1, 1), full: (1, 1), planes: None },
+            "huge" => Answer::Picture { turn, time: 0, slot: 0, size: (8000, 8000), full: (1, 1), planes: None },
             "times" => Answer::Sound { turn, time: i64::MAX, rate: 48_000, data: vec![0.5; 100] },
             "failures" => Answer::Failed { sound: false, why: "x\n".repeat(1 << 20) },
             _ => {
@@ -70,7 +70,7 @@ fn film(trick: u32) -> Player {
         Ok(())
     });
     let p = Player::new(fetch, true, Arc::new(Dark), || {});
-    p.set_size((64, trick));
+    p.set_size((64, trick), false);
     p.play();
     p
 }
@@ -96,7 +96,7 @@ fn a_decoder_that_was_taken_over_ends_only_its_film() {
     std::thread::sleep(Duration::from_millis(700));
     let start = Instant::now();
     for i in 0..60_000 {
-        p.set_size((64 + i % 9, DEAF));
+        p.set_size((64 + i % 9, DEAF), false);
         p.status();
     }
     drop(p);

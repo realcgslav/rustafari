@@ -6,12 +6,13 @@ use crate::{
 };
 use rf_layout::Natural;
 use std::{
+    any::Any,
     cell::RefCell,
     collections::VecDeque,
     rc::Rc,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -20,7 +21,18 @@ use std::{
 pub trait Rows: Send + Sync {
     /// Copies a part of row `y` that begins at `x`.
     fn row(&self, x: usize, y: usize, out: &mut [u32]);
+
+    /// Whatever else whoever shows the window can use in place of the pixels.
+    fn source(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        None
+    }
 }
+
+/// What [`Still::aside`] says when it isn't a colour, which would have no transparency: that the film is painted, or that its place is
+/// left as it is, for the window or for the system.
+pub(crate) const SHOWN: u32 = 0;
+pub(crate) const LEFT: u32 = 1;
+pub(crate) const APART: u32 = 2;
 
 /// One picture of a film.
 pub struct Still {
@@ -33,11 +45,27 @@ pub struct Still {
     own: OnceLock<Arc<Pixels>>,
     /// Whether it has ever been painted.
     seen: AtomicBool,
-    /// Left out of the painting, because whoever shows the frame takes the pixels from here, see [`crate::Frame::row`].
-    pub(crate) aside: AtomicBool,
+    /// Not painted now, but left out or replaced by one colour.
+    pub(crate) aside: AtomicU32,
+    /// See [`Film::direct`].
+    direct: Arc<AtomicBool>,
 }
 
 impl Still {
+    /// See [`Rows::source`].
+    pub fn source(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.lent.lock().unwrap().as_ref()?.source()
+    }
+
+    /// Whoever shows the window says whether it could show this film by itself.
+    pub fn set_direct(&self, on: bool) {
+        self.direct.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_direct(&self) -> bool {
+        self.direct.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn rows(&self) -> Arc<dyn Rows> {
         let lent = self.lent.lock().unwrap().clone();
         lent.unwrap_or_else(|| self.pixels())
@@ -98,8 +126,10 @@ pub struct Film {
     painted: AtomicU64,
     /// Whether a picture has come that nobody has painted yet.
     fresh: AtomicBool,
-    /// Whether another picture has taken the place of the last one since the last frame.
-    turned: AtomicBool,
+    /// Whether the window can show the film without its pixels, because nothing lies on it.
+    direct: Arc<AtomicBool>,
+    /// How many times another picture has taken the place of the last one.
+    turns: AtomicU64,
     /// Pictures that gave way to the next one before they were painted: since the last painting, and all that should have been seen.
     passed: AtomicU64,
     missed: AtomicU64,
@@ -108,7 +138,7 @@ pub struct Film {
 impl Film {
     /// Takes a picture to be shown when it is `due`, or at once and instead of all that wait.
     pub fn show(&self, (w, h): (u32, u32), time: i64, due: Option<Instant>, rows: Arc<dyn Rows>) {
-        let new = Arc::new(Still { w, h, time, lent: Mutex::new(Some(rows)), own: OnceLock::new(), seen: AtomicBool::new(false), aside: AtomicBool::new(false) });
+        let new = Arc::new(Still { w, h, time, lent: Mutex::new(Some(rows)), own: OnceLock::new(), seen: AtomicBool::new(false), aside: AtomicU32::new(SHOWN), direct: self.direct.clone() });
         let mut reel = self.reel.lock().unwrap();
         let mut gone = vec![];
         match due.filter(|_| reel.now.is_some()) {
@@ -121,7 +151,7 @@ impl Film {
             None => {
                 gone.extend(reel.next.drain(..).map(|n| n.1));
                 gone.extend(reel.now.replace(new));
-                self.turned.store(true, Ordering::Relaxed);
+                self.turns.fetch_add(1, Ordering::Relaxed);
             }
         }
         drop(reel);
@@ -134,14 +164,14 @@ impl Film {
     fn step(&self, reel: &mut Reel) -> Option<Arc<Still>> {
         let (_, next) = reel.next.pop_front()?;
         let old = reel.now.replace(next)?;
-        self.turned.store(true, Ordering::Relaxed);
+        self.turns.fetch_add(1, Ordering::Relaxed);
         self.passed.fetch_add(!old.seen.load(Ordering::Relaxed) as u64, Ordering::Relaxed);
         Some(old)
     }
 
-    /// Chooses the picture for a frame that is made `now`, and says whether it is another one than the last time. One that nobody
+    /// Chooses the picture for a frame that is made `now`. One that nobody
     /// has seen yet gives way only when the next one is late. Where nobody looks, the newest one counts.
-    pub fn turn(&self, now: Instant, watched: bool) -> bool {
+    pub fn turn(&self, now: Instant, watched: bool) {
         let mut reel = self.reel.lock().unwrap();
         let mut gone = vec![];
         while let Some(&(due, _)) = reel.next.front() {
@@ -153,7 +183,11 @@ impl Film {
         }
         drop(reel);
         drop(gone);
-        self.turned.swap(false, Ordering::Relaxed)
+    }
+
+    /// The number of the picture, so whoever remembers the last one knows whether this is another.
+    pub fn turns(&self) -> u64 {
+        self.turns.load(Ordering::Relaxed)
     }
 
     /// Whether a picture waits for its turn.
@@ -169,11 +203,19 @@ impl Film {
             p.pixels();
             let lent = p.lent.lock().unwrap().take();
             drop(lent);
+            if self.direct() {
+                self.fresh.store(true, Ordering::Relaxed);
+            }
         }
     }
 
     pub fn still(&self) -> Option<Arc<Still>> {
         self.reel.lock().unwrap().now.clone()
+    }
+
+    /// Whether the window can show the film without its pixels.
+    pub fn direct(&self) -> bool {
+        self.direct.load(Ordering::Relaxed)
     }
 
     /// Whether there is something new to paint. Asking settles it.
@@ -265,8 +307,8 @@ mod tests {
     fn where_nobody_looks_the_newest_picture_counts() {
         let start = Instant::now();
         let f = film([0, 17, 33].into_iter(), start);
-        assert!(f.turn(start, false) && !f.turn(start, false));
-        assert_eq!(f.still().unwrap().time, 33);
+        f.turn(start, false);
+        assert_eq!((f.still().unwrap().time, f.turns()), (33, 3));
     }
 
     /// The decoder needs the memory of its pictures, so only a few wait for a page that paints nothing.

@@ -5,10 +5,10 @@
 //! counts, because ears notice a gap that eyes forgive.
 
 use crate::{
-    decoder::{Answer, Ask, Decoder, Mapped, SLOT, SLOTS, likely, supported},
+    decoder::{Answer, Ask, Decoder, Mapped, Planar, SLOT, SLOTS, likely, supported},
     demux::{self, Codec, Demux, Micros, Pcm, Source, Track},
     mse::{Feed, NEAR, Reader, Trouble},
-    picture::Picture,
+    picture::{Lent, Picture},
     sound::{self, Stretch, Supply, Voice},
     stream::{AHEAD, Fetch, Progress, Stream},
 };
@@ -120,6 +120,7 @@ struct Shot {
     time: Micros,
     slot: u32,
     size: (u32, u32),
+    planes: Option<Planar>,
 }
 
 struct Clip {
@@ -172,6 +173,9 @@ struct State {
     /// How many packets this decoder got, and the most pixels it was asked to put in a picture.
     given: u64,
     largest: u64,
+    /// Whether the system can show planes by itself, and whether the decoder has been asked for them.
+    direct: bool,
+    planes: bool,
     file: Option<Arc<File>>,
     /// Whether the decoder has been sent away until it is needed.
     asleep: bool,
@@ -342,15 +346,19 @@ impl State {
     fn ask_size(&mut self) -> Ask {
         let (w, h) = self.size;
         self.largest = self.largest.max(w as u64 * h as u64);
-        if self.quarters % 2 == 1 { Ask::Size(h, w) } else { Ask::Size(w, h) }
+        let planes = self.planes && self.quarters % 4 == 0;
+        if self.quarters % 2 == 1 { Ask::Size(h, w, planes) } else { Ask::Size(w, h, planes) }
     }
 
     fn resize(&mut self) {
         let lent = self.lent.map_or((0, 0), |l| l.0);
         let size = if area(lent) > area(self.view) { lent } else { self.view };
-        if size == self.size {
+        // A script that draws the film needs pixels.
+        let planes = self.direct && self.lent.is_none();
+        if (size, planes) == (self.size, self.planes) {
             return;
         }
+        self.planes = planes;
         let grown = size.0 > self.size.0 || size.1 > self.size.1;
         self.size = size;
         let ask = self.ask_size();
@@ -748,13 +756,13 @@ impl Core {
         let current = s.turn;
         let mut voice = None;
         match a {
-            Answer::Picture { turn, time, slot, size, .. } => {
+            Answer::Picture { turn, time, slot, size, planes, .. } => {
                 if size.0 as u64 * size.1 as u64 > s.largest || s.shots.len() >= SLOTS {
                     return Err("the decoder sent pictures nobody asked for");
                 }
                 if turn == current && (time >= s.drawn || s.feed.is_none()) {
                     let at = s.shots.partition_point(|x| x.time <= time);
-                    s.shots.insert(at, Shot { time, slot, size });
+                    s.shots.insert(at, Shot { time, slot, size, planes });
                 } else {
                     s.free(slot);
                 }
@@ -917,13 +925,17 @@ impl Core {
                 let due = s.since.and_then(|_| (Instant::now() + left).checked_sub(late));
                 let (file, line, turn, quarters) = (s.file.clone(), s.line.clone(), s.turn, s.quarters);
                 drop(s);
-                let lent = file.filter(|_| shot.size.0 > 0 && shot.size.1 > 0).and_then(|f| places.at(f, &shot)).map(|memory| {
+                let lent = file.filter(|_| shot.size.0 > 0 && shot.size.1 > 0).and_then(|f| Some((places.at(&f, &shot)?, f))).map(|(memory, file)| {
                     let (core, line, slot) = (Arc::downgrade(&self), line.as_ref().map(Arc::downgrade), shot.slot);
-                    Picture::shared(shot.size, memory, move || {
+                    let back = move || {
                         if let (Some(core), Some(line)) = (core.upgrade(), line.as_ref().and_then(Weak::upgrade)) {
                             core.free(&line, slot);
                         }
-                    })
+                    };
+                    match shot.planes {
+                        Some(planar) => Picture::planar(shot.size, memory, Lent { file, at: slot as u64 * SLOT, planar }, back),
+                        None => Picture::shared(shot.size, memory, back),
+                    }
                 });
                 let shown = lent.is_some();
                 let held = lent.as_ref().map_or((0, 0), |p| if quarters % 2 == 0 { p.size } else { (p.size.1, p.size.0) });
@@ -1037,6 +1049,8 @@ impl Core {
         drop(s);
         voice.iter().for_each(|v| v.close());
         self.screen.keep();
+        // Where the system showed the film by itself, the window has to be painted once more.
+        (self.news)();
         self.moved.notify_all();
     }
 
@@ -1088,14 +1102,14 @@ struct Places {
 }
 
 impl Places {
-    fn at(&mut self, file: Arc<File>, shot: &Shot) -> Option<Arc<Mapped>> {
-        if !self.file.as_ref().is_some_and(|f| Arc::ptr_eq(f, &file)) {
+    fn at(&mut self, file: &Arc<File>, shot: &Shot) -> Option<Arc<Mapped>> {
+        if !self.file.as_ref().is_some_and(|f| Arc::ptr_eq(f, file)) {
             *self = Places { file: Some(file.clone()), ..Places::default() };
         }
-        let len = shot.size.0 as usize * shot.size.1 as usize * 4;
+        let len = shot.planes.map_or(shot.size.0 as usize * shot.size.1 as usize * 4, |p| p.len().next_multiple_of(4));
         let place = self.slots.get_mut(shot.slot as usize)?;
         if place.as_ref().is_none_or(|m| m.len() < len) {
-            *place = Mapped::new(&file, shot.slot as u64 * SLOT, len, false).ok().map(Arc::new);
+            *place = Mapped::new(file, shot.slot as u64 * SLOT, len, false).ok().map(Arc::new);
         }
         place.clone()
     }
@@ -1259,6 +1273,8 @@ impl Player {
             outbox: vec![],
             given: 0,
             largest: 0,
+            direct: false,
+            planes: false,
             file: None,
             asleep: false,
             turn: 0,
@@ -1372,10 +1388,11 @@ impl Player {
         self.change(|s| s.volume = volume.clamp(0.0, 1.0));
     }
 
-    /// The size of the picture on the screen, in its pixels. Zero when nobody can see it.
-    pub fn set_size(&self, size: (u32, u32)) {
+    /// The size of the picture on the screen, in its pixels. Zero when nobody can see it. `direct` when the system can show the
+    /// planes of the film by itself.
+    pub fn set_size(&self, size: (u32, u32), direct: bool) {
         self.change(|s| {
-            s.view = size;
+            (s.view, s.direct) = (size, direct);
             s.resize();
         });
     }
@@ -1480,7 +1497,7 @@ mod tests {
             Ok(())
         });
         let p = Player::new(silent, false, Arc::new(Nobody), || {});
-        let picture = |turn| Answer::Picture { turn, time: 0, slot: 0, size: (0, 0), full: (0, 0) };
+        let picture = |turn| Answer::Picture { turn, time: 0, slot: 0, size: (0, 0), full: (0, 0), planes: None };
         let turn = p.0.lock().turn;
         p.0.take(picture(turn)).unwrap();
         assert_eq!(p.0.lock().shots.len(), 1);

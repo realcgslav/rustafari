@@ -58,18 +58,23 @@ struct Store(Arc<Film>);
 
 impl Screen for Store {
     fn show(&self, picture: rf_media::picture::Picture) {
-        self.0.show(picture.size, picture.time, picture.due, Arc::new(Lent(picture)));
+        self.0.show(picture.size, picture.time, picture.due, Arc::new(Lent(Arc::new(picture))));
     }
     fn keep(&self) {
         self.0.keep();
     }
 }
 
-struct Lent(rf_media::picture::Picture);
+struct Lent(Arc<rf_media::picture::Picture>);
 
 impl rf_render::Rows for Lent {
     fn row(&self, x: usize, y: usize, out: &mut [u32]) {
         self.0.row(x, y, out);
+    }
+
+    fn source(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        self.0.lent()?;
+        Some(self.0.clone())
     }
 }
 
@@ -113,6 +118,8 @@ struct Reel {
     begun: bool,
     /// A script waits for the next picture.
     watched: bool,
+    /// The last picture that a script could hear about, as [`Film::turns`] counts them.
+    heard: u64,
     told: Instant,
     came: (Instant, u64),
     played: Vec<(f64, f64)>,
@@ -129,6 +136,12 @@ struct Reel {
 }
 
 impl Reel {
+    /// Whether a script waits for the next picture and this is another one than the last time.
+    fn turned(&mut self) -> bool {
+        let now = self.show.film.turns();
+        std::mem::replace(&mut self.heard, now) != now && std::mem::take(&mut self.watched)
+    }
+
     fn new(muted: bool) -> Reel {
         let now = Instant::now();
         Reel {
@@ -157,6 +170,7 @@ impl Reel {
             through: false,
             begun: false,
             watched: false,
+            heard: 0,
             told: now,
             came: (now, 0),
             played: vec![],
@@ -689,9 +703,13 @@ impl Page {
             tell.extend(["timeupdate", "seeked"]);
         }
         let (before, now) = (old.ready, r.last.ready);
-        // One on the screen is told about with the frame that shows it.
-        if s.shown > old.shown && !r.seen && r.show.film.turn(Instant::now(), false) && std::mem::take(&mut r.watched) {
-            tell.push("+frame");
+        // One on the screen is told about with the frame that shows it. Out of sight pictures have no pixels, and only the player counts them.
+        if !r.seen {
+            r.show.film.turn(Instant::now(), false);
+            r.heard = r.show.film.turns();
+            if s.shown > old.shown && std::mem::take(&mut r.watched) {
+                tell.push("+frame");
+            }
         }
         if now >= Ready::Now && !std::mem::replace(&mut r.ready, true) {
             tell.push("loadeddata");
@@ -744,7 +762,7 @@ impl Page {
         // Also one that was paused out of sight and plays now, which nobody has painted since.
         if !r.paused && r.waiting.is_some_and(|w| w.elapsed() > UNSEEN) {
             (r.seen, r.waiting) = (false, None);
-            r.player.iter().for_each(|p| p.set_size((0, 0)));
+            r.player.iter().for_each(|p| p.set_size((0, 0), false));
         }
         let ended = s.ended && !old.ended && !r.paused;
         if ended && !looped {
@@ -849,14 +867,17 @@ impl Page {
     pub(super) fn films_turn(&mut self) {
         let now = Instant::now();
         let reels = self.media.iter_mut().flat_map(|m| &mut m.reels);
-        let told: Vec<NodeId> = reels.filter_map(|(&n, r)| (r.show.film.turn(now, r.seen) && r.seen && std::mem::take(&mut r.watched)).then_some(n)).collect();
+        let told: Vec<NodeId> = reels.filter(|(_, r)| r.seen).filter_map(|(&n, r)| {
+            r.show.film.turn(now, true);
+            r.turned().then_some(n)
+        }).collect();
         told.into_iter().for_each(|n| self.tell(n, "+frame"));
     }
 
     /// The page has just been painted: the decoders learn the size their pictures have on the screen.
     pub(super) fn films_painted(&mut self) {
         for r in self.media.iter_mut().flat_map(|m| m.reels.values_mut()) {
-            let size = r.show.film.painted();
+            let (size, direct) = (r.show.film.painted(), r.show.film.direct());
             r.seen = size != (0, 0);
             if !r.seen {
                 r.show.film.forgive();
@@ -865,7 +886,7 @@ impl Page {
             if (r.seen || !r.paused)
                 && let Some(p) = &r.player
             {
-                p.set_size(size);
+                p.set_size(size, direct);
             }
         }
         self.films().into_iter().for_each(|n| self.film_place(n));
@@ -935,7 +956,7 @@ impl Page {
             played: joined(r.played.clone()),
             error: r.error.clone(),
             frames: (s.shown + s.dropped, s.dropped + r.show.film.missed().min(s.shown)),
-            shown: seconds(r.show.film.still().map_or(s.drawn, |p| p.time)),
+            shown: seconds(r.show.film.still().filter(|_| r.seen).map_or(s.drawn, |p| p.time)),
         }
     }
 
@@ -1022,7 +1043,7 @@ impl Page {
             let size = ((area.w() * self.ratio) as u32, (area.h() * self.ratio) as u32);
             let r = self.reel(n);
             r.seen = true;
-            r.player.iter().for_each(|p| p.set_size(size));
+            r.player.iter().for_each(|p| p.set_size(size, false));
         }
     }
 

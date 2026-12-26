@@ -5,7 +5,7 @@ use crate::{
     Images,
     damage::{self, Key, Last, Patch},
     effect::{self, Edge, Effect, Flat, Mix, Ready},
-    film::Still,
+    film::{self, Still},
     haze::{Haze, Hazes, Side},
     list::{Draw, IDENTITY, List, Matrix, Tiling, matrix, mul},
     path::{Coverage, Edges, Path, Stroke, apply},
@@ -94,6 +94,46 @@ pub struct Mark {
     pub tall: bool,
 }
 
+/// How the system can show a film by itself, above the window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Direct {
+    /// Films begin and end on whole multiples of this.
+    pub unit: f32,
+    /// The part of the frame where they may be.
+    pub area: Rect,
+    /// What the window lays over the frame. A film under it has to be painted.
+    pub covered: Vec<Rect>,
+}
+
+/// A film left out of the picture.
+pub struct Spared {
+    pub still: Arc<Still>,
+    tile: Rect,
+    /// What the system shows by itself. `None` when nothing lies on the film and whoever shows the frame copies its pixels.
+    pub direct: Option<Shown>,
+}
+
+pub struct Shown {
+    /// The part of the frame that the film covers.
+    pub place: Rect,
+    /// Which part of the film is there, from 0 to 1.
+    pub part: Rect,
+    /// What lies on it.
+    pub lids: Vec<Lid>,
+}
+
+/// Something on top of a film that the system shows: controls, or what is around a round corner.
+#[derive(Clone)]
+pub struct Lid {
+    /// Its place in the frame.
+    pub place: Patch,
+    /// Pixels with premultiplied transparency.
+    pub px: Arc<Vec<u32>>,
+}
+
+/// The most lids for one film. Each is a surface of its own.
+const LIDS: usize = 8;
+
 /// Gotowy obraz w formacie ARGB, takim jakiego oczekuje system okien.
 #[derive(Default)]
 pub struct Frame {
@@ -105,8 +145,12 @@ pub struct Frame {
     last: Option<Last>,
     /// Whether a film with nothing above it may stay out of `px`.
     lends: bool,
-    /// Such a film and its place.
-    film: Option<(Rect, Arc<Still>)>,
+    /// Such a film.
+    film: Option<Spared>,
+    /// Whether the page has a film, so it is worth asking what the system can do with it.
+    pub has_film: bool,
+    /// Set when the system can show films by itself.
+    pub direct: Option<Direct>,
     /// Groups with filters, valid for this issue of the memory of glyphs.
     filtered: (u64, Vec<Arc<Filtered>>),
 }
@@ -138,10 +182,16 @@ impl Frame {
         (self.last, self.filtered.1) = (None, vec![]);
     }
 
+    /// The film that the system has to show, above this frame.
+    pub fn film(&self) -> Option<(&Arc<Still>, &Shown)> {
+        let f = self.film.as_ref()?;
+        Some((&f.still, f.direct.as_ref()?))
+    }
+
     /// Copies a part of row `y` that begins at `x`.
     pub fn row(&self, x: usize, y: usize, out: &mut [u32]) {
         let own = &self.px[y * self.w + x..][..out.len()];
-        let film = self.film.as_ref().map(|(r, f)| (r.x0 as usize, r.y0 as usize, f)).filter(|(_, y0, f)| (*y0..y0 + f.h as usize).contains(&y));
+        let film = self.film.as_ref().filter(|f| f.direct.is_none()).map(|f| (f.tile.x0 as usize, f.tile.y0 as usize, &f.still)).filter(|(_, y0, f)| (*y0..y0 + f.h as usize).contains(&y));
         let Some((x0, y0, film)) = film else { return out.copy_from_slice(own) };
         let a = x0.clamp(x, x + own.len());
         let b = (x0 + film.w as usize).clamp(a, x + own.len());
@@ -152,13 +202,20 @@ impl Frame {
         }
     }
 
-    /// The film that can stay out of the picture: all of it is visible, in its own size, and nothing is painted above it.
-    fn spared(&self, ops: &[Op], visible: &Rect) -> Option<(Rect, Arc<Still>)> {
+    /// The film that can stay out of the picture: the system shows it, or all of it is visible, in its own size, and nothing is
+    /// painted above it.
+    fn spared(&self, ops: &[Op], visible: &Rect, bare: bool) -> Option<Spared> {
         let i = ops.iter().rposition(|o| matches!(o.kind, OpKind::Image { texture: Texture::Film(_), .. })).filter(|_| self.lends)?;
-        let OpKind::Image { tile, texture: Texture::Film(f), .. } = &ops[i].kind else { return None };
-        let plain = (tile.w(), tile.h()) == (f.w as f32, f.h as f32) && tile.and(visible) == *tile && ops[i].hides(tile);
-        let free = ops[i + 1..].iter().all(|o| o.bounds.and(&o.clip).and(tile).is_empty());
-        (plain && free).then(|| (*tile, f.clone()))
+        let OpKind::Image { tile, tiling, texture: Texture::Film(f), .. } = &ops[i].kind else { return None };
+        if (tile.w(), tile.h()) != (f.w as f32, f.h as f32) || tiling.part.is_some() {
+            return None;
+        }
+        let shown = self.direct.as_ref().filter(|_| !bare).and_then(|d| ops[i].apart(&ops[i + 1..], d));
+        f.set_direct(shown.is_some());
+        // The first pictures come as pixels, before the decoder has heard of it.
+        let direct = shown.filter(|_| f.source().is_some());
+        let plain = || tile.and(visible) == *tile && ops[i].hides(tile) && ops[i + 1..].iter().all(|o| o.bounds.and(&o.clip).and(tile).is_empty());
+        (direct.is_some() || plain()).then(|| Spared { still: f.clone(), tile: *tile, direct })
     }
 
     /// Moves the picture by whole pixels, right and down when positive. What comes in at the edges is left as it was.
@@ -347,6 +404,36 @@ impl Op {
             }
     }
 
+    /// Where the system can show this film by itself, and the places that something in `above` covers. Their pixels come later.
+    fn apart(&self, above: &[Op], d: &Direct) -> Option<Shown> {
+        let OpKind::Image { shape, tile, .. } = &self.kind else { return None };
+        let round = || self.rounded.iter().chain([shape]);
+        let place = round().fold(tile.and(&self.clip).and(&d.area), |r, s| r.and(&damage::pixels(&s.rect)));
+        let whole = [place.x0, place.y0, place.x1, place.y1].iter().all(|v| (v / d.unit).fract() == 0.0);
+        let on: Vec<Rect> = above.iter().map(|o| o.bounds.and(&o.clip).and(&place)).filter(|r| !r.is_empty()).collect();
+        let covered = d.covered.iter().any(|r| !r.and(&place).is_empty());
+        // Something that reads the film needs its pixels.
+        if place.is_empty() || !whole || covered || above.iter().any(|o| waits(o) && !o.bounds.and(&o.clip).and(&place).is_empty()) {
+            return None;
+        }
+        let corners = round().flat_map(|s| {
+            let (r, [a, b, c, e]) = (s.rect, s.radii);
+            let corners = [(r.x0, r.y0, a), (r.x1 - b.0, r.y0, b), (r.x1 - c.0, r.y1 - c.1, c), (r.x0, r.y1 - e.1, e)].map(|(x, y, (w, h))| Rect::new(x, y, w, h));
+            // An edge between two pixels leaves something of what is under it.
+            let inner = Rect { x0: r.x0.ceil(), y0: r.y0.ceil(), x1: r.x1.floor(), y1: r.y1.floor() };
+            place.without(&inner).chain(corners)
+        });
+        let grid = |r: Rect| {
+            let (low, high) = (|v: f32| (v / d.unit).floor() * d.unit, |v: f32| (v / d.unit).ceil() * d.unit);
+            Rect { x0: low(r.x0), y0: low(r.y0), x1: high(r.x1), y1: high(r.y1) }.and(&place)
+        };
+        let mut lids: Vec<Rect> = corners.chain(on).map(grid).filter(|r| !r.is_empty()).collect();
+        damage::merge(&mut lids, LIDS);
+        let lids = lids.iter().map(|r| Lid { place: [r.x0 as usize, r.y0 as usize, r.w() as usize, r.h() as usize], px: Arc::default() }).collect();
+        let (x, y) = (|v: f32| (v - tile.x0) / tile.w(), |v: f32| (v - tile.y0) / tile.h());
+        Some(Shown { place, part: Rect { x0: x(place.x0), y0: y(place.y0), x1: x(place.x1), y1: y(place.y1) }, lids })
+    }
+
     /// The part of `area` where a film hides everything under it, when it is worth painting on its own and isn't all of it.
     fn shuts(&self, area: &Rect) -> Option<Rect> {
         let OpKind::Image { shape, tile, texture: Texture::Film(_), .. } = &self.kind else { return None };
@@ -363,6 +450,11 @@ impl Op {
         match (&self.kind, &old.kind) {
             (OpKind::Layer { content: Content::Filtered(a, (0.0, 0.0)), inverse: None, .. }, OpKind::Layer { content: Content::Filtered(b, (0.0, 0.0)), inverse: None, .. }) => {
                 a.from.as_ref().filter(|f| f.0 == b.id && self.wraps_like(old)).map(|f| f.1.clone())
+            }
+            // The system shows the film, so its next picture changes nothing here.
+            (OpKind::Image { shape, tile, tiling, texture: Texture::Film(_) }, OpKind::Image { shape: s, tile: t, tiling: g, texture: Texture::Film(b) }) => {
+                let same = (self.clip, &self.rounded, shape, tile, tiling) == (old.clip, &old.rounded, s, t, g);
+                (same && b.aside.load(Ordering::Relaxed) == film::APART).then(Vec::new)
             }
             (OpKind::Image { shape, tile, tiling, texture: Texture::Canvas(a) }, OpKind::Image { shape: s, tile: t, tiling: g, texture: Texture::Canvas(b) }) => {
                 let same = a.from == b.id && (self.clip, &self.rounded, shape, tile, tiling) == (old.clip, &old.rounded, s, t, g);
@@ -2021,8 +2113,13 @@ impl<'a> Canvas<'a> {
         }
         // The picture may be narrower or lower than its element, or stick out of it.
         let op = &Op { clip: op.clip.and(tile), rounded: op.rounded.clone(), bounds: op.bounds, kind: OpKind::Fill(*shape, 0) };
-        if p.aside.load(Ordering::Relaxed) {
-            return true;
+        match p.aside.load(Ordering::Relaxed) {
+            film::SHOWN => {}
+            film::LEFT | film::APART => return true,
+            c => {
+                self.fill(op, shape, |_, _| c, Some(c));
+                return true;
+            }
         }
         let (rows, x0, y0) = (p.rows(), tile.x0 as i32, tile.y0 as i32);
         let one = |x: f32, y: f32| {
@@ -2564,17 +2661,37 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     };
     now.stamp = list.stamp;
     let ops = &now.ops;
-    let film = frame.spared(ops, &visible);
-    if let Some((r, old)) = frame.film.take() {
-        old.aside.store(false, Ordering::Relaxed);
+    frame.has_film = ops.iter().any(|o| matches!(o.kind, OpKind::Image { texture: Texture::Film(_), .. }));
+    let mut film = frame.spared(ops, &visible, list.bare);
+    let before = frame.film.take();
+    let mut lids = vec![];
+    if let Some(Spared { still: old, tile: r, direct }) = before {
+        old.aside.store(film::SHOWN, Ordering::Relaxed);
+        lids = direct.map_or(vec![], |d| d.lids);
         // Nothing has been painted in its place, which moves with the rest of the picture.
         let (dx, dy) = carried.map_or((0.0, 0.0), |(x, y)| (x as f32, y as f32));
         let bare = Rect { x0: r.x0 + dx, y0: r.y0 + dy, x1: r.x1 + dx, y1: r.y1 + dy };
-        if film.as_ref().is_none_or(|f| f.0 != bare) {
+        if film.is_none() {
+            old.set_direct(false);
+        }
+        if film.as_ref().is_none_or(|f| f.tile != bare) {
             found.iter_mut().for_each(|f| f.extend(Some(bare.and(&visible)).filter(|r| !r.is_empty())));
         }
     }
-    film.iter().for_each(|f| f.1.aside.store(true, Ordering::Relaxed));
+    if let Some(Spared { still, direct: Some(shown), .. }) = &mut film {
+        let ready = |l: &Lid| carried.is_none() && found.as_ref().is_some_and(|f| !f.iter().any(|r| !r.and(&l.rect()).is_empty())) && !ops.iter().any(waits);
+        for l in &mut shown.lids {
+            let old = lids.iter().find(|o: &&Lid| o.place == l.place);
+            l.px = match old {
+                Some(o) if ready(o) => o.px.clone(),
+                _ => {
+                    let px = l.paint(ops, &glyphs.list, background, still);
+                    old.filter(|o| *o.px == px).map_or_else(|| Arc::new(px), |o| o.px.clone())
+                }
+            };
+        }
+    }
+    film.iter().for_each(|f| f.still.aside.store(if f.direct.is_some() { film::APART } else { film::LEFT }, Ordering::Relaxed));
     frame.film = film;
     frame.fresh = None;
     if let Some(fresh) = found.and_then(|f| damage::patches(f, ops, &visible)) {
@@ -2622,6 +2739,31 @@ pub fn render(list: &List, tree: &Tree, fonts: &Fonts, glyphs: &mut Glyphs, view
     let seen = now.seen.clone();
     frame.last = Some(now);
     seen
+}
+
+impl Lid {
+    fn rect(&self) -> Rect {
+        let [x, y, w, h] = self.place.map(|v| v as f32);
+        Rect::new(x, y, w, h)
+    }
+
+    /// Whatever lies on a film, and however it mixes with it: painted over a black film and over a white one, it differs by what shines
+    /// through.
+    fn paint(&self, ops: &[Op], glyphs: &[Bitmap], background: u32, still: &Still) -> Vec<u32> {
+        let [x, y, w, h] = self.place;
+        let over = |c: u32| {
+            still.aside.store(c, Ordering::Relaxed);
+            let mut px = vec![0; w * h];
+            paint(ops, glyphs, background, (x as i32, y as i32), w, &mut px);
+            px
+        };
+        let (black, white) = (over(0xFF00_0000), over(0xFFFF_FFFF));
+        let mix = |(b, w): (&u32, &u32)| {
+            let part = |c: u32| (w >> c & 255).saturating_sub(b >> c & 255);
+            (255 - part(0).min(part(8)).min(part(16))) << 24 | b & 0xFF_FFFF
+        };
+        black.iter().zip(&white).map(mix).collect()
+    }
 }
 
 /// Wypełnia poleceniami obraz o szerokości `w`, którego lewy górny róg leży w `origin`. Pasy powstają równolegle.

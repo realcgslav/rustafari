@@ -8,6 +8,7 @@ mod login;
 mod meanwhile;
 mod menu;
 mod pick;
+mod plane;
 mod popup;
 mod settings;
 mod shot;

@@ -157,7 +157,7 @@ fn inside(op: &Op) -> Option<&[Op]> {
 /// Makes the rectangles disjoint. Two that overlap become one when that adds little; otherwise only the rest of the second one stays,
 /// so a sticky column and a strip that has just come into view don't turn into the whole window.
 /// When there are too many, each next one goes to the one it wastes the least area with.
-fn merge(list: &mut Vec<Rect>, many: usize) {
+pub fn merge(list: &mut Vec<Rect>, many: usize) {
     let mut out: Vec<Rect> = Vec::new();
     let mut left = std::mem::take(list);
     left.reverse();

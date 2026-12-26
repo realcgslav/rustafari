@@ -38,6 +38,8 @@ struct State {
     /// Pictures and sound.
     lanes: [Lane; 2],
     size: (u32, u32),
+    /// Whether pictures are wanted as planes.
+    planes: bool,
     /// The film's clock when it was last heard of.
     now: Micros,
     /// Slots that nobody reads.
@@ -123,7 +125,7 @@ fn run() -> io::Result<()> {
                 }
                 s.now = from;
             }
-            Ask::Size(w, h) => s.size = (w, h),
+            Ask::Size(w, h, planes) => (s.size, s.planes) = ((w, h), planes),
             Ask::Free(slot, now) => {
                 s.now = now;
                 if !s.free.contains(&slot) && (slot as usize) < SLOTS {
@@ -247,9 +249,10 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
                 }
                 s = shared.moved.wait(s).unwrap();
             };
-            let (full, mut size) = (f.size(), s.size);
+            let (full, mut size, wanted) = (f.size(), s.size, s.planes);
             drop(s);
             let Some(slot) = slot else { return };
+            let mut planes = None;
             if size.0 > 0 && size.1 > 0 {
                 let len = size.0 as usize * size.1 as usize * 4 + 64;
                 let place = &mut slots[slot as usize];
@@ -257,11 +260,17 @@ fn see(shared: &Shared, lib: &Arc<Ffmpeg>, file: &File) {
                     *place = None;
                     *place = if len as u64 <= SLOT { Mapped::new(file, slot as u64 * SLOT, len, true).ok() } else { None };
                 }
-                if place.as_mut().is_none_or(|p| f.scale(size, p.bytes()).is_err()) {
-                    size = (0, 0);
+                match place {
+                    Some(p) => {
+                        planes = if wanted { f.leave(size, p.bytes()) } else { None };
+                        if planes.is_none() && f.scale(size, p.bytes()).is_err() {
+                            size = (0, 0);
+                        }
+                    }
+                    None => size = (0, 0),
                 }
             }
-            shared.answer(Answer::Picture { turn, time, slot, size, full });
+            shared.answer(Answer::Picture { turn, time, slot, size, full, planes });
         }
     })
 }

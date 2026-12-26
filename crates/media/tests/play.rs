@@ -29,7 +29,7 @@ fn fetch(data: Vec<u8>) -> Fetch {
 fn player(data: Vec<u8>) -> (Player, Arc<Seen>) {
     let seen = Arc::new(Seen::default());
     let p = Player::new(fetch(data), true, seen.clone(), || {});
-    p.set_size((64, 48));
+    p.set_size((64, 48), false);
     (p, seen)
 }
 
@@ -135,7 +135,7 @@ fn the_decoder_starts_at_the_picture_on_screen() {
     let dec = Decoder::start().unwrap();
     let mut to = &dec.asks;
     Ask::Open { codec: track.codec, setup: track.setup.clone(), size: track.size }.send(&mut to).unwrap();
-    Ask::Size(32, 24).send(&mut to).unwrap();
+    Ask::Size(32, 24, false).send(&mut to).unwrap();
     Ask::Flush { turn: 7, from: 510_000 }.send(&mut to).unwrap();
     let mut wanted = i64::MAX;
     while let Some(p) = d.next(s).unwrap() {
@@ -149,7 +149,7 @@ fn the_decoder_starts_at_the_picture_on_screen() {
     let mut last = None;
     loop {
         match Answer::read(&mut from).unwrap() {
-            Answer::Picture { turn, time, slot, size, full } => {
+            Answer::Picture { turn, time, slot, size, full, .. } => {
                 assert_eq!((turn, size, full), (7, (32, 24), track.size));
                 assert!(last.map_or(time == wanted, |l| time > l), "{last:?} {time} {wanted}");
                 last = Some(time);
@@ -221,7 +221,7 @@ fn a_film_for_nobody_needs_no_decoder() {
     }
     let (p, seen) = player(file("a.mp4"));
     until(&p, |s| s.ready == Ready::Enough);
-    p.set_size((0, 0));
+    p.set_size((0, 0), false);
     p.set_volume(0.0);
     p.set_speed(0.25);
     p.play();
@@ -239,14 +239,14 @@ fn a_film_for_nobody_needs_no_decoder() {
     until(&p, |x| x.shown > s.shown);
     // Somebody looks: the picture of this moment comes, and soon.
     let (before, start) = (seen.0.lock().unwrap().0, Instant::now());
-    p.set_size((64, 48));
+    p.set_size((64, 48), false);
     let frames = p.status().shown;
     // Those already on their way were made for nobody and have no pixels.
     let s = until(&p, |_| seen.0.lock().unwrap().0 > before);
     assert!(s.shown <= frames + SLOTS as u64 + 3, "{frames} {s:?}");
     assert!(s.drawn >= 950_000 && start.elapsed() < Duration::from_secs(3), "{s:?}");
     // And to the end with nobody around once more.
-    p.set_size((0, 0));
+    p.set_size((0, 0), false);
     p.set_speed(0.5);
     let s = until(&p, |s| s.ended);
     assert_eq!(Some(s.position), s.content.unwrap().duration);
@@ -307,7 +307,7 @@ fn a_jump_to_a_place_that_has_not_come_yet_is_exact() {
         });
         let seen = Arc::new(Seen::default());
         let p = Player::new(slow, true, seen.clone(), || {});
-        p.set_size((64, 48));
+        p.set_size((64, 48), false);
         until(&p, |s| s.shown == 1);
         p.seek(1_200_000);
         std::thread::sleep(Duration::from_millis(100));

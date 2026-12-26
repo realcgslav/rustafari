@@ -1633,6 +1633,8 @@ dependencies = [
  "rf-text",
  "smithay-clipboard",
  "softbuffer",
+ "wayland-client",
+ "wayland-protocols",
  "winit",
  "x11-clipboard",
 ]

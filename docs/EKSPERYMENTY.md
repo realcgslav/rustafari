@@ -3290,7 +3290,7 @@ A real window on a hidden screen of 60 Hz, old and new by turns on the same busy
 | 720p60, the page works 3 ms in each frame | 1.6, 0.8 | 0.0, 0.2 |
 | 1080p60, the same page | 1.6, 4.0 | 0.2, 0.6 |
 
-Next to the others, 1080p60 in the same window, one run each: 108 to 113% of a core and 125 to 133 MB for us, 126% and 602 MB for Chrome, which dropped 0.2 to 0.4 a second. Firefox took 138% and 905 MB.
+How it compares with Chrome is in the next section.
 
 On a computer that is busier still, so that the window itself gets only 45 to 55 frames a second, both versions lose what there is no frame for.
 
@@ -3308,6 +3308,37 @@ After 8 s of pause our decoder goes away and its memory with it. Now the mouse o
 **What didn't work.** A store of decoded pictures that grew from 6 to 14 when a film came late took 28 MB more at 1080p. Where the computer has time for the film it was not needed, and where it hasn't it was drained as fast. Removed.
 
 **What misled.** At a low priority (`nice 15`) on a full computer the decoder gets too little time and every version looks equally bad, so the versions could only be told apart at normal priority. And the first good result was luck: only several starts of the same film showed how much depends on the phase.
+
+## NN. The compositor paints the film
+
+**The idea.** A film with nothing above it needs no pixels from us. The decoder has planes of brightness and colour, and the compositor can read those from shared memory and make pixels of them on the graphics card, where all windows are put together anyway. Wayland has everything for it: `wl_subsurface`, `wp_viewporter`, `wl_shm` with YUV 4:2:0, and `wp_color_representation` for the matrix. No new library: `winit` and `softbuffer` bring these already.
+
+**A prototype first.** A separate program of 80 lines, one new 1080p picture in each frame. Pixels: 10% of a core for the program and 27% for the compositor. Planes: 4% and 9%. The compositor gains the most, because three bytes for two pixels go to the graphics card instead of eight.
+
+**What the browser does.** The decoder copies the planes into the shared memory instead of painting. When the film is shown smaller, it makes them smaller with the filter of our own painting, because the compositor's is worse. A larger one is stretched by the compositor. The film lies on its own surface above the window. Moving, cropping at the window's edge and the next picture all change in the same frame as the page. While only the film changes, the page paints nothing.
+
+**What lies on the film.** YouTube has round corners and controls there, so "nothing above it" would leave out the most important site. Each such place gets a small surface of its own. Its transparency needs no special code for corners, gradients or blending: the place is painted once over a black film and once over a white one, and the difference says how much shines through. It is painted again only when it changes. Where something reads the film (`backdrop-filter`), where a popup of the browser covers it, or with a fractional scale of the screen, the window paints the film as before.
+
+**What went wrong.** The first photograph of the screen had steps on the edges of colours. GNOME's compositor smooths nothing when a surface is shown in its own size, not even the planes of colour, which have half the samples. A source narrower by 1/256 of a pixel turns smoothing on and changes no brightness. It also ignores `chroma_location` and looks for colour between two pixels, while films have it on the left one. So the decoder moves colour by a quarter of a sample. On a test picture with strong colours the error against the original colour was 6.8 for our own painting, 9.5 without smoothing, 8.8 without moving, 8.3 with a linear filter, and 7.5 with the cubic one that stayed. So in a film shown in its own size, edges of strong colours are a little softer than in our own painting.
+
+The second photograph had soft red letters in a film shown smaller: half of the samples of the smaller picture are fewer than the film has. Such films go as YUV 4:4:4, with a sample of colour for each pixel. Next to our own painting 99.5% of the pixels differ by 0 or 1 of 255, and none by more than 3.
+
+Naming the place of colour for 4:4:4 is an error of the protocol, and the compositor closes the whole window for it. It can be taken back only by making the object anew.
+
+**What misled.** The script counted the time of threads that were alive at the end. Our painting started helpers for each picture, and those were gone by then, so it looked cheaper than it was. Now whole processes are counted.
+
+A film in a real window of a hidden 60 Hz screen, old and new by turns on the same busy computer. Chrome and Firefox had one or two runs each, on the same morning but not by turns with ours, so small differences to them mean nothing. Per cent of one core, the browser with its decoder and then the compositor:
+
+| | before | now | Chrome | Firefox |
+|---|---|---|---|---|
+| 1080p60 shown in 720 lines | 133 + 17, 126 + 14 | 107 + 8, 108 + 8 | 109 + 4, 113 + 4 | 92 + 2 (44 frames a second) |
+| 720p60, the page works 3 ms in each frame | 94 + 15, 98 + 16 | 59 + 9, 63 + 9 | 81 + 4 | 107 + 3 |
+| 720p60 with round corners and a bar of controls | 89 + 16, 85 + 16 | 43 + 8, 42 + 8 | 74 + 4 | |
+| memory, 1080p60 | 136 MB | 128 MB | 603 MB | 749 MB |
+
+At 1080p60 that is level with Chrome, not ahead: making the planes smaller takes about a third of a core. At 720p60 it is ahead.
+
+**A mistake on the way.** `requestVideoFrameCallback` was tied to the pictures that reach the page. A film out of sight is decoded without pixels, so none reach it, and scripts waited for ever: 8 of 13 web platform tests instead of 11. Films out of sight go by the player's own count again, and 12 pass.
 
 ## Do zbadania
 

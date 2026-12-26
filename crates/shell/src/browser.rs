@@ -10,7 +10,7 @@ use crate::{
     touchpad::Touchpad,
     ui::{self, Look, Strip},
 };
-use rf_engine::{Act, Cursor, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Order, Page, Patch, Rect, Request, State, beat};
+use rf_engine::{Act, Cursor, Direct, Done, Download, Event, Frame, Glyphs, Key, Loader, Mods, Order, Page, Patch, Rect, Request, Shown, State, Still, beat};
 use rf_net::{Response, Url};
 use rf_text::{Fonts, Spec};
 use std::{
@@ -255,6 +255,10 @@ pub struct Browser {
     /// Whether a new tab from a link should stay in the background.
     aside: bool,
     frames: [Frame; 2],
+    /// Set when the system can show films by itself: how far from the edges of the window they have to stay.
+    pub films: Option<usize>,
+    /// Where it showed one in the previous frame.
+    film: Option<Rect>,
     /// What the previous frame changed. `None` means the whole picture.
     before: Option<Vec<Patch>>,
     /// Where popups lay in the previous frame, with their shadows.
@@ -334,6 +338,11 @@ pub(crate) enum Layer {
 
 /// How far the shadow of a popup reaches.
 const SHADOW: f32 = 20.0;
+
+/// Whether a popup lies on this place in the window.
+fn lies(&[x, y, w, h]: &Patch, r: &Rect) -> bool {
+    !Rect::new(x as f32, y as f32, w as f32, h as f32).and(r).is_empty()
+}
 
 /// Lays a finished popup over the window with round corners and a soft shadow.
 fn float(out: &mut [u32], w: usize, f: &Frame, (x0, y0): (usize, usize), k: f32, round: f32) {
@@ -441,6 +450,8 @@ impl Browser {
             aside: false,
             // A film goes from the decoder straight to the window.
             frames: [Frame::lending(), Frame::default()],
+            films: None,
+            film: None,
             before: None,
             above: vec![],
             stale: [true; 2],
@@ -2809,9 +2820,15 @@ impl Browser {
         let view = self.view(self.at);
         let held = self.held(self.at);
         let loading = self.tab().loading();
+        // Films stay whole units of the window, and those have to be whole pixels.
+        let direct = self.films.filter(|_| k.fract() == 0.0 && self.has_film()).map(|far| Direct {
+            unit: k,
+            area: Rect { x0: far as f32, y0: 0.0, x1: (w - far) as f32, y1: (h - top - far) as f32 },
+            covered: self.popups((w, h), k).iter().map(|&[x, y, w, h]| Rect::new(x as f32, y as f32 - top as f32, w as f32, h as f32)).collect(),
+        });
         let body = &mut self.frames[0];
-        if (body.w, body.h) != (w, h - top) {
-            self.stale[0] = true;
+        if (body.w, body.h) != (w, h - top) || body.direct != direct {
+            (body.direct, self.stale[0]) = (direct, true);
         }
         let mut fresh = Some(Vec::new());
         if std::mem::take(&mut self.stale[0]) {
@@ -2873,14 +2890,16 @@ impl Browser {
             }
         }
         // Popups are laid over the picture anew in every frame, so their places, also the previous ones, start from a clean copy.
-        let above: Vec<Patch> = [&self.arrow, &self.status, &self.find, &self.list].into_iter().flatten().map(|o| {
-            let far = (SHADOW * k).ceil() + 1.0;
-            let px = |v: f32, max: usize| (v.round().max(0.0) as usize).min(max);
-            let (x, y) = (px(o.rect.x0 * k - far, w), px(o.rect.y0 * k - far, h));
-            [x, y, px(o.rect.x1 * k + far, w) - x, px(o.rect.y1 * k + far, h) - y]
-        }).collect();
+        let above = self.popups((w, h), k);
+        // A popup that has come or moved just now may lie on a film, and then the page has to paint it.
+        self.stale[0] |= self.frames[0].direct.as_ref().is_some_and(|d| d.covered.len() != above.len() || self.film().is_some_and(|f| above.iter().any(|p| lies(p, &f.1))));
         fresh.iter_mut().for_each(|f| f.extend(self.above.iter().chain(&above)));
         self.above = above;
+        let film = self.film().map(|f| f.1);
+        let was = std::mem::replace(&mut self.film, film).filter(|r| Some(*r) != film);
+        if let (Some(f), Some(r)) = (&mut fresh, was) {
+            f.push([r.x0, r.y0, r.w(), r.h()].map(|v| v as usize));
+        }
         // The window's buffer holds an older frame, so the previous changes have to be made up for too.
         let before = std::mem::replace(&mut self.before, fresh.clone());
         let lost = match (age, &fresh, before) {
@@ -2908,6 +2927,29 @@ impl Browser {
             float(out, w, &f, (x0, y0), k, round);
         }
         fresh
+    }
+
+    /// The places of popups with their shadows.
+    fn popups(&self, (w, h): (usize, usize), k: f32) -> Vec<Patch> {
+        [&self.arrow, &self.status, &self.find, &self.list].into_iter().flatten().map(|o| {
+            let far = (SHADOW * k).ceil() + 1.0;
+            let px = |v: f32, max: usize| (v.round().max(0.0) as usize).min(max);
+            let (x, y) = (px(o.rect.x0 * k - far, w), px(o.rect.y0 * k - far, h));
+            [x, y, px(o.rect.x1 * k + far, w) - x, px(o.rect.y1 * k + far, h) - y]
+        }).collect()
+    }
+
+    /// The film that the system has to show above this frame, its place in the window, and how far down the page begins.
+    pub fn film(&self) -> Option<(&Arc<Still>, Rect, &Shown, usize)> {
+        let (still, shown) = self.frames[0].film()?;
+        let top = self.pixels().1 - self.frames[0].h;
+        let r = shown.place;
+        Some((still, Rect { y0: r.y0 + top as f32, y1: r.y1 + top as f32, ..r }, shown, top))
+    }
+
+    /// Whether the page has a film.
+    pub fn has_film(&self) -> bool {
+        self.frames[0].has_film
     }
 
     /// Closed tabs are a part of the history too.

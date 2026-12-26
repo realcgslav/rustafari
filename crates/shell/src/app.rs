@@ -4,6 +4,7 @@ use crate::{
     browser::{Browser, Want},
     clipboard::Clipboard,
     meanwhile,
+    plane::Plane,
     system::{self, Dirs},
     ui,
 };
@@ -46,6 +47,8 @@ struct Screen {
     next: Option<Msg>,
     // The order of fields matters: the clipboard uses the window's connection, so it goes first.
     clipboard: Option<Clipboard>,
+    /// Asked for with the first film.
+    plane: Option<Option<Plane>>,
     window: Option<(Surface, Arc<Window>)>,
     title: String,
     /// `None` when the page hides it.
@@ -101,7 +104,7 @@ pub fn run(start: Option<&str>) {
     } else {
         browser.restore();
     }
-    let screen = Rc::new(RefCell::new(Screen { events, next: None, clipboard: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false, framing: false }));
+    let screen = Rc::new(RefCell::new(Screen { events, next: None, clipboard: None, plane: None, window: None, title: String::new(), cursor: Some(CursorIcon::Default), edge: None, asked: false, framing: false }));
     let desk = screen.clone();
     browser.meanwhile.waiting = waiting;
     browser.meanwhile.desk = Some(Rc::new(move |b, sleep| {
@@ -230,6 +233,12 @@ impl Screen {
                 (row[0], row[w - 1]) = (line, line);
             }
         }
+        if b.has_film() || matches!(self.plane, Some(Some(_))) {
+            let plane = self.plane.get_or_insert_with(|| Plane::new(window));
+            // The line around the window stays visible.
+            b.films = plane.as_ref().map(|_| usize::from(floats(window)));
+            plane.iter_mut().for_each(|p| p.show(b.film(), window.scale_factor() as f32));
+        }
         window.pre_present_notify();
         // Only these places have to reach the screen.
         let side = |v: usize| NonZeroU32::new(v as u32);
@@ -283,6 +292,7 @@ impl Screen {
         pasted.iter().for_each(|(put, text)| put(b, text));
         let me = &mut *me.borrow_mut();
         let Some((_, window)) = &me.window else { return };
+        me.plane.iter_mut().flatten().for_each(Plane::settle);
         let title = b.tab().title();
         if title != me.title {
             window.set_title(&title);

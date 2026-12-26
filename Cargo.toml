@@ -27,6 +27,9 @@ rf-engine = { path = "crates/engine" }
 smithay-clipboard = "=0.7.2"
 x11-clipboard = "0.9"
 softbuffer = { version = "0.4", default-features = false, features = ["wayland", "wayland-dlopen", "x11", "x11-dlopen"] }
+# Films straight to the compositor. Both are here already, because `winit` and `softbuffer` bring them.
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # Without the default window frame: the browser draws its own bar, so the frame and its libraries would only take memory.
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 # The same one `rustls` uses; `crypto.subtle` calls it directly.
