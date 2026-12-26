@@ -3377,6 +3377,48 @@ worse than a no. A test goes through 50 kinds of objects and fails when one keep
 What it costs: an attribute behind a getter takes about 0.14 us to read and a plain field 0.03, so reading 100,000 coordinates of points went
 from 3 ms to between 20 and 33. Making a point went from 1.1 to 1.7 us. Records of mutations and marks stayed within the noise, which was large (load 20 to 30).
 
+## NN. Parts of a drawing have a place
+
+Nothing inside an `<svg>` has a box in the layout, so `getBBox`, `getCTM`, `getBoundingClientRect` and the lengths of texts said 0, a click hit
+the whole drawing and `:hover` never came to a bar of a chart. Every library of charts measures its labels, so they lay on top of each other.
+
+**Nothing is written down while the scene is made.** An answer is worked out from the asked element and the elements around it: their transforms,
+viewports and clips, multiplied on the way down. Only the pointer keeps something: a list of areas for the last drawing it was over, and only until
+that drawing changes. A page with 1,500 icons and 1,500 labels that asks nothing takes 844 million instructions, and 826 before. The other 2% are the
+same without the labels; they also hold what was merged meanwhile, and were not taken apart. The first count said 907: every path got its exact box, in case
+a gradient wanted it. Only the count showed that, no test and no picture.
+
+A page with 462 questions was asked in Chromium and here. 327 answers were different before, and 6 are now: two boxes that are empty by the specification
+(below), two texts that Chromium makes wider by a pixel, and two of an emoji, whose font has other heights here.
+
+**The first version was slower than having no answers.** A script that adds a label, measures it and adds the next one forces a layout each time,
+and each layout made the whole scene again: 89% of the samples, a third of them in outlines of letters. But the answer doesn't come from the scene. Now a layout
+forced by a script only marks the drawing as changed, and it is made once, when a frame or the pointer needs it. A drawing with an animation or a transition
+from CSS is still made at once, because the start of a transition is found there.
+
+| ms, the best of three rounds in turns, on a busy computer | before | after | Chromium |
+|---|---|---|---|
+| 200 labels, each added and measured, beside 1,000 shapes | 1,356 | 112 | 25 |
+| the same in an empty drawing | 984 | 35 | 10 |
+| 5,000 `getBBox` | 36, all of them 0 | 86 | 12 |
+| 5,000 `getBoundingClientRect` | 16, all of them 0 | 40 | 15 |
+| the first `elementFromPoint` over 5,000 shapes | only the drawing | 16 | 3 |
+| 1,000 `elementFromPoint` | only the drawing | 37 | 449 |
+
+`getBBox` is still seven times slower than in Chromium, because each call works out the styles of everything around the element again.
+
+In WPT ten folders of SVG went from 5,460 of 12,091 subtests to 6,803. Four files that used to fail at once now wait until the time runs out: the click
+used to be refused, because something else seemed to lie over the element, and now they wait for a hand that this runner doesn't have.
+Chromium gives a rectangle without a width its corner in `getBBox`. The specification says four zeros, and so do we; `getBoundingClientRect` keeps
+the corner, because pages place tooltips by it.
+
+**Patterns were empty.** The picture that compared gradients on text showed one text missing. The contents of a `<pattern>` were moved by the place of the tile,
+so they fell outside it unless the tile started at zero, and with the default units it starts where the shape does. Now they start in the
+corner of the tile, as in Chromium: seven kinds of patterns look the same.
+
+Missing: `textPath`, `textLength`, `rotate` and the options of `getBBox`. The pointer takes a stroke with `non-scaling-stroke` for one that grows.
+The line under a text has the colour of each part and not that of the element that asked for it.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

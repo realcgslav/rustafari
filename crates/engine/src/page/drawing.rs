@@ -1,12 +1,14 @@
 //! Parts of an `<svg>`: their places in the window and what lies under the pointer. They have no boxes, so the drawing is asked.
 
 use super::{Asks, Page};
+use crate::loader::Loader;
 use rf_css::Style;
 use rf_dom::{NodeId, Ns};
 use rf_layout::Kind;
 use rf_render::{Matrix, Rect, Scene, mul};
 use rf_svg::{Builder, Letter, Place, Spots};
-use std::rc::Rc;
+use rf_text::Fonts;
+use std::{cell::RefCell, rc::Rc};
 
 /// What may be under the pointer in the drawing it was last over. Goes out of use with the scene.
 pub(super) struct Pointed {
@@ -21,6 +23,38 @@ impl Page {
         let svg = |n: NodeId| self.doc.ns(n) == Some(Ns::Svg);
         let up = |n: NodeId| self.doc.parent(n).filter(|&p| svg(p));
         up(n).filter(|_| svg(n)).and_then(|p| std::iter::successors(Some(p), |&n| up(n)).last())
+    }
+
+    /// Draws what was put off while scripts asked for places.
+    pub(super) fn draw_late(&mut self, fonts: &Fonts, loader: Option<&Loader>) {
+        if self.undrawn.is_empty() || self.view.is_none() {
+            return;
+        }
+        let Some(mut cascade) = self.cascade.take() else { return };
+        let known = cascade.known.take();
+        let (own, asks, assumed) = (self.own(fonts), Asks::default(), RefCell::new(std::mem::take(&mut self.assumed)));
+        let undrawn = std::mem::take(&mut self.undrawn);
+        let (mut drawings, view) = (std::mem::take(&mut self.drawings), self.view.take());
+        let (tree, mut list) = view.expect("a layout");
+        let image = |src: &str| self.inner_picture(src, fonts, loader.is_none(), &asks, &assumed);
+        let sprites = |src: &str| self.sprite(src, &asks);
+        let mut builder = Builder::new(&self.doc, &mut cascade, &self.state, &own, &image);
+        builder.sprites = &sprites;
+        for b in tree.boxes.iter().filter(|b| b.kind == Kind::Replaced) {
+            let Some(n) = b.node.filter(|n| undrawn.contains(n)) else { continue };
+            let size = (b.w - b.border.h() - b.padding.h(), b.h - b.border.v() - b.padding.v());
+            let new = Rc::new(builder.scene(n, &b.style, size));
+            match drawings.insert(n, (new.clone(), size, b.style.clone())) {
+                Some(old) if old.1 == size => list.redraw(&old.0, &new),
+                _ => list.empty(),
+            }
+        }
+        cascade.known = known;
+        (self.cascade, self.assumed, self.drawings, self.view) = (Some(cascade), assumed.into_inner(), drawings, Some((tree, list)));
+        self.order(asks, loader);
+        if let Some(l) = loader {
+            self.request_fonts(&own, l);
+        }
     }
 
     /// Asks the drawing in `svg`, which has to have a box.

@@ -221,3 +221,21 @@ fn shapes_from_another_file() {
     assert_eq!(page("<use href='icons.svg' />").len(), 1);
     assert!(page("<use href='icons.svg#loop' /><use href='icons.svg#far' /><use href='icons.svg#none' /><use href='missing.svg#a' />").is_empty());
 }
+
+/// The contents of a pattern start in the corner of its tile, wherever the shape and the tile are.
+#[test]
+fn a_pattern_starts_in_the_corner_of_its_tile() {
+    let tiles = |attrs: &str, content: &str| -> Vec<([i32; 2], Vec<[i32; 4]>)> {
+        let s = draw(&format!("<pattern id='p' {attrs}>{content}</pattern><rect x='20' y='40' width='40' height='20' fill='url(#p)'/>"));
+        let Some(Node::Group { nodes, .. }) = s.nodes.first() else { panic!("no tiles") };
+        let tile = |n: &Node| match n {
+            Node::Image { picture: rf_render::Picture::Scene(s), matrix, .. } => Some((apply(matrix, (0.0, 0.0)), paths(&s.nodes))),
+            _ => None,
+        };
+        nodes.iter().filter_map(tile).map(|((x, y), p)| ([x.round() as i32, y.round() as i32], p.into_iter().map(|p| p.0).collect())).collect()
+    };
+    let units = "<rect width='8' height='9'/>";
+    assert_eq!(tiles("width='.5' height='1'", units), [([20, 40], vec![[0, 0, 8, 9]]), ([40, 40], vec![[0, 0, 8, 9]])]);
+    assert_eq!(tiles("x='20' y='40' width='40' height='20' patternUnits='userSpaceOnUse'", units), [([20, 40], vec![[0, 0, 8, 9]])]);
+    assert_eq!(tiles("width='1' height='1' patternContentUnits='objectBoundingBox'", "<rect width='.5' height='.5'/>"), [([20, 40], vec![[0, 0, 20, 10]])]);
+}

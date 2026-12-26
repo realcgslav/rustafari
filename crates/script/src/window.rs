@@ -824,12 +824,16 @@ fn unsaved(vm: &mut Vm, _: Args) -> R {
     world(vm).unsaved.set(true);
     Ok(Value::UNDEFINED)
 }
-/// Rozmiar pudełka: treść, obramowanie i położenie treści. Dla SVG obrys.
+/// The size of a box: its content, its border and the place of the content. A part of a drawing has only the size of its shape.
 fn sizes(vm: &mut Vm, a: Args) -> R {
     let w = world(vm);
     let Some(n) = as_node(vm, a.at(vm, 0)).filter(|&n| w.doc(|d| d.is_connected(n))) else { return Ok(Value::NULL) };
     crate::save_sheets(vm)?;
-    let Some(m) = w.host.borrow_mut().metrics(n) else { return Ok(Value::NULL) };
+    let Some(m) = w.host.borrow_mut().metrics(n) else {
+        let place = w.host.borrow_mut().place_in_drawing(n);
+        let all = |[_, _, w, h]: [f32; 4]| [w, h, w, h, 0.0, 0.0].map(|v| Value::num(v as f64)).to_vec();
+        return Ok(place.map_or(Value::NULL, |p| vm.array(all(p.0)).into()));
+    };
     let (p, b) = (m.padding, m.border);
     let all = if m.inline { [0.0; 6] } else { [m.rect[2] - b[1] - b[3] - p[1] - p[3], m.rect[3] - b[0] - b[2] - p[0] - p[2], m.rect[2], m.rect[3], p[3], p[0]] };
     Ok(vm.array(all.map(|v| Value::num(v.max(0.0) as f64)).to_vec()).into())

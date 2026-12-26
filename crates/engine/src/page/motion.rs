@@ -546,13 +546,13 @@ mod tests {
         assert_eq!(p.selected_text(), "zaż");
     }
 
-    /// The numbers are those of Chromium, or follow from the page.
+    /// The numbers are those of Chromium, or follow from the page. What isn't drawn has an empty box in the corner, as the specification says.
     #[test]
     fn parts_of_a_drawing_have_places() {
         const PAGE: &str = "<!doctype html><style>body { margin: 0 } svg { display: block } .in { cursor: help } #under:hover { fill: red }</style>
             <div style='transform: translate(10px, 4px); width: 300px'><svg id=s width=300 height=200 viewBox='0 0 150 100' style='border: 1px solid'>
             <g id=g transform='translate(5 30)'><rect id=turned width=10 height=10 transform='rotate(45)'/><circle id=c cx=30 cy=5 r=5 stroke=red stroke-width=4 /></g>
-            <rect id=empty x=3 y=4 width=0 height=7 /><g id=none display=none><rect width=5 height=6 /></g><defs><g id=kept><rect x=1 y=1 width=6 height=6 /></g></defs><use id=u href='#kept' x=60 y=60 />
+            <rect id=empty x=3 y=4 width=0 height=7 /><ellipse id=round cx=9 cy=9 rx=-5 ry=2 /><g id=none display=none><rect id=lost width=5 height=6 /></g><defs><g id=kept><rect x=1 y=1 width=6 height=6 /></g></defs><use id=u href='#kept' x=60 y=60 />
             <svg id=inner x=10 y=5 width=20 height=20 viewBox='0 0 10 10'><rect id=deep x=1 y=1 width=8 height=8 /></svg><text id=t x=100 y=50>ab  <tspan id=part>\u{1F980}d</tspan> </text></svg></div>
             <div id=under style='height: 50px'></div>
             <svg id=over width=300 height=50 style='margin-top: -50px; pointer-events: none'><path id=way d='M0 0h30v30h-30zM10 10v10h10v-10z' pointer-events=auto class=in /><path id=line d='M50 10h50' fill=none stroke=black stroke-width=6 pointer-events=auto />
@@ -569,8 +569,9 @@ mod tests {
             ("box('g')", "-7.07 0 42.07 14.14"),
             ("box('c')", "25 0 10 10"),
             ("rect('c')", "71 65 20 20"),
-            ("box('empty')", "3 4 0 7"),
-            ("box('none') + '; ' + rect('none')", "0 0 5 6; 0 0 0 0"),
+            ("box('empty') + '; ' + rect('empty')", "0 0 0 0; 17 13 0 14"),
+            ("box('round')", "7 7 4 4"),
+            ("box('none') + '; ' + box('lost') + '; ' + rect('none')", "0 0 0 0; 0 0 5 6; 0 0 0 0"),
             ("box('kept') + '; ' + $('kept').getClientRects().length", "1 1 6 6; 0"),
             ("box('u')", "61 61 6 6"),
             ("box('deep') + '; ' + way($('deep').getCTM()) + '; ' + way($('deep').getScreenCTM())", "1 1 8 8; 2 0 0 2 10 5; 4 0 0 4 31 15"),
@@ -582,7 +583,7 @@ mod tests {
             ("$('part').getStartPositionOfChar(0).x == 100 + $('t').getSubStringLength(0, 3) && $('t').getEndPositionOfChar(5).x == 100 + $('t').getComputedTextLength()", "true"),
             ("try { $('part').getExtentOfChar(3) } catch (e) { e.name }", "IndexSizeError"),
             ("const e = $('t').getExtentOfChar(1); $('t').getCharNumAtPosition({ x: e.x + 1, y: e.y + 1 })", "1"),
-            ("$('t').firstChild.data = 'abc'; $('t').getNumberOfChars()", "5"),
+            ("$('t').firstChild.data = 'abc'; $('t').getNumberOfChars()", "6"),
             // Where nothing answers, what lies under the drawing does.
             ("[at(5, 215), at(15, 218), at(70, 213), at(70, 230), at(210, 210), at(230, 210), at(15, 100)].join()", "way,under,line,under,under,cut,s"),
             ("[$('way').isPointInFill({ x: 15, y: 15 }), $('way').isPointInStroke({ x: 0, y: 5 }), $('line').isPointInStroke(new DOMPoint(60, 12))].join()", "false,false,true"),

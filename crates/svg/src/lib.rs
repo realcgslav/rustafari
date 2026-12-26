@@ -538,7 +538,14 @@ impl<'a> Builder<'a> {
         own.map(|l| l.resolve(percent_base(cx.size, axis))).or_else(|| self.length(n, name, s, cx, axis))
     }
 
-    /// Kształt podstawowy jako ścieżka.
+    /// The radii of a circle or an ellipse. A radius that is missing or below zero is that of the other axis.
+    pub(crate) fn radii(&self, n: NodeId, tag: &str, s: &Style, cx: &Cx) -> (f32, f32) {
+        let get = |name, axis| self.geometry(n, name, s, cx, axis).filter(|v| *v >= 0.0);
+        let (rx, ry) = if tag == "circle" { (get("r", 2), None) } else { (get("rx", 0), get("ry", 1)) };
+        (rx.or(ry).unwrap_or(0.0), ry.or(rx).unwrap_or(0.0))
+    }
+
+    /// A basic shape as a path.
     fn shape(&mut self, n: NodeId, tag: &str, s: &Style, cx: &Cx) -> Option<Path> {
         let get = |name, axis| self.geometry(n, name, s, cx, axis);
         let or0 = |name, axis| get(name, axis).unwrap_or(0.0);
@@ -557,8 +564,8 @@ impl<'a> Builder<'a> {
                 Path::rect(or0("x", 0), or0("y", 1), w, h, rx.or(ry).unwrap_or(0.0), ry.or(rx).unwrap_or(0.0))
             }
             _ => {
-                let (rx, ry) = if tag == "circle" { (get("r", 2), get("r", 2)) } else { (get("rx", 0).or(get("ry", 1)), get("ry", 1).or(get("rx", 0))) };
-                Path::ellipse(or0("cx", 0), or0("cy", 1), rx.filter(|v| *v > 0.0)?, ry.filter(|v| *v > 0.0)?)
+                let (rx, ry) = self.radii(n, tag, s, cx);
+                (rx > 0.0 && ry > 0.0).then(|| Path::ellipse(or0("cx", 0), or0("cy", 1), rx, ry))?
             }
         };
         self.budget = self.budget.saturating_sub(path.len());

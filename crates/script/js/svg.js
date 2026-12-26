@@ -80,6 +80,8 @@
   /** What the drawing says of its part: its box, `getCTM` and `getScreenCTM`. What isn't laid out has no place. */
   const NOWHERE = [0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0];
   const place = (el, from, to) => ($.placeInDrawing(el) ?? NOWHERE).slice(from, to);
+  /** A rectangle or a circle without a width or a height isn't drawn, and the specification gives it an empty box in the corner. */
+  const box = (el) => { const v = place(el, 0, 4); return /^(rect|circle|ellipse)$/.test(el.localName) && !(v[2] && v[3]) ? [0, 0, 0, 0] : v; };
   /** The letters of a text: x, line, width, top, height, and 1 for the second unit of a letter that has two. */
   const letters = (el) => { const v = $.letters(el), out = []; for (let i = 0; i < v.length; i += 6) out.push(v.slice(i, i + 6)); return out; };
   const letter = (el, i) => letters(el)[i >>> 0] ?? outside(`The charnum provided (${i >>> 0}) is out of range.`);
@@ -157,7 +159,7 @@
       : name === 'viewBox' ? new SVGAnimatedRect(own, el) : name === 'transform' ? new SVGAnimatedTransformList(own, el) : lengthOf(el, name);
   };
   const methods = {
-    getBBox: (el) => new DOMRect(...place(el, 0, 4)), getCTM: (el) => new DOMMatrix(place(el, 4, 10)), getScreenCTM: (el) => new DOMMatrix(place(el, 10, 16)),
+    getBBox: (el) => new DOMRect(...box(el)), getCTM: (el) => new DOMMatrix(place(el, 4, 10)), getScreenCTM: (el) => new DOMMatrix(place(el, 10, 16)),
     isPointInFill: (el, p) => touches(el, p, false), isPointInStroke: (el, p) => touches(el, p, true),
     getNumberOfChars: (el) => letters(el).length, getComputedTextLength: (el) => length(letters(el)),
     getSubStringLength: (el, from, n) => { const all = letters(el); if (from >>> 0 >= all.length) outside(`The charnum provided (${from >>> 0}) is out of range.`); return length(all.slice(from >>> 0, (from >>> 0) + (n >>> 0))); },

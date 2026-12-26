@@ -78,7 +78,9 @@ impl<'a> Builder<'a> {
         if !style.visible {
             return;
         }
-        let area = area.or_else(|| path.bounds(&IDENTITY).filter(|_| [&r.fill, &r.stroke].iter().any(|f| matches!(f, style::Fill::Url(..)))));
+        // The box of a path costs as much as drawing it, so only a gradient or a pattern gets one.
+        let inked = [&r.fill, &r.stroke].iter().any(|f| matches!(f, style::Fill::Url(..)));
+        let area = area.or_else(|| inked.then(|| path.bounds(&IDENTITY)).flatten());
         let stroke = self.pen(&path, style, cx, total);
         let mut both = [Some((None, &r.fill, r.fill_opacity)), stroke.map(|s| (Some(s), &r.stroke, r.stroke_opacity))];
         if r.stroke_first {
@@ -207,12 +209,12 @@ impl<'a> Builder<'a> {
         if !(tile.w() > 0.0 && tile.h() > 0.0) {
             return None;
         }
-        let shift = [1.0, 0.0, 0.0, 1.0, -tile.x0, -tile.y0];
         let view = chain.iter().find_map(|&n| view_box(self.doc, n).map(|v| (n, v)));
         let (matrix, size) = match view {
             Some((n, v)) => (fit(self.doc, n).matrix(&v, tile.w(), tile.h()), (v.w(), v.h())),
-            None if self.chained(&chain, "patternContentUnits") == Some("objectBoundingBox") => (mul(&shift, &unit(&area)), (1.0, 1.0)),
-            None => (shift, cx.size),
+            // The contents start in the corner of the tile and not where the shape starts.
+            None if self.chained(&chain, "patternContentUnits") == Some("objectBoundingBox") => ([area.w(), 0.0, 0.0, area.h(), 0.0, 0.0], (1.0, 1.0)),
+            None => (IDENTITY, cx.size),
         };
         let m = self.chained(&chain, "patternTransform").map_or(IDENTITY, number::transform);
         let style = self.own_style(from);

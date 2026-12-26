@@ -383,6 +383,11 @@ impl Motion {
         lost.into_iter().for_each(|p| self.end(p));
     }
 
+    /// Whether the motion of any of these elements depends on when their styles are computed: something moves there or may start to.
+    pub fn watches(&self, any: impl Fn(NodeId) -> bool) -> bool {
+        self.entries.keys().map(|p| p.0).chain(self.before.keys().copied()).any(any)
+    }
+
     /// Zapomina elementy, których już nie ma.
     pub fn retain(&mut self, alive: impl Fn(&NodeId) -> bool) {
         self.entries.retain(|p, _| alive(&p.0));

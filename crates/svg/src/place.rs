@@ -112,7 +112,8 @@ impl Builder<'_> {
         let k = style.rare.zoomed;
         self.scope = self.doc.scope(svg);
         let r = self.reach(svg, style, size, n, None)?;
-        Some(Place { area: self.area(n, &r).unwrap_or_default(), near: r.near, matrix: mul(&[k, 0.0, 0.0, k, 0.0, 0.0], &r.cx.matrix), shown: r.shown })
+        let area = if r.style.display == Display::None { None } else { self.area(n, &r) };
+        Some(Place { area: area.unwrap_or_default(), near: r.near, matrix: mul(&[k, 0.0, 0.0, k, 0.0, 0.0], &r.cx.matrix), shown: r.shown })
     }
 
     fn area(&mut self, n: NodeId, r: &Reached) -> Option<Rect> {
@@ -130,11 +131,12 @@ impl Builder<'_> {
         // A shape without a width or a height isn't drawn, but it has a place.
         self.measure(n, tag, &r.style, &cx, false).or_else(|| {
             let get = |name, axis| self.geometry(n, name, &r.style, &cx, axis).unwrap_or(0.0);
-            let round = |rx: f32, ry: f32| Rect::new(get("cx", 0) - rx.max(0.0), get("cy", 1) - ry.max(0.0), 2.0 * rx.max(0.0), 2.0 * ry.max(0.0));
             match tag {
                 "rect" => Some(Rect::new(get("x", 0), get("y", 1), get("width", 0).max(0.0), get("height", 1).max(0.0))),
-                "circle" => Some(round(get("r", 2), get("r", 2))),
-                "ellipse" => Some(round(get("rx", 0), get("ry", 1))),
+                "circle" | "ellipse" => {
+                    let (rx, ry) = self.radii(n, tag, &r.style, &cx);
+                    Some(Rect::new(get("cx", 0) - rx, get("cy", 1) - ry, 2.0 * rx, 2.0 * ry))
+                }
                 _ => None,
             }
         })

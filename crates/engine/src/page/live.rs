@@ -537,7 +537,9 @@ impl Page {
         if (self.behind() || size != self.size || self.reveal.is_some())
             && let Some(fonts) = self.fonts.clone()
         {
+            self.asking = true;
             self.relayout(size, &fonts, Some(&loader));
+            self.asking = false;
         }
     }
 
@@ -675,6 +677,7 @@ impl Page {
         let keep = |n: Option<NodeId>| n.filter(alive);
         self.offsets.retain(|n, _| alive(n));
         self.drawings.retain(|n, _| alive(n));
+        self.undrawn.retain(alive);
         self.known.retain(|n, _| alive(n));
         self.places.retain(|n, _| alive(n));
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
