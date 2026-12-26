@@ -39,7 +39,7 @@ static CHUNKS: &[Chunk] = &[
     chunk!("console.js", "", "inspect"),
     chunk!(
         "window.js",
-        "navigator Navigator clientInformation screen Screen performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformancePaintTiming PerformanceResourceTiming PerformanceNavigationTiming PerformanceNavigation PerformanceTiming matchMedia MediaQueryList \
+        "navigator Navigator clientInformation screen Screen ScreenOrientation performance Performance PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformancePaintTiming PerformanceResourceTiming PerformanceNavigationTiming PerformanceNavigation PerformanceTiming matchMedia MediaQueryList \
 requestIdleCallback cancelIdleCallback MessageChannel MessagePort BroadcastChannel visualViewport VisualViewport reportError external locationbar menubar personalbar scrollbars statusbar toolbar \
 Notification Image Audio Option",
         "newPort mediaTick paintTick lastModified"
@@ -64,7 +64,7 @@ Lock LockManager Scheduler scheduler",
         "clipboard geolocation mediaDevices permissions storage userActivation locks windowOf"
     ),
     chunk!("edit.js", "CaretPosition", "edit carry execCommand modify caretPosition caretRange supports state"),
-    chunk!("worker.js", "Worker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
+    chunk!("worker.js", "Worker SharedWorker WorkerLocation WorkerNavigator FileReaderSync", "workerLocation workerNavigator loadModule"),
     chunk!("crypto.js", "crypto Crypto SubtleCrypto CryptoKey", "keyData keyOf"),
     chunk!("idb.js", "indexedDB IDBKeyRange DOMStringList IDBRequest IDBOpenDBRequest IDBTransaction IDBObjectStore IDBIndex IDBCursor IDBCursorWithValue IDBDatabase IDBFactory", ""),
     chunk!("canvas.js", "ImageData OffscreenCanvas ImageBitmap ImageBitmapRenderingContext createImageBitmap", "getContext toDataURL toBlob transferControlToOffscreen imageData bitmap offscreen detach"),
@@ -72,7 +72,7 @@ Lock LockManager Scheduler scheduler",
     chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer", "moved createRange selection highlights createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",
-        "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
+        "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSPropertyRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
 FontFace FontFaceSet",
         "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts fontsTick saveSheets"
     ),

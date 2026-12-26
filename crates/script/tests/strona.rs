@@ -572,3 +572,115 @@ fn krotkie_zadania_oddaja_pamiec() {
     }
     assert!(t.agent.heap_bytes() < 40 << 20, "sterta urosła do {} MB", t.agent.heap_bytes() >> 20);
 }
+
+/// The host holds the name `handleEvent`. While no script had it, the collector took it away, and every listener
+/// written as an object was dead from then on.
+#[test]
+fn listeners_as_objects_survive_a_collection() {
+    let t = load("", &HashMap::new());
+    t.agent.set_gc_stress(true);
+    t.run.eval("for (let i = 0; i < 20000; i++) ({ i }); 0").unwrap();
+    t.agent.set_gc_stress(false);
+    let late = "class A { ['handle' + 'Event'](e) { this.seen = e.type } } const a = new A(); addEventListener('x', a); dispatchEvent(new Event('x')); a.seen";
+    assert_eq!(t.run.eval(late), Ok("x".into()), "{:?}", t.run.take_log());
+}
+
+#[test]
+fn the_old_interface_of_performance() {
+    let t = load("", &HashMap::new());
+    let ask = "[performance.navigation instanceof PerformanceNavigation, performance.navigation.type === PerformanceNavigation.TYPE_NAVIGATE, PerformanceNavigation.TYPE_BACK_FORWARD, performance.timing instanceof PerformanceTiming, performance.timing.navigationStart > 1e12, Object.keys(performance.timing.toJSON()).length].join()";
+    assert_eq!(t.run.eval(ask), Ok("true,true,2,true,true,17".into()), "{:?}", t.run.take_log());
+}
+
+/// Pages of one site meet in one worker, also when they come before its script. It ends with the last of them.
+#[test]
+fn a_shared_worker_serves_all_pages() {
+    let files = HashMap::from([
+        ("/s.js", "let n = 0; const all = []; onconnect = (e) => { const p = e.ports[0]; all.push(p); n++; p.onmessage = (m) => { if (m.data === 'close') return close(); for (const q of all) q.postMessage(`${name}${n}${m.data}${e.source === p}${e.data === ''}`); }; };".into()),
+        ("/m.mjs", "await 0; let n = 0; addEventListener('connect', (e) => { e.ports[0].postMessage([typeof postMessage, typeof onmessage, self instanceof SharedWorkerGlobalScope, typeof DedicatedWorkerGlobalScope, typeof importScripts, ++n].join()); });".into()),
+        ("/bad.js", "let let".into()),
+        ("/deep.mjs", "import '/bad.js'".into()),
+        ("/throws.mjs", "onconnect = (e) => e.ports[0].postMessage('lives'); throw 1".into()),
+    ]);
+    let page = "<script>said = []; w = new SharedWorker('/s.js', 'a'); w.port.onmessage = (e) => said.push(e.data); w.onerror = () => said.push('error')</script>";
+    let until = |t: &Tab, what: &str| {
+        for _ in 0..4000 {
+            t.run.work(Duration::from_millis(5), || None);
+            if t.run.eval(what).unwrap() == "true" {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("{what}: {:?} {:?}", t.run.eval("said.join()"), t.run.take_log());
+    };
+    let (a, b) = (load(page, &files), load(page, &files));
+    b.run.eval("w.port.postMessage('x')").unwrap();
+    until(&a, "said.join() === 'a2xtruetrue'");
+    until(&b, "said.join() === 'a2xtruetrue'");
+    // Another name is another worker, a module is told apart, and what can't start says so.
+    b.run.eval("said = []; for (const [u, o] of [['/s.js', 'b'], ['/m.mjs', { type: 'module' }], ['/m.mjs', { type: 'module' }], ['/m.mjs'], ['/bad.js'], ['/none.js'], ['/deep.mjs', { type: 'module' }], ['/throws.mjs', { type: 'module' }]]) { const v = new SharedWorker(u, o); v.port.onmessage = (e) => said.push(e.data); v.onerror = () => said.push('error'); if (o === 'b') v.port.postMessage('y'); }").unwrap();
+    until(&b, "said.sort().join(' ') === 'b1ytruetrue error error error error lives undefined,undefined,true,undefined,function,1 undefined,undefined,true,undefined,function,2'");
+    // The page that started the worker goes, and the other one doesn't notice.
+    a.run.leave();
+    b.run.eval("said = []; w.port.postMessage('z')").unwrap();
+    until(&b, "said.join() === 'a2ztruetrue'");
+    // One that closed itself is not joined any more.
+    b.run.eval("said = []; w.port.postMessage('close')").unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let again = "w = new SharedWorker('/s.js', 'a'); w.port.onmessage = (e) => said.push(e.data); w.port.postMessage('n')";
+    b.run.eval(again).unwrap();
+    until(&b, "said.join() === 'a1ntruetrue'");
+    b.run.leave();
+    let c = load(page, &files);
+    c.run.eval("w.port.postMessage('c')").unwrap();
+    until(&c, "said.join() === 'a1ctruetrue'");
+    assert_eq!(c.run.eval("[typeof SharedWorkerGlobalScope, 'onconnect' in window, SharedWorker.length, w.port instanceof MessagePort].join()"), Ok("undefined,false,1,true".into()));
+}
+
+/// Pages ask `'x' in C.prototype` what a browser has, and put their own slow copy in place of what they don't find. So no object
+/// of ours keeps its attributes for itself.
+#[test]
+fn attributes_are_on_the_prototype() {
+    let html = "<!doctype html><style id=css>p { color: red }</style><p id=p>a<b>c</b></p><svg id=svg><g transform='rotate(30) scale(2)' id=g></g></svg><output id=out for='a b'></output><track id=track><form id=form><input name=a type=file></form>";
+    let t = load(html, &HashMap::new());
+    let make = "const seen = [], all = {
+            mark: performance.mark('a', { detail: 1 }), measure: performance.measure('b', { start: 1, end: 3 }), navigation: performance.getEntries()[0], timing: performance.timing, performance,
+            point: new DOMPoint(1, 2), fixed: new DOMPointReadOnly(), matrix: new DOMMatrix(), stiff: new DOMMatrixReadOnly(), rect: new DOMRect(), rects: p.getClientRects(),
+            walker: document.createTreeWalker(p), iterator: document.createNodeIterator(p), range: new Range(), selection: getSelection(), still: new StaticRange({ startContainer: p, startOffset: 0, endContainer: p, endOffset: 0 }),
+            notice: new Notification('a', { body: 'b' }), sheet: css.sheet, made: new CSSStyleSheet(), rule: css.sheet.cssRules[0], media: css.sheet.media, face: new FontFace('a', 'url(a)'), fonts: document.fonts,
+            track: track.track, step: g.transform.baseVal.getItem(0), steps: g.transform.baseVal, length: svg.createSVGLength(), violation: new SecurityPolicyViolationEvent('a'), pointer: new PointerEvent('a'),
+            screen, navigator, history, crypto, orientation: screen.orientation, viewport: visualViewport, query: matchMedia('print'), blob: new Blob(), file: new File([], 'a'), url: new URL('a:b'), params: new URLSearchParams(),
+            headers: new Headers(), request: new Request('/'), response: new Response(), data: new FormData(form), xhr: new XMLHttpRequest(), abort: new AbortController(), signal: new AbortController().signal, error: new DOMException('a'),
+            channel: new MessageChannel(), port: new MessageChannel().port1, clipboard: navigator.clipboard, transfer: new DataTransfer(), canvas: document.createElement('canvas').getContext('2d'), validity: form[0].validity,
+            image: new ImageData(1, 1), animation: p.animate([], 1), effect: new KeyframeEffect(p, [], 1), timeline: document.timeline, reader: new FileReader(), encoder: new TextEncoder(), decoder: new TextDecoder(),
+            stream: new ReadableStream(), writable: new WritableStream(), filled: new Response('a').body.getReader(), registry: customElements, inside: null, parser: new DOMParser(), xpath: new XPathEvaluator(), highlight: new Highlight(),
+        };
+        // `style` is not here: its names are its own in Chromium too.
+        const own = (o) => Reflect.ownKeys(o).filter((k) => typeof k === 'string' && !/^[0-9]+$/.test(k) && Object.getOwnPropertyDescriptor(o, k).enumerable);
+        const check = (name, o) => { if (o && own(o).length) seen.push(`${name}: ${own(o)}`); };
+        for (const [name, o] of Object.entries(all)) check(name, o);
+        new MutationObserver((l) => {
+            const r = l[0];
+            check('record', r);
+            seen.push([r instanceof MutationRecord, r.type, r.target === p, r.attributeName, r.oldValue, r.attributeNamespace, r.addedNodes.length, r.nextSibling].join());
+        }).observe(p, { attributes: true, attributeOldValue: true });
+        p.title = 'a';";
+    t.run.eval(make).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(t.run.eval("seen.join('\\n')").as_deref(), Ok("true,attributes,true,title,,,0,"), "{:?}", t.run.take_log());
+    let has = "const want = {
+            MutationRecord: 'type target addedNodes oldValue', PerformanceEntry: 'name startTime toJSON', PerformanceMark: 'detail', PerformanceResourceTiming: 'initiatorType responseEnd', PerformanceNavigationTiming: 'type domComplete',
+            DOMPointReadOnly: 'x w', DOMMatrixReadOnly: 'a f m11 m44 is2D flipX skewY', DOMMatrix: 'invertSelf rotateAxisAngleSelf', NodeIterator: 'root filter', TreeWalker: 'whatToShow', Notification: 'body onclick',
+            GeolocationCoordinates: 'latitude', StyleSheet: 'href disabled', SecurityPolicyViolationEvent: 'sample', TextTrack: 'mode', FontFace: 'family status', SVGTransform: 'SVG_TRANSFORM_SCALE setSkewX', SVGTransformList: 'removeItem',
+            SVGSVGElement: 'suspendRedraw unsuspendRedraw', HTMLImageElement: 'x y', ShadowRoot: 'getHTML', Selection: 'baseNode', PointerEvent: 'altitudeAngle', HTMLLinkElement: 'sizes', HTMLOutputElement: 'htmlFor', DOMException: 'VALIDATION_ERR INUSE_ATTRIBUTE_ERR', FontFaceSet: 'keys' };
+        Object.entries(want).flatMap(([c, l]) => l.split(' ').filter((k) => !Object.hasOwn(window[c].prototype, k)).map((k) => `${c}.${k}`)).join()";
+    assert_eq!(t.run.eval(has).as_deref(), Ok(""));
+    let used = "const m = new DOMMatrix('translate(10px, 5px) rotate(90deg)'), d = new DOMMatrix([1, 2, 3, 4, 5, 6]), bad = (f) => { try { f(); return 'ok' } catch (e) { return e.name } };
+        const deep = new DOMMatrix('translate3d(1px, 2px, 3px)');
+        d.e = 7; all.point.x = '4'; all.track.mode = 'none'; all.face.weight = 700;
+        [m, m.transformPoint({ x: 1 }).y, m.inverse().multiply(m).isIdentity, d, d.m41, d.inverse(), deep.is2D, deep.m43, deep.inverse().m43, new DOMMatrix().skewXSelf(45).c.toFixed(3), new DOMMatrix().scale(2, 3).d, new DOMMatrix().rotate(0, 90).m13,
+         bad(() => new DOMMatrix('translate(1em)')), bad(() => DOMPoint.prototype.x), bad(() => PerformanceEntry.prototype.name), DOMMatrix.fromMatrix({ a: 2 }).m11, all.point.x, Object.keys(m.toJSON()).length, JSON.stringify(all.measure),
+         all.track.mode, all.face.weight, all.step.type, all.step.angle, all.steps.length, out.htmlFor.length, all.pointer.altitudeAngle.toFixed(2), all.notice.title, SVGPoint === DOMPoint].join('|')";
+    let want = "matrix(0, 1, -1, 0, 10, 5)|6|true|matrix(1, 2, 3, 4, 7, 6)|7|matrix(-2, 1, 1.5, -0.5, 5, -4)|false|3|-3|1.000|3|-1|SyntaxError|TypeError|TypeError|2|4|24|\
+                {\"detail\":null,\"name\":\"b\",\"entryType\":\"measure\",\"startTime\":1,\"duration\":2}|disabled|700|4|30|2|2|1.57|a|true";
+    assert_eq!(t.run.eval(used).as_deref(), Ok(want));
+}

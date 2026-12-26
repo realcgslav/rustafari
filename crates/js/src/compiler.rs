@@ -36,9 +36,7 @@ struct CScope {
     /// The environment created for this scope.
     info: Option<Rc<ScopeInfo>>,
     is_fn: bool,
-    /// Registers of the variables: from this one up to `end_reg`.
     next_reg: u32,
-    end_reg: u32,
 }
 
 impl CScope {
@@ -99,6 +97,8 @@ struct FnState {
     labels: Vec<(u32, Vec<u32>)>,
     consts: Vec<Value>,
     const_map: FxMap<u64, u32>,
+    /// Which registers hold variables of the open scopes. Asked for every literal, so nobody may search the scopes for it.
+    locals: Vec<bool>,
     ics: Vec<PropKey>,
     funcs: Vec<Rc<Template>>,
     handlers: Vec<Handler>,
@@ -202,6 +202,7 @@ impl FnState {
             labels: Vec::new(),
             consts: Vec::new(),
             const_map: FxMap::default(),
+            locals: Vec::new(),
             ics: Vec::new(),
             funcs: Vec::new(),
             handlers: Vec::new(),
@@ -455,7 +456,7 @@ impl Compiler<'_> {
     fn push_dynamic(&mut self, kind: EnvKind) {
         let info = ScopeInfo::new(self.cur_info(), kind, Vec::new(), false);
         let next_reg = self.fs.next;
-        self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: Some(info), is_fn: false, next_reg, end_reg: next_reg });
+        self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: Some(info), is_fn: false, next_reg });
         self.fs.envs += 1;
     }
     /// Opens the scopes `ids` as one: assigns registers and an environment.
@@ -497,7 +498,6 @@ impl Compiler<'_> {
             param += is_param(d) as u16;
             binds.push(Bind { name: d.name, loc, kind: d.kind, tdz: d.tdz && d.kind != DeclKind::Var });
         }
-        let end_reg = self.fs.next;
         let index = (binds.len() > 8).then(|| binds.iter().enumerate().map(|(i, b)| (b.name, i as u32)).collect());
         let info = (total > 0).then(|| ScopeInfo::new(self.cur_info(), EnvKind::Vars, vars, is_fn));
         if total > 0 {
@@ -505,20 +505,20 @@ impl Compiler<'_> {
             self.fs.envs += 1;
         }
         for b in &binds {
-            if let Loc::Reg(r) = b.loc
-                && b.tdz
-                && !(simple_params && b.kind == DeclKind::Param)
-            {
-                self.load(r, Lit::Empty);
+            if let Loc::Reg(r) = b.loc {
+                self.set_local(r);
+                if b.tdz && !(simple_params && b.kind == DeclKind::Param) {
+                    self.load(r, Lit::Empty);
+                }
             }
         }
-        self.fs.scopes.push(CScope { binds, index, info, is_fn, next_reg, end_reg });
+        self.fs.scopes.push(CScope { binds, index, info, is_fn, next_reg });
         Ok(())
     }
     fn open_block(&mut self, id: u32) -> CResult {
         if id == NONE {
             let next_reg = self.fs.next;
-            self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: None, is_fn: false, next_reg, end_reg: next_reg });
+            self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: None, is_fn: false, next_reg });
             return Ok(());
         }
         self.open(&[id], false, false)
@@ -530,6 +530,7 @@ impl Compiler<'_> {
                 self.fs.envs -= 1;
             }
             self.fs.next = s.next_reg;
+            self.fs.locals.truncate(s.next_reg as usize);
         }
     }
     /// Finds a variable; `only_fn` skips block scopes. The second result are the depths of dynamic environments
@@ -1177,6 +1178,7 @@ impl Compiler<'_> {
         let list = self.tmp()?;
         self.emit(Op::NewArray { dst: list, first: 0, n: 0 });
         let name = self.using_name();
+        self.set_local(list);
         if let Some(s) = self.fs.scopes.last_mut() {
             s.add(Bind { name, loc: Loc::Reg(list), kind: DeclKind::Private, tdz: false });
         }
@@ -2423,7 +2425,12 @@ impl Compiler<'_> {
     }
     /// Whether the register belongs to a variable: then intermediate results must not be written there.
     fn is_local(&self, r: R) -> bool {
-        r < self.fs.nparams || self.fs.scopes.iter().any(|s| (s.next_reg..s.end_reg).contains(&r.into()))
+        self.fs.locals.get(r as usize) == Some(&true)
+    }
+    fn set_local(&mut self, r: R) {
+        let l = &mut self.fs.locals;
+        l.resize(l.len().max(r as usize + 1), false);
+        l[r as usize] = true;
     }
     fn opt_check(&mut self, opt: bool, c: R) {
         if opt && let Some(&l) = self.fs.chain.last() {

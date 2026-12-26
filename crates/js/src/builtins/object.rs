@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::heap::{E, W, WEC};
-use crate::props::{Desc, Own};
+use crate::props::Desc;
 
 pub(crate) fn init(vm: &mut Vm) {
     let p = vm.intr(I::ObjectProto);
@@ -71,16 +71,25 @@ pub(crate) fn init(vm: &mut Vm) {
                 let o = vm.to_object(a.at(vm, 0))?;
                 let k = vm.to_key(a.at(vm, 1))?;
                 Ok(match vm.get_own(o, k)? {
-                    Some(p) => from_desc(vm, p).into(),
+                    Some(p) => from_desc(vm, p.v, p.flags).into(),
                     None => Value::UNDEFINED,
                 })
             }),
             ("getOwnPropertyDescriptors", 1, |vm, a| {
                 let o = vm.to_object(a.at(vm, 0))?;
                 let out = vm.new_object();
+                // An ordinary object: the names stay, and every value gives way to its description.
+                if vm.copy_whole(out, o) {
+                    for i in 0..vm.heap.objs[out.0].slots.len() {
+                        let v = vm.heap.objs[out.0].slots[i];
+                        let d = from_desc(vm, v, WEC).into();
+                        vm.heap.store(out, d).slots[i] = d;
+                    }
+                    return Ok(out.into());
+                }
                 for k in vm.own_keys(o)? {
                     if let Some(p) = vm.get_own(o, k)? {
-                        let d = from_desc(vm, p);
+                        let d = from_desc(vm, p.v, p.flags);
                         vm.create_data_or_throw(out, k, d.into())?;
                     }
                 }
@@ -321,17 +330,16 @@ fn is_prototype_of(vm: &mut Vm, a: Args) -> JsResult {
     Ok(Value::FALSE)
 }
 
-pub(crate) fn from_desc(vm: &mut Vm, p: Own) -> ObjId {
+pub(crate) fn from_desc(vm: &mut Vm, v: Value, flags: u8) -> ObjId {
+    let flag = |f: u8| Value::bool(flags & f != 0);
+    let Some(Kind::Accessor(g, s)) = v.as_accessor().map(|a| &vm.heap.objs[a.0].kind) else {
+        let shape = vm.realms[vm.realm].desc_shape;
+        return vm.heap.new_obj_shaped(shape, Slots::from(&[v, flag(W), flag(E), flag(C)][..]), Kind::Ordinary);
+    };
+    let (g, s) = (*g, *s);
     let o = vm.new_object();
-    let flag = |f: u8| Value::bool(p.flags & f != 0);
-    if let Some(Kind::Accessor(g, s)) = p.v.as_accessor().map(|a| &vm.heap.objs[a.0].kind) {
-        let (g, s) = (*g, *s);
-        vm.heap.add_prop(o, atoms::get, g, WEC);
-        vm.heap.add_prop(o, atoms::set, s, WEC);
-    } else {
-        vm.heap.add_prop(o, atoms::value, p.v, WEC);
-        vm.heap.add_prop(o, atoms::writable, flag(W), WEC);
-    }
+    vm.heap.add_prop(o, atoms::get, g, WEC);
+    vm.heap.add_prop(o, atoms::set, s, WEC);
     vm.heap.add_prop(o, atoms::enumerable, flag(E), WEC);
     vm.heap.add_prop(o, atoms::configurable, flag(C), WEC);
     o
@@ -429,8 +437,9 @@ fn define_all(vm: &mut Vm, o: ObjId, props: Value) -> JsResult<()> {
     let p = vm.to_object(props)?;
     let mut list = Vec::new();
     for k in vm.own_keys(p)? {
-        if vm.get_own(p, k)?.is_some_and(|x| x.flags & E != 0) {
-            let v = vm.get(p, k)?;
+        if let Some(x) = vm.get_own(p, k)?.filter(|x| x.flags & E != 0) {
+            let known = matches!(vm.heap.objs[p.0].kind, Kind::Ordinary) && !x.v.is_accessor();
+            let v = if known { x.v } else { vm.get(p, k)? };
             list.push((k, to_desc(vm, v)?));
         }
     }
@@ -465,7 +474,16 @@ fn assign_plain(vm: &mut Vm, to: ObjId, from: ObjId) -> bool {
     if to == from || vm.heap.plain_fields(from).is_none() || slots.iter().any(|v| v.is_accessor()) {
         return false;
     }
-    for i in 0..slots.len() {
+    // Writing asks the prototypes, a copy as a whole doesn't: so none of them may know any of these names.
+    let proto = vm.intr(I::ObjectProto);
+    let shape = vm.heap.objs[proto.0].shape;
+    if vm.heap.proto_of(to) == proto
+        && vm.heap.fields(from).is_some_and(|f| f.iter().all(|p| vm.heap.find(shape, p.0).is_none()))
+        && vm.copy_whole(to, from)
+    {
+        return true;
+    }
+    for i in 0..vm.heap.objs[from.0].slots.len() {
         let Some(&(key, _)) = vm.heap.fields(from).and_then(|f| f.get(i)) else { return false };
         let v = vm.heap.objs[from.0].slots[i];
         // What was written so far is written again by the ordinary way, with the same values.

@@ -8,6 +8,7 @@ use crate::{
     locks::Table,
     messages::{Channel, lock},
     windows::Window,
+    worker::Meeting,
 };
 use std::{
     cell::RefCell,
@@ -42,6 +43,8 @@ pub(crate) struct Shelves {
     pub windows: Mutex<HashMap<u64, Window>>,
     /// Open objects `BroadcastChannel` of all tabs and workers.
     pub channels: Mutex<Vec<Channel>>,
+    /// Shared workers by their site, address and name.
+    pub workers: Mutex<HashMap<(String, String, String), Meeting>>,
 }
 
 thread_local! {
