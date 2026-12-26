@@ -19,7 +19,7 @@ use rf_net::crypto;
 use std::{
     collections::HashMap,
     fs, io,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -32,6 +32,8 @@ const LEAST: usize = 4 << 10;
 /// Bytes for one site, and for all of them.
 const SITE: usize = 1 << 20;
 const ALL: u64 = 24 << 20;
+/// No table is longer when unpacked.
+const MOST: u64 = 16 << 20;
 /// A file takes at least this much of the disk.
 const BLOCK: u64 = 4 << 10;
 /// After that many milliseconds the page is asked whether it has loaded, and that many times.
@@ -84,7 +86,7 @@ pub(crate) fn known(vm: &mut Vm, src: &str, module: bool) -> Option<Known> {
     match &mut *w.tables.borrow_mut() {
         Tables::Open { old, asked, .. } => {
             asked.push(key);
-            Some(Known { key, table: old.remove(&key) })
+            Some(Known { key, table: old.remove(&key).and_then(|t| unzip(&t)) })
         }
         _ => None,
     }
@@ -104,10 +106,21 @@ fn wait(vm: &mut Vm, tries: i32) {
 /// Leaves what the engine learned for whoever writes to the disk.
 fn learned(vm: &mut Vm) {
     let Tables::Open { path, asked, .. } = world(vm).tables.replace(Tables::Closed) else { return };
-    let new = vm.take_learned(&asked);
+    let new: Vec<Table> = vm.take_learned(&asked).into_iter().map(|(k, t)| (k, zip(&t))).collect();
     if !new.is_empty() {
         lock(&shelf::mine().tables.waiting).entry(path).or_default().extend(new);
     }
+}
+
+/// A table takes about a third less packed.
+fn zip(b: &[u8]) -> Vec<u8> {
+    let mut w = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    w.write_all(b).and_then(|_| w.finish()).expect("memory takes everything")
+}
+fn unzip(b: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    flate2::read::DeflateDecoder::new(b).take(MOST).read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 /// Runs a script of the page.
@@ -247,5 +260,7 @@ mod tests {
         let left: u64 = fs::read_dir(&dir).unwrap().map(|f| f.unwrap().metadata().unwrap().len()).sum();
         assert!(left <= ALL && left > ALL / 2 && dir.join("b39").exists() && !path.exists());
         fs::remove_dir_all(&dir).unwrap();
+        let table = b"function ".repeat(99);
+        assert!(zip(&table).len() < 40 && unzip(&zip(&table)) == Some(table));
     }
 }
