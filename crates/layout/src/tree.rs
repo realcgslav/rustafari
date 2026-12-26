@@ -347,7 +347,8 @@ impl Box {
     }
 
     pub(crate) fn is_columns(&self) -> bool {
-        self.style.multicol() && matches!(self.kind, Kind::Block | Kind::Lines | Kind::Cell { .. })
+        // The options of a `<select>` are no text to divide. Chrome doesn't either.
+        self.style.multicol() && matches!(self.kind, Kind::Block | Kind::Lines | Kind::Cell { .. }) && !matches!(self.widget, Widget::Select | Widget::List { .. })
     }
 }
 

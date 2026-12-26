@@ -189,8 +189,9 @@ impl Tree {
             let turn = Turn::of(own).then(Turn::of(mode).inverse());
             match self.boxes[id].kind {
                 Kind::Block | Kind::Lines | Kind::Flex | Kind::Grid => {
+                    let columns = self.boxes[id].is_columns();
                     let kind = std::mem::replace(&mut self.boxes[id].kind, Kind::Turn(turn));
-                    let style = Rc::new(contents(&self.boxes[id].style, &kind));
+                    let style = Rc::new(contents(&self.boxes[id].style, &kind, columns));
                     let children = std::mem::take(&mut self.boxes[id].children);
                     let marker = self.boxes[id].marker.take();
                     let inner = self.add(style, kind, children);
@@ -237,7 +238,7 @@ impl Tree {
 }
 
 /// Styl wewnętrznego pudełka: to, co wpływa na układ treści, bez ramek, rozmiaru i położenia.
-fn contents(s: &Style, kind: &Kind) -> Style {
+fn contents(s: &Style, kind: &Kind, columns: bool) -> Style {
     let display = match kind {
         Kind::Flex => Display::Flex,
         Kind::Grid if matches!(s.display, Display::GridLanes | Display::InlineGridLanes) => Display::GridLanes,
@@ -245,7 +246,7 @@ fn contents(s: &Style, kind: &Kind) -> Style {
         _ => Display::FlowRoot,
     };
     let mut base = Style::anonymous(s, display);
-    if s.multicol() {
+    if columns {
         let (r, own) = (Rc::make_mut(&mut base.rare), &s.rare);
         (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto) = (own.column_count, own.column_width, own.column_height, own.column_wrap, own.column_fill_auto);
     }

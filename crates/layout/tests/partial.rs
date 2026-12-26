@@ -344,3 +344,20 @@ fn a_moved_element_chooses_the_same_place() {
         }
     }
 }
+
+/// A `<select>` is no container of columns, also when it stands in one and something else on the page changes.
+#[test]
+fn a_select_has_no_columns() {
+    for select in ["<select class=c style='height:80px'><option>a a a a</select>", "<select class=c size=3><option>a<option>b<option>c</select>", "<select class=c style='writing-mode:vertical-rl;height:80px'><option>a a a a</select>"] {
+        for around in ["", "display:grid"] {
+            hover(".c{columns:3} .c::before{content:'a';display:block} #x:hover{height:40px}", &format!("<div style='{around}'><div class=c>{select}</div><p id=x>b</p></div>"));
+        }
+        let place = |css: &str| {
+            let doc = rf_html::parse(&format!("<!doctype html><body>{select}"));
+            let mut c = Cascade::new(vec![Rc::new(Sheet::parse(css.to_owned()))], (800.0, 600.0), doc.quirks);
+            let tree = layout(&doc, &mut c, &State::default(), &Fonts::system(), &|_, _| None, &|_, _, _| None, &|_| (0.0, 0.0), None).unwrap();
+            tree.boxes.iter().filter(|b| b.node.is_some()).map(|b| (b.x, b.y, b.w, b.h)).collect::<Vec<_>>()
+        };
+        assert_eq!(place(".c{columns:3}"), place(""), "{select}");
+    }
+}

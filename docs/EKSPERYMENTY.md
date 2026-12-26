@@ -3649,7 +3649,7 @@ So the plan did not make scrolling itself more even than counters and floats had
 
 **Research.** "Spineless Traversal for Layout Invalidation" (Kirisame, Wang, Panchekha, arXiv 2411.10659) walks only the dirty fields, in the order of a priority queue over an order-maintenance structure: 1.8 times faster on average than two dirty bits, over 2,216 frames, and slower on 17 % of them. No browser has it. It speeds up finding what is dirty. Here that was a small part: the time went into things that were called dirty and weren't. So the notes above come from the other half of the idea, self-adjusting computation (Acar; Adapton): keep what a piece has read, compare values and not only the fact of a change.
 
-**Tests.** Random changes, each compared with a layout and a plan from nothing: 3,000 seeds by layout and 1,400 by pixels, every one with three kinds of documents and 30 or 40 rounds: no difference. This was before the merge with main; after it a short run of the same test.
+**Tests.** Random changes, each compared with a layout and a plan from nothing: 3,000 seeds by layout and 1,400 by pixels, every one with three kinds of documents and 30 or 40 rounds: no difference. After the merge with main 1,000 more by layout and 300 by pixels, also without one.
 
 ## Do zbadania
 
