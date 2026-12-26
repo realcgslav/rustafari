@@ -263,8 +263,7 @@ fn zapytania_o_media() {
         assert!(!media(q, vp), "{q}");
     }
     assert!(supports("(display: flex) and (not (display: foo))") && supports("selector(:has(a))") && !supports("(foo: bar)"));
-    // What stands still isn't claimed to move with scrolling.
-    assert!(supports("(animation-timeline: auto)") && !supports("(animation-timeline: view())"));
+    assert!(supports("(animation-timeline: view())") && supports("(animation-timeline: scroll(root))") && !supports("(animation-timeline: view(red))"));
 }
 
 #[test]

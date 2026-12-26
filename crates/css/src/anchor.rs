@@ -130,7 +130,7 @@ pub enum Order {
     Block,
 }
 
-fn dashed(c: &mut Cur) -> Option<Rc<str>> {
+pub(crate) fn dashed(c: &mut Cur) -> Option<Rc<str>> {
     c.try_ident(|s| (s.starts_with("--") && s.len() > 2).then(|| s.into()))
 }
 

@@ -402,6 +402,10 @@ pub trait Host {
     fn has_box(&mut self, n: NodeId) -> bool;
     /// Przejścia i animacje strony.
     fn motion(&self) -> rf_css::motion::Handle;
+    /// Where a timeline that runs with scrolling is now, and the element that scrolls: the root of the document for the window.
+    fn timeline(&mut self, _at: rf_css::motion::Place, _line: &rf_css::timeline::Line) -> Option<(rf_css::timeline::Reading, NodeId)> {
+        None
+    }
     /// Przelicza style i układ, jeśli coś się zmieniło.
     fn flush(&mut self);
     /// Stan obrazu `<img>`: `None`, gdy jeszcze nie przyszedł, a zerowy rozmiar, gdy się nie udał.

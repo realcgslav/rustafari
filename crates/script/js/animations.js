@@ -25,6 +25,85 @@
   delete DocumentTimeline.origin;
   const timeline = new DocumentTimeline();
 
+  // --- Timelines that run with scrolling. Their time is in percent. ---
+  const percent = (v) => $.use('CSS').percent(v);
+  const axes = ['block', 'inline', 'x', 'y'];
+  let seen = new Map(), seenAt = null, last = 0;
+  const numbers = new WeakMap();
+  const numberOf = (n) => { if (!n) return 0; if (!numbers.has(n)) numbers.set(n, ++last); return numbers.get(n); };
+  /** The time of a timeline and the ends of a range on it, the same through a whole frame. */
+  const readLine = (s, start = 'normal', end = 'normal') => {
+    const at = $.motionTime(), key = [s.kind, numberOf(s.node), s.pseudo, s.axis, s.inset, start, end].join('|');
+    if (at !== seenAt) { seenAt = at; seen = new Map(); }
+    if (!seen.has(key)) seen.set(key, $.lineRead(...flatLine(s), start, end));
+    return seen.get(key);
+  };
+  const flatLine = (s) => [s.kind, s.node, s.pseudo, s.axis, s.inset];
+  const insetOf = (v) => {
+    if (v === undefined) return 'auto';
+    const list = typeof v === 'string' || !v?.[Symbol.iterator] ? [v] : [...v];
+    const text = list.map((x) => x?.unit === 'number' ? 'bad' : `${x}`).join(' ');
+    if (list.length < 1 || list.length > 2 || !$.lineInset(text)) throw new TypeError(`Failed to construct 'ViewTimeline': '${text}' is not a valid inset.`);
+    return text;
+  };
+  class ScrollTimeline extends AnimationTimeline {
+    #s;
+    constructor(o, key) {
+      super(own);
+      if (key === own) { this.#s = o; return; }
+      const view = new.target === ViewTimeline || this instanceof ViewTimeline;
+      const name = view ? 'ViewTimeline' : 'ScrollTimeline', axis = o?.axis === undefined ? 'block' : `${o.axis}`;
+      if (!axes.includes(axis)) throw new TypeError(`Failed to construct '${name}': '${axis}' is not a valid enum value of type ScrollAxis.`);
+      const node = view ? o?.subject : o?.source;
+      if (node !== undefined && node !== null && !(node instanceof Element)) throw new TypeError(`Failed to construct '${name}': the ${view ? 'subject' : 'source'} is not of type 'Element'.`);
+      const root = !view && (node === undefined || node && node === document.scrollingElement);
+      this.#s = { kind: root ? 'root' : view ? 'view' : 'self', node: node ?? null, pseudo: '', axis, inset: view ? insetOf(o?.inset) : 'auto', bare: node === null };
+    }
+    get source() {
+      const s = this.#s;
+      if (s.bare) return null;
+      if (s.kind === 'self') return s.node;
+      return s.kind === 'root' ? document.scrollingElement : ((n) => n === document ? document.scrollingElement : n)($.lineSource(...flatLine(s)));
+    }
+    get axis() { return this.#s.axis; }
+    get currentTime() { const t = readLine(this.#s)[0]; return t === null ? null : percent(t); }
+    get duration() { return percent(100); }
+    static of(t) { return t instanceof ScrollTimeline ? t.#s : null; }
+  }
+  const lineOf = ScrollTimeline.of;
+  delete ScrollTimeline.of;
+  class ViewTimeline extends ScrollTimeline {
+    get subject() { return lineOf(this).node; }
+    get startOffset() { return offset(this, 3); }
+    get endOffset() { return offset(this, 4); }
+  }
+  const offset = (t, i) => { const v = readLine(lineOf(t))[i]; return v === null ? null : $.use('CSS').px(v); };
+  /** The timeline of an animation from a style sheet. The same one is the same object. */
+  const lines = new WeakMap();
+  const lineFrom = (i) => {
+    if (!i) return null;
+    const [kind, node, pseudo, axis, inset] = i, key = [kind, pseudo, axis, inset].join('|');
+    if (!lines.has(node)) lines.set(node, new Map());
+    const own_ = lines.get(node);
+    if (!own_.has(key)) own_.set(key, new (kind === 'view' ? ViewTimeline : ScrollTimeline)({ kind, node, pseudo, axis, inset, bare: false }, own));
+    return own_.get(key);
+  };
+  /** An end of a range as text for the engine. */
+  const edgeOf = (v) => {
+    if (typeof v === 'object' && v !== null && !('unit' in v)) {
+      const name = v.rangeName === undefined || v.rangeName === 'none' ? '' : `${v.rangeName}`;
+      v = `${name} ${v.offset === undefined || v.offset === null ? '' : v.offset}`.trim() || 'normal';
+    }
+    v = `${v}`.trim();
+    if (!$.lineEdge(v)) throw new TypeError(`'${v}' is not a valid animation range.`);
+    return v;
+  };
+  const showEdge = (v, end) => {
+    if (v === 'normal') return v;
+    const [name, value, unit] = $.lineEdge(v, end);
+    return { rangeName: name || 'none', offset: new ($.use('CSSUnitValue'))(value, unit) };
+  };
+
   // --- Czas trwania ---
   const START = { delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' };
   const enums = { fill: ['none', 'forwards', 'backwards', 'both', 'auto'], direction: ['normal', 'reverse', 'alternate', 'alternate-reverse'] };
@@ -55,7 +134,17 @@
   };
   const flat = (t) => [t.delay, t.endDelay, t.duration === 'auto' ? 0 : t.duration, t.iterations, t.iterationStart, t.direction, t.fill === 'auto' ? 'none' : t.fill, t.easing];
   const active = (t) => { const d = t.duration === 'auto' ? 0 : t.duration; return d === 0 || t.iterations === 0 ? 0 : d * t.iterations; };
-  const endOf = (e) => e ? Math.max(0, e.timing.delay + active(e.timing) + e.timing.endDelay) : 0;
+  const driven = (a) => a?.line ? lineOf(a.line) : null;
+  /** The timing an animation really has: on a scroll timeline it takes the whole range. */
+  const real = (e, t = e.timing) => {
+    const a = e.animation, s = driven(a);
+    if (!s) return t;
+    const [, from, to] = readLine(s, a.from, a.to), long = Math.max(0, to - from);
+    if (t.duration === 'auto') return { ...t, delay: 0, endDelay: 0, duration: t.iterations ? long / t.iterations : 0 };
+    const whole = t.delay + active(t) + t.endDelay, k = whole > 0 && whole < Infinity ? long / whole : 0;
+    return { ...t, delay: t.delay * k, endDelay: t.endDelay * k, duration: t.duration * k };
+  };
+  const endOf = (e) => { if (!e) return 0; const t = real(e); return Math.max(0, t.delay + active(t) + t.endDelay); };
 
   // --- Klatki kluczowe ---
   const items = (v, name) => {
@@ -71,9 +160,26 @@
     }
     return out.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   };
-  const offsetOf = (v) => v === null || v === undefined ? null : number(v, 'offset');
+  /** The place of a keyframe: a number, or a part of the timeline such as `entry 25%`. */
+  const offsetOf = (v) => {
+    if (v === null || v === undefined) return { offset: null, stage: null };
+    if (typeof v === 'object' && 'rangeName' in v) v = `${v.rangeName} ${v.offset ?? '0%'}`;
+    else if (typeof v === 'object' && v.unit === 'percent') v = v.value / 100;
+    if (typeof v !== 'string' || Number.isFinite(+v)) return { offset: number(v, 'offset'), stage: null };
+    const e = $.lineEdge(v, false);
+    if (!e || e[2] !== 'percent') bad(`'${v}' is not a valid offset.`);
+    return e[0] ? { offset: null, stage: `${e[0]} ${e[1]}%` } : { offset: e[1] / 100, stage: null };
+  };
+  /** Where a part of the timeline falls between the ends of the range. */
+  const placeOf = (a, stage) => {
+    const s = driven(a);
+    if (!s) return null;
+    const [t, from, to] = readLine(s, a.from, a.to);
+    return t === null ? null : to > from ? (readLine(s, stage, a.to)[1] - from) / (to - from) : NaN;
+  };
   const compositeOf = (v) => pick(v, [...composites, 'auto'], 'composite');
-  const spread = (list) => {
+  const spread = (all) => {
+    const list = all.filter((f) => !f.stage);
     const n = list.length;
     if (!n) return;
     for (const k of list) k.computed = k.offset;
@@ -96,12 +202,12 @@
       if (typeof iterate !== 'function') bad('Symbol.iterator is not a function.');
       for (const k of o) {
         if (k !== null && k !== undefined && typeof k !== 'object') bad('Keyframes must be objects, or null or undefined.');
-        const f = { offset: null, easing: 'linear', composite: 'auto', values: [] };
+        const f = { offset: null, stage: null, easing: 'linear', composite: 'auto', values: [] };
         if (k) {
           const { composite, easing, offset } = k;
           if (composite !== undefined) f.composite = compositeOf(composite);
           if (easing !== undefined) f.easing = `${easing}`;
-          f.offset = offsetOf(offset);
+          Object.assign(f, offsetOf(offset));
           for (const [js, css, parts] of properties(k)) f.values.push([js, css, parts, `${k[js]}`]);
         }
         out.push(f);
@@ -120,12 +226,12 @@
         const list = items(o[js]).map((v) => `${v}`);
         list.forEach((v, i) => {
           const c = list.length === 1 ? 1 : i / (list.length - 1);
-          if (!at.has(c)) at.set(c, { offset: null, easing: 'linear', composite: 'auto', values: [] });
+          if (!at.has(c)) at.set(c, { offset: null, stage: null, easing: 'linear', composite: 'auto', values: [] });
           at.get(c).values.push([js, css, parts, v]);
         });
       }
       out = [...at.keys()].sort((a, b) => a - b).map((k) => at.get(k));
-      out.forEach((f, i) => { if (i < offsets.length) f.offset = offsets[i]; });
+      out.forEach((f, i) => { if (i < offsets.length) Object.assign(f, offsets[i]); });
       let last = 0;
       for (const f of out) {
         if (f.offset === null) continue;
@@ -148,7 +254,7 @@
   };
   /** Klatki w postaci, której oczekuje silnik. Szczegółowe właściwości wygrywają ze skrótami. */
   const plain = (frames) => frames.flatMap((f) => [
-    f.computed, f.easing, f.composite,
+    f.stage ?? f.computed, f.easing, f.composite,
     [...f.values].sort((a, b) => b[2] - a[2]).map(([, css, , v]) => `${css}:${v}`).join(';')
   ]);
 
@@ -159,9 +265,10 @@
     getTiming() { const t = sync(this.#e).timing; return { delay: t.delay, direction: t.direction, duration: t.duration, easing: t.easing, endDelay: t.endDelay, fill: t.fill, iterationStart: t.iterationStart, iterations: t.iterations }; }
     getComputedTiming() {
       const e = sync(this.#e), t = e.timing, a = e.animation, local = a ? currentTime(a) : null;
-      const [, progress, iteration] = $.motionAt(local, a ? a.rate < 0 : false, ...flat(t));
-      const o = this.getTiming();
-      return { ...o, startTime: 0, fill: t.fill === 'auto' ? 'none' : t.fill, duration: t.duration === 'auto' ? 0 : t.duration, activeDuration: active(t), currentIteration: iteration, endTime: endOf(e), localTime: local, progress };
+      const r = real(e, t), line = driven(a), at = line ? readLine(line)[0] : null;
+      const [, progress, iteration] = $.motionAt(local, a ? a.rate < 0 : false, ...flat(r), at !== null && (Math.abs(at) < 1e-6 || Math.abs(at - 100) < 1e-6));
+      const o = this.getTiming(), show = (v) => v !== null && line ? percent(v) : v;
+      return { ...o, startTime: show(0), fill: t.fill === 'auto' ? 'none' : t.fill, delay: t.delay, endDelay: t.endDelay, duration: show(r.duration === 'auto' ? 0 : r.duration), activeDuration: show(active(r)), currentIteration: iteration, endTime: show(endOf(e)), localTime: show(local), progress };
     }
     updateTiming(o) {
       const e = sync(this.#e);
@@ -169,7 +276,7 @@
       e.timed = true;
       const a = e.animation;
       if (!a) return;
-      if (a.known) $.motionTiming(a.id, ...flat(e.timing));
+      if (a.known) $.motionTiming(a.id, ...flat(e.timing), e.timing.duration === 'auto');
       settle(a, false, false);
       store(a);
     }
@@ -187,7 +294,7 @@
     }
     return e;
   };
-  const unpack = (i) => ({ delay: i[5], endDelay: i[6], duration: i[7], iterations: i[8], iterationStart: i[9], direction: i[10], fill: i[11], easing: i[12] });
+  const unpack = (i) => ({ delay: i[5], endDelay: i[6], duration: i[7] < 0 ? 'auto' : i[7], iterations: i[8], iterationStart: i[9], direction: i[10], fill: i[11], easing: i[12] });
   const pseudos = /^::(before|after|marker|backdrop|placeholder|selection|file-selector-button|first-letter|first-line|details-content|target-text|spelling-error|grammar-error|search-text|cue|checkmark|picker-icon|picker\([^()]+\)|highlight\([^()]+\)|scroll-marker|scroll-marker-group|scroll-button\([^()]+\)|column|view-transition|view-transition-(group|image-pair|old|new)\([^()]+\))$/i;
   const pseudoOf = (v) => {
     if (v === null || v === undefined) return null;
@@ -231,7 +338,7 @@
     getKeyframes() {
       const e = sync(this.#e);
       return (e.frames ?? read(e)).map((f) => {
-        const o = { offset: f.offset, computedOffset: f.computed, easing: f.easing, composite: f.composite };
+        const o = { offset: f.stage ? showEdge(f.stage, false) : f.offset, computedOffset: f.stage ? placeOf(e.animation, f.stage) : f.computed, easing: f.easing, composite: f.composite };
         for (const [js, , , v] of f.values) o[js] = v;
         return o;
       });
@@ -246,8 +353,8 @@
     if (a?.known) $.motionKeys(a.id, e.composite, ...plain(e.frames ?? read(e)));
   };
   /** Klatki animacji z arkusza, z wartościami policzonymi dla elementu. */
-  const read = (e) => $.motionFrames(e.animation.id).map(([offset, easing, composite, ...values]) => ({
-    offset, computed: offset, easing, composite, values: values.map(([js, v]) => [js, ...$.motionProperty(js) ?? [js, 1], v])
+  const read = (e) => $.motionFrames(e.animation.id).map(([offset, stage, easing, composite, ...values]) => ({
+    offset, stage, computed: offset, easing, composite, values: values.map(([js, v]) => [js, ...$.motionProperty(js) ?? [js, 1], v])
   }));
 
   // --- Animacja ---
@@ -259,7 +366,7 @@
     p.done = false;
     return p;
   };
-  const now = (a) => a.line ? a.line.currentTime : null;
+  const now = (a) => { const s = driven(a); return s ? readLine(s)[0] : a.line ? a.line.currentTime : null; };
   const currentTime = (a) => {
     if (a.hold !== null) return a.hold;
     const t = now(a);
@@ -280,9 +387,13 @@
     if (c) {
       const waited = a.wait;
       [a.start, a.hold, a.rate, a.wait, a.next] = c;
+      if (a.css && c[5] !== undefined) a.line = c[5] ? lineFrom($.motionLine(a.id)) : timeline;
       if (a.start !== null) a.start -= origin(a.line);
+      if (a.css && !a.ranged && driven(a)) [a.from, a.to] = $.motionRange(a.id);
       if (waited && !a.wait) a.ready.resolve(a.self);
       if (!waited && a.wait) a.ready = promise();
+      // The engine only follows the scrolling. That an animation stops at its end is known here.
+      if (driven(a)) settle(a, false, false);
       return a;
     }
     // Silnik nie zna już tej animacji: przejście dobiegło końca albo zmieniły się style.
@@ -299,10 +410,14 @@
     }
     return a;
   };
-  const clockOf = (a) => [a.start === null ? null : a.start + origin(a.line), a.hold, a.rate, a.wait, a.next, a.mine];
+  /** The same after changes of style that may have stopped or started an animation from a style sheet. */
+  const styled = (a) => { if (a.css) $.motionFlush(); return pull(a); };
+  const clockOf = (a) => [a.start === null ? null : a.start + origin(a.line), driven(a) && a.start !== null && a.rate !== 0 ? null : a.hold, a.rate, a.wait, a.next, a.mine, a.auto];
   const put = (a) => {
     const e = a.effect;
     $.motionPut(a.id, e?.target ?? null, e?.pseudo ?? '', ...clockOf(a), ...flat(e?.timing ?? START), e?.composite ?? 'replace', ...plain(e?.frames ?? []));
+    const s = driven(a);
+    if (s) $.motionLead(a.id, ...flatLine(s), a.from, a.to, e?.timing.duration === 'auto', a.auto);
   };
   /** Oddaje animację silnikowi. Skończona i bezczynna nie jest mu potrzebna. */
   const store = (a) => {
@@ -313,7 +428,7 @@
       if (state === 'idle') $.motionDrop(a.id); else $.motionClock(a.id, ...clockOf(a));
       return;
     }
-    const held = a.line && state !== 'idle' && a.replace !== 'removed' && (state !== 'finished' || a.wait || fill || $.motionAt(currentTime(a), a.rate < 0, ...flat(e?.timing ?? START))[1] !== null);
+    const held = a.line && state !== 'idle' && a.replace !== 'removed' && (driven(a) || state !== 'finished' || a.wait || fill || $.motionAt(currentTime(a), a.rate < 0, ...flat(e?.timing ?? START))[1] !== null);
     if (!held) {
       if (a.known) { a.known = false; all.delete(a.id); if (e && !e.frames) e.frames = read(e); $.motionDrop(a.id); }
     } else if (a.known) {
@@ -389,6 +504,7 @@
     const t = now(a);
     if (a.hold !== null || a.start === null || t === null || a.rate === 0) a.hold = v; else a.start = t - v / a.rate;
     if (t === null) a.start = null;
+    a.auto = false;
     a.prev = null;
     if (a.wait === 2) {
       a.hold = v;
@@ -402,6 +518,15 @@
   };
   const play = (a, rewind) => {
     const paused = a.wait === 2, r = target(a), end = endOf(a.effect), t = currentTime(a);
+    // On a scroll timeline the place of the page decides where the animation is, so it only has to be tied to its range.
+    if (driven(a)) {
+      if (!rewind && a.start === null && a.hold === null) return;
+      if (rewind) { a.auto = true; a.hold = a.start = null; }
+      else { a.auto = false; a.hold = t; a.start = null; }
+      if (!a.wait) a.ready = promise();
+      a.wait = 1;
+      return;
+    }
     let ready = false, seek = null;
     if (rewind && r >= 0 && (t === null || t < 0 || t >= end)) seek = 0;
     else if (rewind && r < 0 && (t === null || t <= 0 || t > end)) {
@@ -435,6 +560,10 @@
     static of(o) { return o.#a; }
     get id() { return this.#a.name; }
     set id(v) { this.#a.name = `${v}`; }
+    get rangeStart() { const a = pull(this.#a); return showEdge(a.css && a.known && !a.ranged ? $.motionRange(a.id)[0] : a.from, false); }
+    set rangeStart(v) { range(pull(this.#a), edgeOf(v), null); }
+    get rangeEnd() { const a = pull(this.#a); return showEdge(a.css && a.known && !a.ranged ? $.motionRange(a.id)[1] : a.to, true); }
+    set rangeEnd(v) { range(pull(this.#a), null, edgeOf(v)); }
     get effect() { return this.#a.effect?.self ?? null; }
     set effect(v) {
       if (v !== null && !(v instanceof AnimationEffect)) throw new TypeError("Failed to set the 'effect' property on 'Animation': parameter 1 is not of type 'AnimationEffect'.");
@@ -448,21 +577,32 @@
       if (e) attach(a, e);
       again(a);
     }
-    get timeline() { return this.#a.line; }
+    get timeline() { return pull(this.#a).line; }
     set timeline(v) {
       const a = pull(this.#a);
       if (v !== null && !(v instanceof AnimationTimeline)) throw new TypeError("Failed to set the 'timeline' property on 'Animation': parameter 1 is not of type 'AnimationTimeline'.");
       if (v === a.line) return;
-      const t = currentTime(a);
+      const t = currentTime(a), was = stateOf(a), end = endOf(a.effect), old = driven(a);
       a.line = v;
-      if (a.start !== null) a.hold = null;
+      a.auto = false;
+      if (driven(a)) {
+        // It takes its place on the new timeline with the next frame.
+        a.start = null;
+        a.hold = was === 'paused' && t !== null && end ? t / end * endOf(a.effect) : null;
+        if (was === 'running' || was === 'finished') { a.auto = true; if (!a.wait) a.ready = promise(); a.wait = 1; }
+      } else if (old && t !== null) {
+        a.start = null;
+        a.hold = end ? t / end * endOf(a.effect) : 0;
+        if (was === 'running' || was === 'finished') { if (!a.wait) a.ready = promise(); a.wait = 1; }
+      } else if (a.start !== null) a.hold = null;
       else if (t !== null) a.hold = t;
       again(a);
     }
-    get startTime() { return pull(this.#a).start; }
+    get startTime() { const a = pull(this.#a); return show(a, a.start); }
     set startTime(v) {
       const a = pull(this.#a);
-      v = v === null ? null : number(v, 'startTime');
+      v = v === null ? null : numberish(a, v, 'startTime');
+      a.auto = false;
       const t = now(a);
       if (t === null && v !== null) a.hold = null;
       const before = currentTime(a);
@@ -474,14 +614,14 @@
       settle(a, true, false);
       store(a);
     }
-    get currentTime() { return currentTime(pull(this.#a)); }
+    get currentTime() { const a = pull(this.#a); return show(a, currentTime(a)); }
     set currentTime(v) {
       const a = pull(this.#a);
       if (v === null || v === undefined) {
         if (currentTime(a) !== null) throw new TypeError("Failed to set the 'currentTime' property on 'Animation': currentTime may not be changed from resolved to unresolved.");
         return;
       }
-      seek(a, number(v, 'currentTime'));
+      seek(a, numberish(a, v, 'currentTime'));
     }
     get playbackRate() { return pull(this.#a).rate; }
     set playbackRate(v) {
@@ -489,11 +629,17 @@
       v = number(v, 'playbackRate');
       a.next = null;
       const t = currentTime(a);
+      const turned = a.rate < 0 !== v < 0;
       a.rate = v;
-      if (t !== null) seek(a, t); else store(a);
+      if (driven(a) && a.start !== null) {
+        // Scrolling goes both ways, so the place on the page stays and the time changes.
+        if (turned) a.start = endOf(a.effect) - a.start;
+        settle(a, false, false);
+        store(a);
+      } else if (t !== null) seek(a, t); else store(a);
     }
-    get playState() { return stateOf(pull(this.#a)); }
-    get pending() { return pull(this.#a).wait !== 0; }
+    get playState() { return stateOf(styled(this.#a)); }
+    get pending() { return styled(this.#a).wait !== 0; }
     get overallProgress() {
       const a = pull(this.#a), t = currentTime(a), end = endOf(a.effect);
       if (t === null || !a.effect) return null;
@@ -501,7 +647,7 @@
       return end === Infinity ? 0 : Math.min(Math.max(t / end, 0), 1);
     }
     get replaceState() { return this.#a.replace; }
-    get ready() { return pull(this.#a).ready.promise; }
+    get ready() { return styled(this.#a).ready.promise; }
     get finished() { return pull(this.#a).finished.promise; }
     play() { const a = pull(this.#a); a.mine = true; play(a, true); store(a); }
     pause() {
@@ -510,7 +656,8 @@
       if (a.wait === 2 || stateOf(a) === 'paused') return;
       const end = endOf(a.effect);
       let seek = null;
-      if (currentTime(a) === null) {
+      if (currentTime(a) === null && driven(a)) a.auto = true;
+      else if (currentTime(a) === null) {
         if (a.rate >= 0) seek = 0;
         else if (end === Infinity) throw err("Failed to execute 'pause' on 'Animation': Cannot pause reversed Animation with infinite target effect end.", 'InvalidStateError');
         else seek = end;
@@ -537,7 +684,8 @@
       a.hold = limit;
       if (t !== null) { a.start = t - limit / a.rate; }
       a.prev = null;
-      if (a.wait) { a.wait = 0; if (a.start !== null) a.ready.resolve(this); }
+      a.auto = false;
+      if (a.wait && a.start !== null) { a.wait = 0; a.ready.resolve(this); }
       settle(a, true, true);
       store(a);
     }
@@ -581,10 +729,25 @@
       for (const [n, v] of values) el.style.setProperty(n, v);
     }
   }
+  const show = (a, v) => v !== null && driven(a) ? percent(v) : v;
+  /** A time given by the page: percent on a scroll timeline, milliseconds elsewhere. */
+  const numberish = (a, v, name) => {
+    const unit = typeof v === 'object' && v !== null ? v.unit : undefined, line = driven(a);
+    if (line ? unit !== 'percent' : unit !== undefined && !['ms', 's', 'number'].includes(unit)) throw new TypeError(`Failed to set the '${name}' property on 'Animation': ${line ? 'a percentage is needed for a progress based timeline' : 'percentages need a progress based timeline'}.`);
+    return number(unit === undefined ? v : v.value * (unit === 's' ? 1000 : 1), name);
+  };
+  const range = (a, from, to) => {
+    if (a.css && a.known && !a.ranged) [a.from, a.to] = $.motionRange(a.id);
+    a.ranged = true;
+    a.from = from ?? a.from;
+    a.to = to ?? a.to;
+    if (a.known && driven(a)) $.motionRange(a.id, a.from, a.to);
+    if (driven(a)) settle(a, false, false);
+  };
   delete Animation.of;
   $.handlers(Animation.prototype, 'finish cancel remove');
   const make = (o) => {
-    const a = { effect: null, line: timeline, start: null, hold: null, rate: 1, next: null, wait: 0, prev: null, known: false, css: false, mine: false, name: '', replace: 'active', telling: false, ready: promise(), finished: promise(), ...o };
+    const a = { effect: null, line: timeline, start: null, hold: null, rate: 1, next: null, wait: 0, prev: null, known: false, css: false, mine: false, auto: true, from: 'normal', to: 'normal', ranged: false, name: '', replace: 'active', telling: false, ready: promise(), finished: promise(), ...o };
     a.ready.resolve();
     return a;
   };
@@ -611,6 +774,7 @@
     const i = $.motionInfo(id), c = $.motionClock(id);
     const a = make({ id, known: true, css: true });
     [a.start, a.hold, a.rate, a.wait, a.next] = c;
+    if (c[5]) { a.line = lineFrom($.motionLine(id)); [a.from, a.to] = $.motionRange(id); }
     a.ready = promise();
     const e = { target: i[2], pseudo: i[3] || null, composite: i[4], timing: unpack(i), frames: null, animation: null };
     const self = new (i[0] === 'CSSTransition' ? CSSTransition : CSSAnimation)(a, own, i[1]);
@@ -628,6 +792,8 @@
     const effect = new KeyframeEffect(el, frames, options);
     const a = new Animation(effect, o.timeline === undefined ? timeline : o.timeline);
     if (o.id !== undefined) a.id = `${o.id}`;
+    if (o.rangeStart !== undefined) a.rangeStart = o.rangeStart;
+    if (o.rangeEnd !== undefined) a.rangeEnd = o.rangeEnd;
     a.play();
     return a;
   };
@@ -661,7 +827,7 @@
       if (!a.known) continue;
       const was = a.hold;
       settle(a, false, false);
-      if (!a.css && (a.hold !== was || stateOf(a) === 'finished')) store(a);
+      if (!a.css && !driven(a) && (a.hold !== was || stateOf(a) === 'finished')) store(a);
     }
     replaceable();
   };
@@ -672,6 +838,6 @@
     for (const [a, kind, currentTime, , timelineTime] of list) $.fire(a.self, 'AnimationPlaybackEvent', kind, { currentTime, timelineTime });
   };
 
-  $.brand(AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition);
-  return { AnimationTimeline, DocumentTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition, timeline, animate, getAnimations, motionTick, motionEvents };
+  $.brand(AnimationTimeline, DocumentTimeline, ScrollTimeline, ViewTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition);
+  return { AnimationTimeline, DocumentTimeline, ScrollTimeline, ViewTimeline, AnimationEffect, KeyframeEffect, Animation, CSSAnimation, CSSTransition, timeline, animate, getAnimations, motionTick, motionEvents };
 })

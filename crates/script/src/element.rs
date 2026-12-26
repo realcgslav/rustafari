@@ -853,8 +853,9 @@ fn go(vm: &mut Vm, a: &Args, to: impl FnOnce((f32, f32)) -> (f32, f32)) -> R {
     let to = to(from);
     let k = if view { 1.0 } else { metrics(vm, a)?.0.scale() };
     let to = (to.0 * k, to.1 * k);
-    // Powrót na początek strony, która na nim stoi, nie wymaga układu. Robią to routery przy każdym przejściu.
-    if w.doc(|d| d.is_connected(n)) && !(view && from == (0.0, 0.0) && to.0 <= 0.0 && to.1 <= 0.0) {
+    // Going back to the top of a page that stands there needs no layout. Routers do it at every step. A page that begins on the
+    // right scrolls to negative places, so only zero is sure to be the beginning.
+    if w.doc(|d| d.is_connected(n)) && !(view && from == (0.0, 0.0) && to.0 == 0.0 && to.1 <= 0.0) {
         w.host.borrow_mut().scroll_to((!view).then_some(n), to);
     }
     Ok(Value::UNDEFINED)

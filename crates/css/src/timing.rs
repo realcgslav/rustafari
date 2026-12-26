@@ -4,6 +4,7 @@ use crate::{
     canon,
     computed::number,
     style::{Direction, FillMode, List, Moves, Stacking, copy_moves},
+    timeline::{self, AUTO},
     values::Cur,
 };
 use std::{fmt::Write, rc::Rc};
@@ -211,15 +212,16 @@ impl Timing {
     }
 
     /// `back` oznacza ruch wstecz, który na granicach faz rozstrzyga odwrotnie.
-    pub fn at(&self, time: Option<f64>, back: bool) -> Moment {
+    /// `ends` is for an animation driven by scrolling that is at the end of its timeline: that end still belongs to it.
+    pub fn at(&self, time: Option<f64>, back: bool, ends: bool) -> Moment {
         let idle = Moment { phase: Phase::Idle, progress: None, iteration: 0.0 };
         let Some(time) = time else { return idle };
         let active = self.active();
         let before = self.delay.min(self.end()).max(0.0);
         let after = (self.delay + active).min(self.end()).max(0.0);
-        let phase = if time < before || back && time == before {
+        let phase = if time < before || back && !ends && time == before {
             Phase::Before
-        } else if time > after || !back && time == after {
+        } else if time > after || !back && !ends && time == after {
             Phase::After
         } else {
             Phase::Active
@@ -231,8 +233,9 @@ impl Timing {
             Phase::After if to => (time - self.delay).min(active).max(0.0),
             _ => return Moment { phase, ..idle },
         };
-        let overall = if self.duration == 0.0 { if phase == Phase::Before { 0.0 } else { self.iterations } } else { spent / self.duration } + self.start;
-        let last = phase != Phase::Before && spent == active && self.iterations != 0.0;
+        // Parts of a percent rarely add up to exactly the whole.
+        let last = phase != Phase::Before && (spent == active || (spent - active).abs() < active * 1e-9) && self.iterations != 0.0;
+        let overall = if last || self.duration == 0.0 { if phase == Phase::Before { 0.0 } else { self.iterations } } else { spent / self.duration } + self.start;
         let mut simple = if overall.is_infinite() { self.start % 1.0 } else { overall % 1.0 };
         if simple == 0.0 && last && overall != 0.0 {
             simple = 1.0;
@@ -260,12 +263,12 @@ pub(crate) fn nth<T: Clone>(l: &List<T>, i: usize, or: T) -> T {
     l.as_ref().map_or(or, |l| l[i % l.len()].clone())
 }
 
-fn commas<T>(c: &mut Cur, f: impl Fn(&mut Cur) -> Option<T>) -> Option<List<T>> {
+pub(crate) fn commas<T>(c: &mut Cur, f: impl Fn(&mut Cur) -> Option<T>) -> Option<List<T>> {
     Some(Some(c.split_commas().iter_mut().map(|c| f(c).filter(|_| c.done())).collect::<Option<Rc<[T]>>>()?))
 }
 
 fn duration(c: &mut Cur) -> Option<f32> {
-    if c.keyword("auto") { Some(0.0) } else { c.seconds().filter(|v| *v >= 0.0) }
+    if c.keyword("auto") { Some(AUTO) } else { c.seconds().filter(|v| *v >= 0.0) }
 }
 
 fn iterations(c: &mut Cur) -> Option<f32> {
@@ -290,6 +293,11 @@ fn property(c: &mut Cur) -> Option<Rc<str>> {
 
 const BEHAVIOR: [(&str, bool); 2] = [("normal", false), ("allow-discrete", true)];
 const RUNNING: [(&str, bool); 2] = [("running", false), ("paused", true)];
+
+/// Whether the property is one of [`Moves`].
+pub(crate) fn moves(name: &str) -> bool {
+    ["transition", "animation", "scroll-timeline", "view-timeline", "timeline-scope"].iter().any(|p| name.starts_with(p))
+}
 
 /// Ustawia właściwość ruchu. `None` oznacza błąd albo nieznaną nazwę.
 pub(crate) fn apply(m: &mut Moves, name: &str, c: &mut Cur) -> Option<()> {
@@ -316,12 +324,6 @@ pub(crate) fn apply(m: &mut Moves, name: &str, c: &mut Cur) -> Option<()> {
         "animation-fill-mode" => m.animation_fill = commas(c, |c| c.one_of(FillMode::TABLE))?,
         "animation-play-state" => m.animation_paused = commas(c, |c| c.one_of(&RUNNING))?,
         "animation-composition" => m.animation_stacking = commas(c, |c| c.one_of(Stacking::TABLE))?,
-        "animation-timeline" => {
-            m.animation_timeline = commas(c, |c| {
-                let text = c.rest().to_ascii_lowercase();
-                (c.ident().is_some() || c.function().is_some()).then(|| text.into())
-            })?;
-        }
         "transition" => {
             let mut out = Moves::default();
             let mut parts = c.split_commas();
@@ -385,11 +387,11 @@ pub(crate) fn apply(m: &mut Moves, name: &str, c: &mut Cur) -> Option<()> {
                         return None;
                     }
                 }
-                let time = |i: usize| times.get(i).copied().unwrap_or(0.0);
-                if time(0) < 0.0 {
+                let long = times.first().copied().unwrap_or(AUTO);
+                if long < 0.0 && long != AUTO {
                     return None;
                 }
-                rows.push((time(0), easing.unwrap_or(Easing::EASE), time(1), count.unwrap_or(1.0), direction.unwrap_or(Direction::Normal), fill.unwrap_or(FillMode::None), paused.unwrap_or(false), name.flatten()));
+                rows.push((long, easing.unwrap_or(Easing::EASE), times.get(1).copied().unwrap_or(0.0), count.unwrap_or(1.0), direction.unwrap_or(Direction::Normal), fill.unwrap_or(FillMode::None), paused.unwrap_or(false), name.flatten()));
             }
             out.animation_duration = Some(rows.iter().map(|r| r.0).collect());
             out.animation_easing = Some(rows.iter().map(|r| r.1.clone()).collect());
@@ -402,7 +404,7 @@ pub(crate) fn apply(m: &mut Moves, name: &str, c: &mut Cur) -> Option<()> {
             copy_moves(m, &out, "animation-");
             return Some(());
         }
-        _ => return None,
+        _ => return timeline::apply(m, name, c),
     }
     // Listę pilnuje `commas`, a przy skrótach pętle powyżej.
     Some(())
@@ -431,6 +433,8 @@ impl Moves {
             move |v| table.iter().find(|t| t.1 == *v).map_or("", |t| t.0).into()
         }
         let time = |v: &f32| number(*v) + "s";
+        // Older pages expect a number, so `auto` shows only where it means something else.
+        let long = |v: &f32| if *v != AUTO { time(v) } else if self.animation_timeline.is_some() { "auto".into() } else { "0s".into() };
         let count = |v: &f32| if v.is_infinite() { "infinite".into() } else { number(*v) };
         let title = |n: &Option<Rc<str>>| n.as_ref().map_or("none".into(), |n| if WIDE.iter().chain(&["none"]).any(|w| w.eq_ignore_ascii_case(n)) { format!("\"{n}\"") } else { canon::ident(n) });
         Some(match name {
@@ -440,7 +444,7 @@ impl Moves {
             "transition-timing-function" => list(&self.transition_easing, "ease", Easing::css),
             "transition-behavior" => list(&self.transition_discrete, "normal", word(&BEHAVIOR)),
             "animation-name" => list(&self.animation_name, "none", title),
-            "animation-duration" => list(&self.animation_duration, "0s", time),
+            "animation-duration" => list(&self.animation_duration, &long(&AUTO), long),
             "animation-delay" => list(&self.animation_delay, "0s", time),
             "animation-timing-function" => list(&self.animation_easing, "ease", Easing::css),
             "animation-iteration-count" => list(&self.animation_iterations, "1", count),
@@ -448,7 +452,6 @@ impl Moves {
             "animation-fill-mode" => list(&self.animation_fill, "none", word(FillMode::TABLE)),
             "animation-play-state" => list(&self.animation_paused, "running", word(&RUNNING)),
             "animation-composition" => list(&self.animation_stacking, "replace", word(Stacking::TABLE)),
-            "animation-timeline" => list(&self.animation_timeline, "auto", |t| t.to_string()),
             "transition" => {
                 let all: Rc<[Rc<str>]> = Rc::new(["all".into()]);
                 let names = self.transition_property.as_ref().unwrap_or(&all);
@@ -465,15 +468,17 @@ impl Moves {
                 };
                 names.iter().enumerate().map(one).collect::<Vec<_>>().join(", ")
             }
+            // The shorthand only resets these, so it can't say what they are.
+            "animation" if self.animation_timeline.is_some() || self.animation_range_start.is_some() || self.animation_range_end.is_some() => String::new(),
             "animation" => {
                 let none: Rc<[Option<Rc<str>>]> = Rc::new([None]);
                 let one = |(i, n): (usize, &Option<Rc<str>>)| {
-                    let (duration, delay, easing) = (nth(&self.animation_duration, i, 0.0), nth(&self.animation_delay, i, 0.0), nth(&self.animation_easing, i, Easing::EASE));
+                    let (duration, delay, easing) = (nth(&self.animation_duration, i, AUTO), nth(&self.animation_delay, i, 0.0), nth(&self.animation_easing, i, Easing::EASE));
                     let (n_, direction) = (nth(&self.animation_iterations, i, 1.0), nth(&self.animation_direction, i, Direction::Normal));
                     let (fill, paused) = (nth(&self.animation_fill, i, FillMode::None), nth(&self.animation_paused, i, false));
                     let mut out = String::new();
                     let mut put = |on: bool, s: String| if on { let _ = write!(out, "{}{s}", if out.is_empty() { "" } else { " " }); };
-                    put(duration != 0.0 || delay != 0.0, time(&duration));
+                    put(duration > 0.0 || delay != 0.0, long(&duration));
                     put(easing != Easing::EASE, easing.css());
                     put(delay != 0.0, time(&delay));
                     put(n_ != 1.0, count(&n_));
@@ -485,7 +490,7 @@ impl Moves {
                 };
                 self.animation_name.as_ref().unwrap_or(&none).iter().enumerate().map(one).collect::<Vec<_>>().join(", ")
             }
-            _ => return None,
+            _ => return self.lines_css(name),
         })
     }
 }
@@ -522,11 +527,11 @@ mod tests {
     fn fazy_i_powtorzenia() {
         let t = Timing { delay: 100.0, end_delay: 0.0, duration: 200.0, iterations: 2.5, start: 0.0, direction: Direction::Alternate, fill: FillMode::Both, easing: Easing::Linear };
         for (time, phase, progress, iteration) in [(0.0, Phase::Before, 0.0, 0.0), (150.0, Phase::Active, 0.25, 0.0), (350.0, Phase::Active, 0.75, 1.0), (900.0, Phase::After, 0.5, 2.0)] {
-            let m = t.at(Some(time), false);
+            let m = t.at(Some(time), false, false);
             assert_eq!((m.phase, m.iteration), (phase, iteration), "{time}");
             assert!((m.progress.unwrap() - progress).abs() < 1e-9, "{time}: {m:?}");
         }
-        assert_eq!(Timing { fill: FillMode::None, ..t }.at(Some(0.0), false).progress, None);
+        assert_eq!(Timing { fill: FillMode::None, ..t }.at(Some(0.0), false, false).progress, None);
     }
 
     #[test]

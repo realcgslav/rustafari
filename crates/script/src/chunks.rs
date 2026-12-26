@@ -46,7 +46,7 @@ Notification Image Audio Option",
     ),
     chunk!(
         "animations.js",
-        "Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline CSSAnimation CSSTransition",
+        "Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline ScrollTimeline ViewTimeline CSSAnimation CSSTransition",
         "timeline animate getAnimations motionTick motionEvents"
     ),
     chunk!("net.js", "Headers Request Response fetch XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload Blob File FileList FileReader FormData TextEncoder TextDecoder", "inputFiles fileList formData blobBytes blobPage blobData blobType blobOf base64"),
@@ -72,7 +72,7 @@ Lock LockManager Scheduler scheduler",
     chunk!("range.js", "Range StaticRange Selection Highlight HighlightRegistry NodeFilter TreeWalker NodeIterator DOMParser XMLSerializer", "moved createRange selection highlights createTreeWalker createNodeIterator"),
     chunk!(
         "cssom.js",
-        "CSS StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSPropertyRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
+        "CSS CSSStyleValue CSSNumericValue CSSUnitValue StyleSheet CSSStyleSheet StyleSheetList CSSRule CSSRuleList CSSStyleRule CSSMediaRule CSSSupportsRule CSSImportRule CSSPropertyRule CSSFontFaceRule CSSKeyframesRule CSSKeyframeRule CSSGroupingRule CSSLayerBlockRule MediaList \
 FontFace FontFaceSet",
         "styleSheets sheetOf adoptedSheets setAdoptedSheets sheetModule fonts fontsTick saveSheets"
     ),

@@ -387,7 +387,7 @@ fn swell(s: &Style) -> f32 {
 /// What one pass over the tree finds out for painting. It stays with the list, which can then be filled again without that pass.
 #[derive(Default)]
 pub(crate) struct Plan {
-    clip_of: Vec<u32>,
+    pub(crate) clip_of: Vec<u32>,
     /// The heights each box paints at, together with everything inside it: one of the constants below, when they can change
     /// without a new plan, or nothing at all, when what paints it is another box.
     reach: Vec<(f32, f32)>,
@@ -717,14 +717,14 @@ impl List {
     }
 
     /// The groups a box is in, from the innermost. The first may be its own.
-    fn groups<'a>(&'a self, tree: &'a Tree, id: Id) -> impl Iterator<Item = Id> + 'a {
+    pub(crate) fn groups<'a>(&'a self, tree: &'a Tree, id: Id) -> impl Iterator<Item = Id> + 'a {
         let first = if self.plan.layer(tree, id) { id as u32 } else { self.plan.around[id] };
         let known = |g: u32| (g != NONE).then_some(g as Id);
         std::iter::successors(known(first), move |&g| known(self.plan.around[g])).filter(|&g| g != tree.root)
     }
 
     /// Whether the group of a box stands still in the window.
-    fn still(&self, tree: &Tree, id: Id) -> bool {
+    pub(crate) fn still(&self, tree: &Tree, id: Id) -> bool {
         tree.boxes[id].style.position == Position::Fixed && !self.plan.anchored.contains(&id)
     }
 

@@ -4,7 +4,7 @@ use crate::{
     list::{Draw, List, set},
     shape::{Rect, Shape},
 };
-use rf_layout::{Follow, Id};
+use rf_layout::{Follow, Id, Tree};
 
 /// Obszar przycinania i wspólnego przesunięcia. Zerowy to cała strona.
 #[derive(Debug)]
@@ -77,6 +77,22 @@ pub struct Sticky {
 }
 
 impl Sticky {
+    /// The area the element stays in, with the rest of the content when that belongs to it too.
+    fn room(&self, content: (f32, f32)) -> Rect {
+        let a = self.area;
+        let Some([t, r, b, l]) = self.whole else { return a };
+        Rect { x0: a.x0.min(content.0 + l), y0: a.y0.min(content.1 + t), x1: a.x1.max(content.0 - r), y1: a.y1.max(content.1 - b) }
+    }
+
+    /// Where scrolling starts to carry it or stops, and how far it goes, across the page or down it.
+    fn reach(&self, port: &Rect, content: (f32, f32), across: bool) -> impl Iterator<Item = (f32, f32)> + use<> {
+        let (a, r, i) = (self.room(content), &self.rect, &self.inset);
+        let side = |r: &Rect| if across { (r.x0, r.x1) } else { (r.y0, r.y1) };
+        let (near, far, a, r, port) = (i[if across { 3 } else { 0 }], i[if across { 1 } else { 2 }], side(&a), side(r), side(port));
+        let far = far.map(|i| (r.1 + i - port.1, a.0 - r.0)).filter(|m| m.1 < 0.0);
+        far.into_iter().chain(near.map(|i| (r.0 - i - port.0, a.1 - r.1)).filter(|m| m.1 > 0.0))
+    }
+
     /// `port` to widoczna część przewijanej treści, a `content` jej najdalszy róg.
     /// O `by` różni się przesunięcie `area` i miejsca, w którym leży element.
     fn shift(&self, port: &Rect, content: (f32, f32), by: (f32, f32)) -> (f32, f32) {
@@ -90,11 +106,7 @@ impl Sticky {
             }
             d
         };
-        let mut area = self.area;
-        if let Some([t, r, b, l]) = self.whole {
-            area = Rect { x0: area.x0.min(content.0 + l), y0: area.y0.min(content.1 + t), x1: area.x1.max(content.0 - r), y1: area.y1.max(content.1 - b) };
-        }
-        area = area.grow([-by.1, by.0, by.1, -by.0]);
+        let area = self.room(content).grow([-by.1, by.0, by.1, -by.0]);
         let (r, a, i) = (&self.rect, &area, &self.inset);
         (axis(i[3], i[1], (r.x0, r.x1), (port.x0, port.x1), (a.x0, a.x1)), axis(i[0], i[2], (r.y0, r.y1), (port.y0, port.y1), (a.y0, a.y1)))
     }
@@ -134,6 +146,41 @@ impl List {
             clip = self.clips[clip as usize].parent;
         }
         clip
+    }
+
+    /// The movements of the sticky boxes on the way from a box to its scroller, which is seen in `port`.
+    pub fn sticks(&self, tree: &Tree, id: Id, port: &Rect, across: bool) -> Vec<(f32, f32)> {
+        let mut out = Vec::new();
+        for start in std::iter::once(self.clip_of(tree, id)).chain(self.groups(tree, id).map(|g| self.plan.clip_of[g])) {
+            let mut at = start as usize;
+            while at != 0 {
+                match &self.clips[at].motion {
+                    Motion::Scroll(_) => return out,
+                    Motion::Sticky(s) => {
+                        let content = if let Motion::Scroll(p) = &self.clips[s.port as usize].motion { p.content } else { (0.0, 0.0) };
+                        out.extend(s.reach(port, content, across));
+                    }
+                    _ => {}
+                }
+                at = self.clips[at].parent as usize;
+            }
+        }
+        out
+    }
+
+    /// The nearest area that scrolls around a box, also when it lies in groups of its own. Zero is the window.
+    pub fn scroller_of(&self, tree: &Tree, id: Id) -> u32 {
+        let own = self.scroller(self.clip_of(tree, id));
+        if own != 0 {
+            return own;
+        }
+        for g in self.groups(tree, id) {
+            let at = self.scroller(self.plan.clip_of[g]);
+            if at != 0 || self.still(tree, g) {
+                return at;
+            }
+        }
+        0
     }
 
     /// Powiększa przewijaną treść tak, by objęła prostokąt.

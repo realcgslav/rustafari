@@ -399,6 +399,7 @@ impl Page {
 
     /// Skrypty mają się dowiedzieć o przewinięciu, a obserwatory sprawdzić, co widać.
     pub(crate) fn scrolled(&mut self, n: Option<NodeId>) {
+        self.clock.adrift |= self.motion.borrow().led();
         // They learn about the window itself when the running one ends.
         if self.told.is_some() && n.is_none() {
             return;
@@ -1422,6 +1423,12 @@ impl Host for Stage {
 
     fn motion(&self) -> rf_css::motion::Handle {
         self.0.motion.clone()
+    }
+    fn timeline(&mut self, at: rf_css::motion::Place, line: &rf_css::timeline::Line) -> Option<(rf_css::timeline::Reading, NodeId)> {
+        self.0.fresh();
+        let motion = self.0.motion.clone();
+        let style = motion.borrow().style_of(&at).cloned();
+        self.0.timeline_at(at, style.as_ref(), line)
     }
     fn flush(&mut self) {
         self.0.fresh();

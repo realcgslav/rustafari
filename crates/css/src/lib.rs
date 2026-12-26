@@ -21,6 +21,7 @@ pub mod selector;
 pub mod sheet;
 pub mod space;
 pub mod style;
+pub mod timeline;
 pub mod timing;
 pub mod values;
 
