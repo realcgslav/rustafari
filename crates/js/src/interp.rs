@@ -1619,6 +1619,11 @@ impl Vm {
                         }
                     }
                     Op::RegExp { dst, k } => r!(dst) = self.regexp_literal(&code.regexes[k as usize])?,
+                    Op::Data { dst, start } => {
+                        let Op::Ext(len) = code.ops[pc] else { unreachable!() };
+                        pc += 1;
+                        r!(dst) = self.data_literal(start as usize, len as usize)?;
+                    }
                     Op::TemplateObj { dst, k } => r!(dst) = self.template_object(&code, k as usize)?,
                     Op::RequireObj { src } => {
                         let v = r!(src);

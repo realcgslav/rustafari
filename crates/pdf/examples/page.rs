@@ -30,6 +30,7 @@ fn main() {
         for n in r.news() {
             left -= 1;
             match n {
+                News::Whole(_) => {}
                 News::Sheet(n, s) => {
                     for l in &s.lines {
                         println!("{n} {:?} {:.1} {:?} {}", l.at, l.size, l.look, l.words.iter().map(|w| &*w.text).collect::<String>());

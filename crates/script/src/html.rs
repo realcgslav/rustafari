@@ -584,7 +584,8 @@ pub(crate) fn before_click(vm: &mut Vm, path: &[NodeId]) -> Action {
         // Adres może dopisać dopiero nasłuch kliknięcia.
         .or_else(|| path.iter().copied().find(|&n| d.is_html(n, "a")))
     });
-    let Some(n) = found else { return Action::Nothing };
+    let label = path.first().copied().filter(|&n| w.host.borrow().on_label(n));
+    let Some(n) = label.or(found) else { return Action::Nothing };
     let (kind, off) = w.doc(|d| (d.control(n), d.control(n).is_some() && d.is_disabled(n)));
     if off {
         return Action::Nothing;
@@ -692,8 +693,8 @@ fn activate(vm: &mut Vm, n: NodeId, trusted: bool) -> R<()> {
         }
         return Ok(());
     }
-    if w.doc(|d| d.is_html(n, "summary")) {
-        let details = w.doc(|d| d.parent(n).filter(|&p| d.is_html(p, "details") && d.children(p).find(|&c| d.is_html(c, "summary")) == Some(n)));
+    if w.doc(|d| d.is_html(n, "summary") || d.is_html(n, "details")) {
+        let details = w.doc(|d| if d.is_html(n, "details") { Some(n) } else { d.parent(n).filter(|&p| d.is_html(p, "details") && d.summary(p) == Some(n)) });
         if let Some(p) = details {
             let open = w.doc(|d| d.attr(p, "open").is_some());
             mutate::set_attr(vm, p, "open", (!open).then_some(""))?;
