@@ -1,7 +1,7 @@
 //! What the first parse of a script learned about its functions, and the same for the next visit.
 //!
-//! With a table the parser skips a function without reading it. The packed form leaves out whatever sits inside
-//! functions that never ran: nobody will ask about it, and if they do, that one function is read as if for the first
+//! With a table the parser skips a function without reading it. Once a page is at rest, whatever sits inside functions
+//! that never ran is left out: nobody will ask about it, and if they do, that one function is read as if for the first
 //! time. The bytes may come from a damaged file, so [`FnTable::unpack`] believes nothing that could lead out of the
 //! source. Whether the table belongs to the source is for the host to know.
 
@@ -81,24 +81,27 @@ impl FnTable {
         self.infos.sort_by_key(|i| i.head);
     }
 
-    /// The table for the next visit, or `None` when it would say hardly more than the one this visit began with.
-    pub fn pack(&self, heap: &Heap) -> Option<Vec<u8>> {
+    /// Forgets what sits inside functions that never ran. If one of them does, it is read as if for the first time.
+    pub fn trim(&mut self) {
         // Ends of the functions around, and whether what sits right inside of them is needed.
         let mut around: Vec<(u32, bool)> = Vec::new();
-        let mut kept = Vec::new();
-        let mut fresh = 0;
-        for i in &self.infos {
+        self.infos.retain(|i| {
             while around.last().is_some_and(|a| a.0 <= i.head) {
                 around.pop();
             }
             let needed = around.last().is_none_or(|a| a.1) || i.flags & F_OLD != 0;
-            if needed && i.flags & F_EAGER == 0 {
-                kept.push(i);
-                fresh += (i.flags & F_OLD == 0) as usize;
-            }
             around.push((i.end, i.flags & F_RAN != 0 || needed && i.flags & F_EAGER != 0));
-        }
-        if fresh * 16 <= kept.len() {
+            needed
+        });
+        self.settle();
+    }
+
+    /// The table for the next visit, or `None` when it would say hardly more than the one this visit began with.
+    /// Without what [`FnTable::trim`] drops it is many times smaller.
+    pub fn pack(&self, heap: &Heap) -> Option<Vec<u8>> {
+        // Functions read together with those around them are never looked up.
+        let kept: Vec<&FnInfo> = self.infos.iter().filter(|i| i.flags & F_EAGER == 0).collect();
+        if kept.iter().filter(|i| i.flags & F_OLD == 0).count() * 16 <= kept.len() {
             return None;
         }
         let mut numbers: FxMap<PropKey, u32> = FxMap::default();

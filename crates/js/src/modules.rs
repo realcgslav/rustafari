@@ -696,10 +696,15 @@ impl Vm {
         Ok((t, ast))
     }
     /// What has been learned about scripts that [`Vm::compile_known`] got with these keys, up to now. Those that would have
-    /// nothing new for the next visit are left out.
+    /// nothing new for the next visit are left out. The engine itself also forgets what it probably won't need any more.
     pub fn take_learned(&mut self, keys: &[[u8; 32]]) -> Vec<([u8; 32], Vec<u8>)> {
         let all = self.learning.extract_if(.., |l| keys.contains(&l.key));
-        all.filter_map(|l| Some((l.key, l.script.table.borrow().pack(&self.heap)?))).collect()
+        let pack = |l: Learning| {
+            let mut table = l.script.table.borrow_mut();
+            table.trim();
+            Some((l.key, table.pack(&self.heap)?))
+        };
+        all.filter_map(pack).collect()
     }
     /// Parses and compiles a program. `outer` describes the surroundings of a direct `eval`.
     pub(crate) fn compile_source(
