@@ -191,7 +191,7 @@ struct Walk<'m, const WRITE: bool> {
     last: Option<Last>,
     /// No value below this height is a local variable.
     settled: usize,
-    /// Jumps may be longer than 16 bits.
+    /// Jumps lead further than 16 bits can say.
     far: bool,
     /// The highest register used.
     highest: u32,
@@ -209,7 +209,7 @@ pub(crate) fn check(m: &Module, f: u32, room: &mut Room) -> Res<()> {
 
 /// The code of a function that has been checked. `None`: it needs more registers than an operation can name.
 pub(crate) fn translate(m: &Module, f: u32) -> Option<FuncCode> {
-    let long = m.funcs[f as usize].body().len() > 20_000;
+    let long = m.funcs[f as usize].body().len() > 100_000;
     for far in [long, true] {
         let mut w = Walk::<true>::new(m, f, &mut Room::default());
         w.far = far;
@@ -287,6 +287,24 @@ fn access(op: u8) -> (ValType, u32, Code) {
         0x3C => (I64, 0, Store8),
         0x3D => (I64, 1, Store16),
         _ => (I64, 2, Store32),
+    }
+}
+
+/// The same access with an offset of 32 bits.
+fn far(code: Code) -> Code {
+    use Code::*;
+    match code {
+        Load8S => FarLoad8S,
+        Load8U => FarLoad8U,
+        Load16S => FarLoad16S,
+        Load16U => FarLoad16U,
+        Load32S => FarLoad32S,
+        Load32U => FarLoad32U,
+        Load64 => FarLoad64,
+        Store8 => FarStore8,
+        Store16 => FarStore16,
+        Store32 => FarStore32,
+        _ => FarStore64,
     }
 }
 
@@ -509,36 +527,34 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         self.last = None;
     }
     fn aim(&mut self, jump: u32, target: u32) {
-        let by = target as i32 - jump as i32 - 1;
         let op = &mut self.ops[jump as usize];
-        if op.code == Code::Br {
-            *op = Op::wide(Code::Br, 0, by as u32);
+        if matches!(op.code, Code::Br | Code::BrIf | Code::BrUnless) {
+            *op = Op::wide(op.code, op.a, target);
         } else {
-            op.c = by as i16 as u16;
-            self.too_big |= by != by as i16 as i32;
+            op.c = target as u16;
+            self.too_big |= target > u16::MAX as u32;
         }
     }
     /// A jump taken when the value is (`yes`) or isn't something else than zero. The caller gives it a target.
-    fn jump_if(&mut self, v: Val, yes: bool, short: bool) -> u32 {
+    fn jump_if(&mut self, v: Val, yes: bool) -> u32 {
         if !WRITE || !self.live {
             return 0;
         }
-        // Far away, the opposite jumps over a jump with 32 bits.
-        let far = self.far && !short;
-        let sense = yes != far;
+        if self.far {
+            // Two operations, because a jump that compares has room only for near targets.
+            let a = self.reg(v);
+            self.op(Op::wide(if yes { Code::BrIf } else { Code::BrUnless }, a, 0));
+            return self.here() - 1;
+        }
         let test = match self.last {
-            Some(Last { at, test: Some(t) }) if self.is_fresh(v) => (if sense { Some(t) } else { t.negated() }).inspect(|_| self.ops.truncate(at)),
+            Some(Last { at, test: Some(t) }) if self.is_fresh(v) => (if yes { Some(t) } else { t.negated() }).inspect(|_| self.ops.truncate(at)),
             _ => None,
         };
         let test = test.unwrap_or_else(|| {
             let b = self.reg(v);
-            Test::Int { wide: false, kind: if sense { NE } else { EQ }, b, c: Operand::Imm(0) }
+            Test::Int { wide: false, kind: if yes { NE } else { EQ }, b, c: Operand::Imm(0) }
         });
         self.op(test.jump());
-        if far {
-            self.ops.last_mut().expect("just written").c = 1;
-            self.op(Op::wide(Code::Br, 0, 0));
-        }
         self.here() - 1
     }
 
@@ -876,11 +892,11 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 self.top(p)?;
                 let jump = if self.is_fresh(cond) {
                     self.before_last(|w| w.prepare(p.len()));
-                    self.jump_if(cond, false, false)
+                    self.jump_if(cond, false)
                 } else {
                     // The condition may be a constant or a variable; its own register is above all others.
                     self.prepare(p.len());
-                    self.jump_if(cond, false, false)
+                    self.jump_if(cond, false)
                 };
                 self.enter(Kind::If, p, r)?;
                 self.frame().otherwise = Some(jump);
@@ -910,7 +926,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 self.top(p)?;
                 self.prepare(p.len());
                 // A place that belongs to the outer block only, for `delegate`.
-                self.op(Op::wide(Code::Br, 0, 0));
+                self.op(Op::wide(Code::Br, 0, self.here() + 1));
                 self.enter(Kind::Try, p, r)?;
             }
             0x07 | 0x19 => {
@@ -1091,7 +1107,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                     if let Ok(c) = u16::try_from(offset) {
                         self.result(ty, Op::new(code, 0, b, c));
                     } else {
-                        self.result(ty, Op::new(Code::Far, 0, b, 0).with(code as u8));
+                        self.result(ty, Op::new(far(code), 0, b, 0));
                         self.trail(offset);
                     }
                 } else {
@@ -1101,7 +1117,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                     if let Ok(c) = u16::try_from(offset) {
                         self.op(Op::new(code, a, b, c));
                     } else {
-                        self.op(Op::new(Code::Far, a, b, 0).with(code as u8));
+                        self.op(Op::new(far(code), a, b, 0));
                         self.op(Op::data(offset));
                     }
                 }
@@ -1439,15 +1455,10 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             return;
         }
         if self.in_place(i, n) && i != 0 {
-            let jump = if self.frames[i].kind == Kind::Loop {
-                let near = self.here() - self.frames[i].start < 30_000;
-                self.jump_if(cond, true, near)
-            } else {
-                self.jump_if(cond, true, false)
-            };
+            let jump = self.jump_if(cond, true);
             return self.connect(i, jump);
         }
-        let over = self.jump_if(cond, false, true);
+        let over = self.jump_if(cond, false);
         // The values stay where they are for the other way, and constants are written there once more.
         let (vals, settled) = (self.vals[self.vals.len() - n..].to_vec(), self.settled);
         self.jump(i, n);

@@ -44,9 +44,12 @@ pub(crate) enum Code {
     /// Never run: the bits belong to the operation before.
     Data,
     Unreachable,
-    /// Jumps by `imm`, counted from the next operation.
+    /// Jumps to the operation `imm`.
     Br,
-    /// Runs the jump number `a` (a register) of the `imm` + 1 that follow, the last one for all greater numbers.
+    /// The same when the register `a` isn't zero, or is.
+    BrIf,
+    BrUnless,
+    /// Takes the jump number `a` (a register) of the `imm` + 1 that follow, the last one for all greater numbers.
     BrTable,
     /// Returns nothing, one value from the register `a`, or `b` registers from `a` on.
     Ret,
@@ -89,8 +92,18 @@ pub(crate) enum Code {
     Store16,
     Store32,
     Store64,
-    /// A load or a store (`x` is its code) with an offset that doesn't fit; the next word has it.
-    Far,
+    // The same with an offset that doesn't fit; the next word has it.
+    FarLoad8S,
+    FarLoad8U,
+    FarLoad16S,
+    FarLoad16U,
+    FarLoad32S,
+    FarLoad32U,
+    FarLoad64,
+    FarStore8,
+    FarStore16,
+    FarStore32,
+    FarStore64,
 
     // Integers of both widths.
     Add,
@@ -167,7 +180,7 @@ pub(crate) enum Code {
     LtUI64,
     GtSI64,
     GtUI64,
-    // The same comparisons of `a` with `b`; when they hold, a jump by `c`.
+    // The same comparisons of `a` with `b`; when they hold, a jump to the operation `c`.
     BrEq32,
     BrNe32,
     BrLtS32,

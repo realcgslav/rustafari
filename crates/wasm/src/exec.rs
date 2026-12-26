@@ -1,17 +1,24 @@
-//! The loop that runs the code.
+//! The interpreter: one small function per operation, each of which ends by calling the one of the next operation.
+//!
+//! The compiler turns such a last call into a jump, so there is no loop, and the state of the machine stays in the
+//! processor's registers: the arguments of these functions are just as many as a call passes there. The language doesn't
+//! promise that jump. Builds without optimisation return to a loop after every operation instead (see `TAIL`), and a
+//! test runs every operation many times on a small stack.
 //!
 //! It holds only what needs registers, one memory, one table and the global variables of one instance. For everything
-//! else it stops with an [`Exit`], and the [`Store`](crate::Store) does the rest and comes back. That keeps the state of
-//! the loop in the processor's registers, and nothing is borrowed while JavaScript runs.
+//! else it stops with an [`Exit`], and the [`Store`](crate::Store) does the rest and comes back. So nothing is borrowed
+//! while JavaScript runs.
 
 use crate::Trap;
 use crate::code::{Code, Op};
 use crate::module::Module;
 use crate::num::{num1, num2};
 use crate::store::{Global, Instance, func_of};
+use std::cell::Cell;
 
 /// A register is named with 16 bits, so in a window of this size no access needs a check.
 pub(crate) const WINDOW: usize = 1 << 16;
+type Regs = [Cell<u64>; WINDOW];
 
 /// Where the interpreter is. The same description, for callers, forms the stack of calls.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +33,7 @@ pub(crate) struct Place {
 /// In place of an instance: here ends what was called from outside.
 pub(crate) const NOBODY: u32 = u32::MAX;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Exit {
     /// The function returned to another instance, or to the outside.
     Return,
@@ -36,528 +44,961 @@ pub(crate) enum Exit {
     /// Calls something outside of this instance, with arguments from the register on.
     Invoke(u16, u64),
     Import(u16, u32),
-    /// An operation of the group [`Code::Slow`], whose further words are right before the place where the loop stopped.
+    /// An operation of the group [`Code::Slow`], whose further words are right before the place where it stopped.
     Slow(Op),
     Trap(Trap),
 }
 
-pub(crate) struct Parts<'a> {
+/// What is needed less often than the arguments of the functions.
+pub(crate) struct Context<'a> {
+    /// The running function.
+    pub code: &'a [Op],
+    pub at: Place,
+    pub fuel: i32,
+    pub depth: usize,
+    pub stack: &'a [Cell<u64>],
+    pub frames: &'a mut [Place],
     pub module: &'a Module,
     pub inst: &'a Instance,
-    pub mem: &'a mut [u8],
     pub table: &'a [u64],
     pub globals: &'a mut [Global],
-    pub stack: &'a mut [u64],
-    pub frames: &'a mut [Place],
-    pub depth: &'a mut usize,
-    pub fuel: &'a mut i32,
+    pub exit: Exit,
+    /// The next operation, for builds that return after each.
+    ip: &'a [Op],
 }
+
+macro_rules! handler {
+    ($(#[$m:meta])* $v:vis fn $name:ident<$a:lifetime, $c:lifetime>($($args:tt)*) $body:block) => {
+        // The convention of Unix passes six arguments in registers, the one of Windows only four.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[allow(improper_ctypes_definitions)]
+        $(#[$m])* $v extern "sysv64" fn $name<$a, $c>($($args)*) $body
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        $(#[$m])* $v fn $name<$a, $c>($($args)*) $body
+    };
+}
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(improper_ctypes_definitions)]
+type Handler = for<'a, 'c> extern "sysv64" fn(&'a [Op], &'a Regs, &'c mut [u8], &'c mut Context<'a>);
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+type Handler = for<'a, 'c> fn(&'a [Op], &'a Regs, &'c mut [u8], &'c mut Context<'a>);
+
+/// Whether the last call of a function becomes a jump.
+const TAIL: bool = !cfg!(debug_assertions);
 
 #[inline(always)]
-fn window(stack: &mut [u64], base: usize) -> Option<&mut [u64; WINDOW]> {
-    stack.get_mut(base..)?.first_chunk_mut()
+fn window(stack: &[Cell<u64>], base: usize) -> Option<&Regs> {
+    stack.get(base..)?.first_chunk()
 }
 
-pub(crate) fn run(p: Parts, at: &mut Place) -> Exit {
-    let Parts { module, inst, mem, table, globals, stack, frames, depth, fuel: fuel_left } = p;
-    let me = at.inst;
-    let Some(code) = module.code(at.func) else { return Exit::Write(at.func) };
-    let mut code: &[Op] = &code.ops;
-    let mut func = at.func;
-    let mut pc = at.pc as usize;
-    let mut base = at.base as usize;
-    let mut fuel = *fuel_left;
-    let Some(mut regs) = window(stack, base) else { return Exit::Trap(Trap::StackOverflow) };
-
-    macro_rules! exit {
-        ($e:expr) => {{
-            *at = Place { inst: me, func, pc: pc as u32, base: base as u32 };
-            *fuel_left = fuel;
-            return $e;
-        }};
+impl<'a> Context<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(at: Place, fuel: i32, depth: usize, stack: &'a [Cell<u64>], frames: &'a mut [Place], module: &'a Module, inst: &'a Instance, table: &'a [u64], globals: &'a mut [Global]) -> Self {
+        Context { code: &[], at, fuel, depth, stack, frames, module, inst, table, globals, exit: Exit::Return, ip: &[] }
     }
-    macro_rules! r {
-        ($r:expr) => {
-            regs[$r as usize]
-        };
-    }
-    macro_rules! jump {
-        ($by:expr) => {{
-            pc = pc.wrapping_add_signed($by as isize);
-            // Every loop jumps back, so counting jumps is enough to notice an endless one.
-            fuel -= 1;
-            if fuel < 0 {
-                exit!(Exit::Fuel);
-            }
-        }};
-    }
-    /// The result of an operation on one or two registers.
-    macro_rules! set {
-        ($op:ident, $v:expr) => {
-            r!($op.a) = $v
-        };
-    }
-    macro_rules! int32 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.b) as u32, r!($op.c) as u32);
-            r!($op.a) = $e as u32 as u64;
-        }};
-    }
-    macro_rules! int64 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.b), r!($op.c));
-            r!($op.a) = $e as u64;
-        }};
-    }
-    macro_rules! imm32 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.b) as u32, $op.c as i16 as i32 as u32);
-            r!($op.a) = $e as u32 as u64;
-        }};
-    }
-    macro_rules! imm64 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.b), $op.c as i16 as i64 as u64);
-            r!($op.a) = $e as u64;
-        }};
-    }
-    macro_rules! br32 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.a) as u32, r!($op.b) as u32);
-            if $e {
-                jump!($op.c as i16);
-            }
-        }};
-    }
-    macro_rules! br64 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.a), r!($op.b));
-            if $e {
-                jump!($op.c as i16);
-            }
-        }};
-    }
-    macro_rules! bri32 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.a) as u32, $op.b as i16 as i32 as u32);
-            if $e {
-                jump!($op.c as i16);
-            }
-        }};
-    }
-    macro_rules! bri64 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = (r!($op.a), $op.b as i16 as i64 as u64);
-            if $e {
-                jump!($op.c as i16);
-            }
-        }};
-    }
-    macro_rules! f32s {
-        ($a:expr, $b:expr) => {
-            (f32::from_bits(r!($a) as u32), f32::from_bits(r!($b) as u32))
-        };
-    }
-    macro_rules! f64s {
-        ($a:expr, $b:expr) => {
-            (f64::from_bits(r!($a)), f64::from_bits(r!($b)))
-        };
-    }
-    macro_rules! float32 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = f32s!($op.b, $op.c);
-            r!($op.a) = ($e).to_bits() as u64;
-        }};
-    }
-    macro_rules! float64 {
-        ($op:ident, |$x:ident, $y:ident| $e:expr) => {{
-            let ($x, $y) = f64s!($op.b, $op.c);
-            r!($op.a) = ($e).to_bits();
-        }};
-    }
-    macro_rules! load {
-        ($op:ident, $addr:expr, $n:literal, |$v:ident| $e:expr) => {{
-            let addr: usize = $addr;
-            let Some(b) = mem.get(addr..addr + $n) else { exit!(Exit::Trap(Trap::MemoryOutOfBounds)) };
-            let $v: [u8; $n] = b.try_into().expect("as long as asked for");
-            r!($op.a) = $e as u64;
-        }};
-    }
-    macro_rules! store {
-        ($op:ident, $addr:expr, $n:literal, $t:ty) => {{
-            let addr: usize = $addr;
-            let v = r!($op.a) as $t;
-            let Some(b) = mem.get_mut(addr..addr + $n) else { exit!(Exit::Trap(Trap::MemoryOutOfBounds)) };
-            b.copy_from_slice(&v.to_le_bytes());
-        }};
-    }
-    macro_rules! addr {
-        ($op:ident) => {
-            r!($op.b) as u32 as usize + $op.c as usize
-        };
-    }
-    macro_rules! divide {
-        ($op:ident, $t:ident, $u:ident, $e:ident, $overflow:expr) => {{
-            let (x, y) = (r!($op.b) as $u as $t, r!($op.c) as $u as $t);
-            match x.$e(y) {
-                Some(v) => r!($op.a) = v as $u as u64,
-                None if y == 0 => exit!(Exit::Trap(Trap::DivideByZero)),
-                None => $overflow,
-            }
-        }};
-    }
-    /// Enters a function of this instance. Its arguments are where its window begins.
-    macro_rules! enter {
-        ($f:expr, $shift:expr) => {{
-            let f: u32 = $f;
-            let Some(callee) = module.code(f) else { exit!(Exit::Write(f)) };
-            code = &callee.ops;
-            func = f;
-            pc = 0;
-            base += $shift as usize;
-            match window(stack, base) {
-                Some(w) => regs = w,
-                None => exit!(Exit::Trap(Trap::StackOverflow)),
-            }
-            fuel -= 1;
-            if fuel < 0 {
-                exit!(Exit::Fuel);
-            }
-        }};
-    }
-    macro_rules! call {
-        ($f:expr, $shift:expr, $words:expr) => {{
-            let f: u32 = $f;
-            if module.code(f).is_none() {
-                pc -= $words;
-                exit!(Exit::Write(f));
-            }
-            let Some(caller) = frames.get_mut(*depth) else { exit!(Exit::Trap(Trap::StackOverflow)) };
-            *caller = Place { inst: me, func, pc: pc as u32, base: base as u32 };
-            *depth += 1;
-            enter!(f, $shift);
-        }};
-    }
-    macro_rules! ret {
-        () => {{
-            *depth -= 1;
-            let caller = frames[*depth];
-            if caller.inst != me {
-                *at = caller;
-                *fuel_left = fuel;
-                return Exit::Return;
-            }
-            func = caller.func;
-            pc = caller.pc as usize;
-            base = caller.base as usize;
-            match (module.code(func), window(stack, base)) {
-                (Some(c), Some(w)) => (code, regs) = (&c.ops, w),
-                _ => exit!(Exit::Trap(Trap::StackOverflow)),
-            }
-        }};
-    }
-
-    loop {
-        // The code always ends with something that leaves it, so this never fails.
-        let Some(&op) = code.get(pc) else { exit!(Exit::Trap(Trap::Unreachable)) };
-        pc += 1;
-        match op.code {
-            Code::Data | Code::Unreachable => exit!(Exit::Trap(Trap::Unreachable)),
-            Code::Br => jump!(op.imm() as i32),
-            Code::BrTable => {
-                let i = (r!(op.a) as u32).min(op.imm());
-                pc += i as usize;
-            }
-            Code::Ret => ret!(),
-            Code::Ret1 => {
-                regs[0] = r!(op.a);
-                ret!()
-            }
-            Code::RetN => {
-                regs.copy_within(op.a as usize..op.a as usize + op.b as usize, 0);
-                ret!()
-            }
-            Code::Call => call!(op.imm(), op.a, 1),
-            Code::CallImport => exit!(Exit::Import(op.a, op.imm())),
-            Code::CallIndirect => {
-                let Some(&target) = table.get(r!(op.b) as u32 as usize) else { exit!(Exit::Trap(Trap::TableOutOfBounds)) };
-                let Some(&want) = code.get(pc) else { exit!(Exit::Trap(Trap::Unreachable)) };
-                pc += 1;
-                let (owner, f) = func_of(target);
-                if owner != me || (f as usize) < module.func_imports {
-                    if target == crate::NULL {
-                        exit!(Exit::Trap(Trap::NullFunction));
-                    }
-                    // The type is checked there, and it stands in the word that was just read.
-                    exit!(Exit::Invoke(op.a, target));
-                }
-                if inst.types[module.funcs[f as usize].ty as usize] != inst.types[want.imm() as usize] {
-                    exit!(Exit::Trap(Trap::WrongType));
-                }
-                call!(f, op.a, 2);
-            }
-            Code::TailCall => {
-                let Some(&f) = code.get(pc) else { exit!(Exit::Trap(Trap::Unreachable)) };
-                if module.code(f.imm()).is_none() {
-                    pc -= 1;
-                    exit!(Exit::Write(f.imm()));
-                }
-                regs.copy_within(op.a as usize..op.a as usize + op.b as usize, 0);
-                enter!(f.imm(), 0);
-            }
-            Code::Zero => regs[op.a as usize..op.a as usize + op.b as usize].fill(0),
-            Code::Copy => set!(op, r!(op.b)),
-            Code::Copy2 => {
-                let v = [r!(op.b), regs[op.b as usize + 1]];
-                r!(op.a) = v[0];
-                regs[op.a as usize + 1] = v[1];
-            }
-            Code::Const => set!(op, op.imm() as i32 as i64 as u64),
-            Code::Const64 => {
-                let Some(high) = code.get(pc) else { exit!(Exit::Trap(Trap::Unreachable)) };
-                pc += 1;
-                set!(op, op.imm() as u64 | (high.imm() as u64) << 32);
-            }
-            Code::Select => {
-                let Some(cond) = code.get(pc) else { exit!(Exit::Trap(Trap::Unreachable)) };
-                pc += 1;
-                let (x, y) = (r!(op.b), r!(op.c));
-                set!(op, if r!(cond.b) as u32 != 0 { x } else { y });
-            }
-            Code::Select2 => {
-                let Some(cond) = code.get(pc) else { exit!(Exit::Trap(Trap::Unreachable)) };
-                pc += 1;
-                let from = if r!(cond.b) as u32 != 0 { op.b } else { op.c };
-                let v = [r!(from), regs[from as usize + 1]];
-                r!(op.a) = v[0];
-                regs[op.a as usize + 1] = v[1];
-            }
-            Code::GlobalGet => set!(op, globals[inst.globals[op.imm() as usize] as usize].value[0]),
-            Code::GlobalSet => globals[inst.globals[op.imm() as usize] as usize].value[0] = r!(op.a),
-            Code::MemSize => set!(op, (mem.len() >> 16) as u64),
-            Code::Slow => {
-                pc += 2;
-                exit!(Exit::Slow(op));
-            }
-
-            Code::Load8S => load!(op, addr!(op), 1, |b| i8::from_le_bytes(b) as i64),
-            Code::Load8U => load!(op, addr!(op), 1, |b| b[0]),
-            Code::Load16S => load!(op, addr!(op), 2, |b| i16::from_le_bytes(b) as i64),
-            Code::Load16U => load!(op, addr!(op), 2, |b| u16::from_le_bytes(b)),
-            Code::Load32S => load!(op, addr!(op), 4, |b| i32::from_le_bytes(b) as i64),
-            Code::Load32U => load!(op, addr!(op), 4, |b| u32::from_le_bytes(b)),
-            Code::Load64 => load!(op, addr!(op), 8, |b| u64::from_le_bytes(b)),
-            Code::Store8 => store!(op, addr!(op), 1, u8),
-            Code::Store16 => store!(op, addr!(op), 2, u16),
-            Code::Store32 => store!(op, addr!(op), 4, u32),
-            Code::Store64 => store!(op, addr!(op), 8, u64),
-            Code::Far => {
-                let Some(offset) = code.get(pc) else { exit!(Exit::Trap(Trap::Unreachable)) };
-                pc += 1;
-                let addr = r!(op.b) as u32 as usize + offset.imm() as usize;
-                const S8: u8 = Code::Load8S as u8;
-                const U8: u8 = Code::Load8U as u8;
-                const S16: u8 = Code::Load16S as u8;
-                const U16: u8 = Code::Load16U as u8;
-                const S32: u8 = Code::Load32S as u8;
-                const U32: u8 = Code::Load32U as u8;
-                const U64: u8 = Code::Load64 as u8;
-                const TO8: u8 = Code::Store8 as u8;
-                const TO16: u8 = Code::Store16 as u8;
-                const TO32: u8 = Code::Store32 as u8;
-                match op.x {
-                    S8 => load!(op, addr, 1, |b| i8::from_le_bytes(b) as i64),
-                    U8 => load!(op, addr, 1, |b| b[0]),
-                    S16 => load!(op, addr, 2, |b| i16::from_le_bytes(b) as i64),
-                    U16 => load!(op, addr, 2, |b| u16::from_le_bytes(b)),
-                    S32 => load!(op, addr, 4, |b| i32::from_le_bytes(b) as i64),
-                    U32 => load!(op, addr, 4, |b| u32::from_le_bytes(b)),
-                    U64 => load!(op, addr, 8, |b| u64::from_le_bytes(b)),
-                    TO8 => store!(op, addr, 1, u8),
-                    TO16 => store!(op, addr, 2, u16),
-                    TO32 => store!(op, addr, 4, u32),
-                    _ => store!(op, addr, 8, u64),
-                }
-            }
-
-            // The low half of these results doesn't depend on the high halves, so they serve `i32` too.
-            Code::Add => int64!(op, |x, y| x.wrapping_add(y)),
-            Code::Sub => int64!(op, |x, y| x.wrapping_sub(y)),
-            Code::Mul => int64!(op, |x, y| x.wrapping_mul(y)),
-            Code::And => int64!(op, |x, y| x & y),
-            Code::Or => int64!(op, |x, y| x | y),
-            Code::Xor => int64!(op, |x, y| x ^ y),
-            Code::AddI => imm64!(op, |x, y| x.wrapping_add(y)),
-            Code::MulI => imm64!(op, |x, y| x.wrapping_mul(y)),
-            Code::AndI => imm64!(op, |x, y| x & y),
-            Code::OrI => imm64!(op, |x, y| x | y),
-            Code::XorI => imm64!(op, |x, y| x ^ y),
-            Code::Shl32 => int32!(op, |x, y| x.wrapping_shl(y)),
-            Code::ShrS32 => int32!(op, |x, y| (x as i32).wrapping_shr(y)),
-            Code::ShrU32 => int32!(op, |x, y| x.wrapping_shr(y)),
-            Code::Rotl32 => int32!(op, |x, y| x.rotate_left(y & 31)),
-            Code::Rotr32 => int32!(op, |x, y| x.rotate_right(y & 31)),
-            Code::Shl32I => imm32!(op, |x, y| x.wrapping_shl(y)),
-            Code::ShrS32I => imm32!(op, |x, y| (x as i32).wrapping_shr(y)),
-            Code::ShrU32I => imm32!(op, |x, y| x.wrapping_shr(y)),
-            Code::Rotl32I => imm32!(op, |x, y| x.rotate_left(y & 31)),
-            Code::Shl64 => int64!(op, |x, y| x.wrapping_shl(y as u32)),
-            Code::ShrS64 => int64!(op, |x, y| (x as i64).wrapping_shr(y as u32)),
-            Code::ShrU64 => int64!(op, |x, y| x.wrapping_shr(y as u32)),
-            Code::Rotl64 => int64!(op, |x, y| x.rotate_left(y as u32 & 63)),
-            Code::Rotr64 => int64!(op, |x, y| x.rotate_right(y as u32 & 63)),
-            Code::Shl64I => imm64!(op, |x, y| x.wrapping_shl(y as u32)),
-            Code::ShrS64I => imm64!(op, |x, y| (x as i64).wrapping_shr(y as u32)),
-            Code::ShrU64I => imm64!(op, |x, y| x.wrapping_shr(y as u32)),
-            Code::Rotl64I => imm64!(op, |x, y| x.rotate_left(y as u32 & 63)),
-            Code::DivS32 => divide!(op, i32, u32, checked_div, exit!(Exit::Trap(Trap::DivideOverflow))),
-            Code::DivU32 => divide!(op, u32, u32, checked_div, exit!(Exit::Trap(Trap::DivideOverflow))),
-            Code::RemS32 => divide!(op, i32, u32, checked_rem, r!(op.a) = 0),
-            Code::RemU32 => divide!(op, u32, u32, checked_rem, r!(op.a) = 0),
-            Code::DivS64 => divide!(op, i64, u64, checked_div, exit!(Exit::Trap(Trap::DivideOverflow))),
-            Code::DivU64 => divide!(op, u64, u64, checked_div, exit!(Exit::Trap(Trap::DivideOverflow))),
-            Code::RemS64 => divide!(op, i64, u64, checked_rem, r!(op.a) = 0),
-            Code::RemU64 => divide!(op, u64, u64, checked_rem, r!(op.a) = 0),
-            Code::Clz32 => set!(op, (r!(op.b) as u32).leading_zeros() as u64),
-            Code::Ctz32 => set!(op, (r!(op.b) as u32).trailing_zeros() as u64),
-            Code::Popcnt32 => set!(op, (r!(op.b) as u32).count_ones() as u64),
-            Code::Clz64 => set!(op, r!(op.b).leading_zeros() as u64),
-            Code::Ctz64 => set!(op, r!(op.b).trailing_zeros() as u64),
-            Code::Popcnt64 => set!(op, r!(op.b).count_ones() as u64),
-            Code::Ext8S => set!(op, r!(op.b) as i8 as i64 as u64),
-            Code::Ext16S => set!(op, r!(op.b) as i16 as i64 as u64),
-            Code::Ext32S => set!(op, r!(op.b) as i32 as i64 as u64),
-            Code::Ext32U => set!(op, r!(op.b) as u32 as u64),
-
-            Code::Eq32 => int32!(op, |x, y| x == y),
-            Code::Ne32 => int32!(op, |x, y| x != y),
-            Code::LtS32 => int32!(op, |x, y| (x as i32) < y as i32),
-            Code::LtU32 => int32!(op, |x, y| x < y),
-            Code::LeS32 => int32!(op, |x, y| x as i32 <= y as i32),
-            Code::LeU32 => int32!(op, |x, y| x <= y),
-            Code::Eq64 => int64!(op, |x, y| x == y),
-            Code::Ne64 => int64!(op, |x, y| x != y),
-            Code::LtS64 => int64!(op, |x, y| (x as i64) < y as i64),
-            Code::LtU64 => int64!(op, |x, y| x < y),
-            Code::LeS64 => int64!(op, |x, y| x as i64 <= y as i64),
-            Code::LeU64 => int64!(op, |x, y| x <= y),
-            Code::EqI32 => imm32!(op, |x, y| x == y),
-            Code::NeI32 => imm32!(op, |x, y| x != y),
-            Code::LtSI32 => imm32!(op, |x, y| (x as i32) < y as i32),
-            Code::LtUI32 => imm32!(op, |x, y| x < y),
-            Code::GtSI32 => imm32!(op, |x, y| x as i32 > y as i32),
-            Code::GtUI32 => imm32!(op, |x, y| x > y),
-            Code::EqI64 => imm64!(op, |x, y| x == y),
-            Code::NeI64 => imm64!(op, |x, y| x != y),
-            Code::LtSI64 => imm64!(op, |x, y| (x as i64) < y as i64),
-            Code::LtUI64 => imm64!(op, |x, y| x < y),
-            Code::GtSI64 => imm64!(op, |x, y| x as i64 > y as i64),
-            Code::GtUI64 => imm64!(op, |x, y| x > y),
-            Code::BrEq32 => br32!(op, |x, y| x == y),
-            Code::BrNe32 => br32!(op, |x, y| x != y),
-            Code::BrLtS32 => br32!(op, |x, y| (x as i32) < y as i32),
-            Code::BrLtU32 => br32!(op, |x, y| x < y),
-            Code::BrLeS32 => br32!(op, |x, y| x as i32 <= y as i32),
-            Code::BrLeU32 => br32!(op, |x, y| x <= y),
-            Code::BrEq64 => br64!(op, |x, y| x == y),
-            Code::BrNe64 => br64!(op, |x, y| x != y),
-            Code::BrLtS64 => br64!(op, |x, y| (x as i64) < y as i64),
-            Code::BrLtU64 => br64!(op, |x, y| x < y),
-            Code::BrLeS64 => br64!(op, |x, y| x as i64 <= y as i64),
-            Code::BrLeU64 => br64!(op, |x, y| x <= y),
-            Code::BrEqI32 => bri32!(op, |x, y| x == y),
-            Code::BrNeI32 => bri32!(op, |x, y| x != y),
-            Code::BrLtSI32 => bri32!(op, |x, y| (x as i32) < y as i32),
-            Code::BrLtUI32 => bri32!(op, |x, y| x < y),
-            Code::BrGtSI32 => bri32!(op, |x, y| x as i32 > y as i32),
-            Code::BrGtUI32 => bri32!(op, |x, y| x > y),
-            Code::BrEqI64 => bri64!(op, |x, y| x == y),
-            Code::BrNeI64 => bri64!(op, |x, y| x != y),
-            Code::BrLtSI64 => bri64!(op, |x, y| (x as i64) < y as i64),
-            Code::BrLtUI64 => bri64!(op, |x, y| x < y),
-            Code::BrGtSI64 => bri64!(op, |x, y| x as i64 > y as i64),
-            Code::BrGtUI64 => bri64!(op, |x, y| x > y),
-
-            Code::EqF32 => {
-                let (x, y) = f32s!(op.b, op.c);
-                set!(op, ((x == y) as u8 ^ op.x) as u64);
-            }
-            Code::LtF32 => {
-                let (x, y) = f32s!(op.b, op.c);
-                set!(op, ((x < y) as u8 ^ op.x) as u64);
-            }
-            Code::LeF32 => {
-                let (x, y) = f32s!(op.b, op.c);
-                set!(op, ((x <= y) as u8 ^ op.x) as u64);
-            }
-            Code::EqF64 => {
-                let (x, y) = f64s!(op.b, op.c);
-                set!(op, ((x == y) as u8 ^ op.x) as u64);
-            }
-            Code::LtF64 => {
-                let (x, y) = f64s!(op.b, op.c);
-                set!(op, ((x < y) as u8 ^ op.x) as u64);
-            }
-            Code::LeF64 => {
-                let (x, y) = f64s!(op.b, op.c);
-                set!(op, ((x <= y) as u8 ^ op.x) as u64);
-            }
-            Code::BrEqF32 => {
-                let (x, y) = f32s!(op.a, op.b);
-                if (x == y) as u8 != op.x {
-                    jump!(op.c as i16);
-                }
-            }
-            Code::BrLtF32 => {
-                let (x, y) = f32s!(op.a, op.b);
-                if (x < y) as u8 != op.x {
-                    jump!(op.c as i16);
-                }
-            }
-            Code::BrLeF32 => {
-                let (x, y) = f32s!(op.a, op.b);
-                if (x <= y) as u8 != op.x {
-                    jump!(op.c as i16);
-                }
-            }
-            Code::BrEqF64 => {
-                let (x, y) = f64s!(op.a, op.b);
-                if (x == y) as u8 != op.x {
-                    jump!(op.c as i16);
-                }
-            }
-            Code::BrLtF64 => {
-                let (x, y) = f64s!(op.a, op.b);
-                if (x < y) as u8 != op.x {
-                    jump!(op.c as i16);
-                }
-            }
-            Code::BrLeF64 => {
-                let (x, y) = f64s!(op.a, op.b);
-                if (x <= y) as u8 != op.x {
-                    jump!(op.c as i16);
-                }
-            }
-            Code::AddF32 => float32!(op, |x, y| x + y),
-            Code::SubF32 => float32!(op, |x, y| x - y),
-            Code::MulF32 => float32!(op, |x, y| x * y),
-            Code::DivF32 => float32!(op, |x, y| x / y),
-            Code::AddF64 => float64!(op, |x, y| x + y),
-            Code::SubF64 => float64!(op, |x, y| x - y),
-            Code::MulF64 => float64!(op, |x, y| x * y),
-            Code::DivF64 => float64!(op, |x, y| x / y),
-            Code::AbsF32 => set!(op, r!(op.b) & 0x7FFF_FFFF),
-            Code::NegF32 => set!(op, r!(op.b) ^ 0x8000_0000),
-            Code::SqrtF32 => set!(op, f32::from_bits(r!(op.b) as u32).sqrt().to_bits() as u64),
-            Code::AbsF64 => set!(op, r!(op.b) & !(1 << 63)),
-            Code::NegF64 => set!(op, r!(op.b) ^ 1 << 63),
-            Code::SqrtF64 => set!(op, f64::from_bits(r!(op.b)).sqrt().to_bits()),
-            Code::Num1 => match num1(op.x, r!(op.b)) {
-                Ok(v) => set!(op, v),
-                Err(t) => exit!(Exit::Trap(t)),
-            },
-            Code::Num2 => set!(op, num2(op.x, r!(op.b), r!(op.c))),
-            Code::Simd => exit!(Exit::Trap(Trap::Unreachable)),
+    /// Runs until something stops it. Where it is then stands in `at`.
+    pub fn run(&mut self, mem: &mut [u8]) -> Exit {
+        let Some(code) = self.module.code(self.at.func) else { return Exit::Write(self.at.func) };
+        self.code = &code.ops;
+        self.ip = self.code.get(self.at.pc as usize..).unwrap_or(&[]);
+        // An empty list of operations is the sign that something stopped.
+        while let Some(op) = self.ip.first() {
+            let Some(regs) = window(self.stack, self.at.base as usize) else { return Exit::Trap(Trap::StackOverflow) };
+            HANDLERS[op.code as u8 as usize](std::mem::take(&mut self.ip), regs, mem, self);
         }
+        self.exit
+    }
+    /// Stops. `rest` is what comes after the current operation.
+    #[cold]
+    #[inline(never)]
+    fn stop(&mut self, rest: &[Op], e: Exit) {
+        self.at.pc = (self.code.len() - rest.len()) as u32;
+        self.exit = e;
+    }
+    #[cold]
+    #[inline(never)]
+    fn trap(&mut self, rest: &[Op], t: Trap) {
+        self.stop(rest, Exit::Trap(t));
+    }
+}
+
+/// Goes on with the next operation.
+macro_rules! next {
+    ($rest:expr, $regs:expr, $mem:expr, $ctx:expr) => {{
+        let rest = $rest;
+        if TAIL && let Some(op) = rest.first() {
+            return HANDLERS[op.code as u8 as usize](rest, $regs, $mem, $ctx);
+        }
+        // The code always ends with something that leaves it, so this happens only without jumps.
+        $ctx.ip = rest;
+        return;
+    }};
+}
+
+macro_rules! operations {
+    ($($name:ident |$op:ident, $rest:ident, $regs:ident, $mem:ident, $ctx:ident| $body:block)*) => {
+        #[allow(non_snake_case)]
+        mod handlers {
+            use super::*;
+            $(handler! {
+                #[allow(unused_mut, unused_variables, unused_assignments)]
+                pub fn $name<'a, 'c>(ip: &'a [Op], mut $regs: &'a Regs, $mem: &'c mut [u8], $ctx: &'c mut Context<'a>) {
+                    let Some((&$op, mut $rest)) = ip.split_first() else { return };
+                    $body
+                    #[allow(unreachable_code)]
+                    {
+                        next!($rest, $regs, $mem, $ctx)
+                    }
+                }
+            })*
+        }
+        static HANDLERS: [Handler; 256] = {
+            let mut t = [handlers::Unreachable as Handler; 256];
+            $(t[Code::$name as usize] = handlers::$name;)*
+            t
+        };
+    };
+}
+
+/// The value of a register, and a new one for it.
+macro_rules! r {
+    ($regs:ident[$r:expr]) => {
+        $regs[$r as usize].get()
+    };
+}
+macro_rules! set {
+    ($regs:ident[$r:expr] = $v:expr) => {
+        $regs[$r as usize].set($v)
+    };
+}
+macro_rules! f32_of {
+    ($regs:ident[$r:expr]) => {
+        f32::from_bits(r!($regs[$r]) as u32)
+    };
+}
+macro_rules! f64_of {
+    ($regs:ident[$r:expr]) => {
+        f64::from_bits(r!($regs[$r]))
+    };
+}
+/// Goes on at another place of the function. Every loop jumps, so counting jumps is enough to notice an endless one.
+macro_rules! jump {
+    ($to:expr, $rest:ident, $ctx:ident) => {{
+        $rest = $ctx.code.get($to as usize..).unwrap_or(&[]);
+        $ctx.fuel -= 1;
+        if $ctx.fuel < 0 {
+            return $ctx.stop($rest, Exit::Fuel);
+        }
+    }};
+}
+/// A second word of the operation.
+macro_rules! word {
+    ($rest:ident) => {{
+        let Some((&w, r)) = $rest.split_first() else { return };
+        $rest = r;
+        w
+    }};
+}
+macro_rules! load {
+    ($addr:expr, $n:literal, $op:ident, $rest:ident, $regs:ident, $mem:ident, $ctx:ident, |$v:ident| $e:expr) => {{
+        let addr: usize = $addr;
+        let Some(b) = $mem.get(addr..addr + $n) else { return $ctx.trap($rest, Trap::MemoryOutOfBounds) };
+        let $v: [u8; $n] = b.try_into().unwrap_or_default();
+        set!($regs[$op.a] = $e as u64);
+    }};
+}
+macro_rules! store {
+    ($addr:expr, $n:literal, $t:ty, $op:ident, $rest:ident, $regs:ident, $mem:ident, $ctx:ident) => {{
+        let addr: usize = $addr;
+        let v = r!($regs[$op.a]) as $t;
+        let Some(b) = $mem.get_mut(addr..addr + $n) else { return $ctx.trap($rest, Trap::MemoryOutOfBounds) };
+        b.copy_from_slice(&v.to_le_bytes());
+    }};
+}
+macro_rules! divide {
+    ($op:ident, $rest:ident, $regs:ident, $ctx:ident, $t:ident, $u:ident, $e:ident, $overflow:expr) => {{
+        let (x, y) = (r!($regs[$op.b]) as $u as $t, r!($regs[$op.c]) as $u as $t);
+        match x.$e(y) {
+            Some(v) => set!($regs[$op.a] = v as $u as u64),
+            None if y == 0 => return $ctx.trap($rest, Trap::DivideByZero),
+            None => $overflow,
+        }
+    }};
+}
+/// Enters a function of this instance. Its arguments are where its window begins.
+macro_rules! enter {
+    ($callee:expr, $f:expr, $shift:expr, $rest:ident, $regs:ident, $ctx:ident) => {{
+        $ctx.code = &$callee.ops;
+        $rest = $ctx.code;
+        $ctx.at.func = $f;
+        $ctx.at.base += $shift as u32;
+        match window($ctx.stack, $ctx.at.base as usize) {
+            Some(w) => $regs = w,
+            None => return $ctx.trap($rest, Trap::StackOverflow),
+        }
+        $ctx.fuel -= 1;
+        if $ctx.fuel < 0 {
+            return $ctx.stop($rest, Exit::Fuel);
+        }
+    }};
+}
+/// `ip` is what comes from the current operation on, for the case that the callee has to be written first.
+macro_rules! call {
+    ($f:expr, $shift:expr, $words:expr, $rest:ident, $regs:ident, $ctx:ident) => {{
+        let f: u32 = $f;
+        let pc = ($ctx.code.len() - $rest.len()) as u32;
+        let Some(callee) = $ctx.module.code(f) else {
+            $ctx.at.pc = pc - $words;
+            $ctx.exit = Exit::Write(f);
+            return;
+        };
+        let Some(caller) = $ctx.frames.get_mut($ctx.depth) else { return $ctx.trap($rest, Trap::StackOverflow) };
+        *caller = Place { pc, ..$ctx.at };
+        $ctx.depth += 1;
+        enter!(callee, f, $shift, $rest, $regs, $ctx);
+    }};
+}
+macro_rules! ret {
+    ($rest:ident, $regs:ident, $ctx:ident) => {{
+        $ctx.depth -= 1;
+        let Some(&caller) = $ctx.frames.get($ctx.depth) else { return };
+        let me = $ctx.at.inst;
+        $ctx.at = caller;
+        if caller.inst != me {
+            $ctx.exit = Exit::Return;
+            return;
+        }
+        match ($ctx.module.code(caller.func), window($ctx.stack, caller.base as usize)) {
+            (Some(c), Some(w)) => ($ctx.code, $regs) = (&c.ops, w),
+            _ => return $ctx.trap($rest, Trap::StackOverflow),
+        }
+        $rest = $ctx.code.get(caller.pc as usize..).unwrap_or(&[]);
+    }};
+}
+
+operations! {
+    Unreachable |op, rest, regs, mem, ctx| {
+        return ctx.trap(rest, Trap::Unreachable);
+    }
+    Br |op, rest, regs, mem, ctx| {
+        jump!(op.imm(), rest, ctx);
+    }
+    BrIf |op, rest, regs, mem, ctx| {
+        if r!(regs[op.a]) as u32 != 0 {
+            jump!(op.imm(), rest, ctx);
+        }
+    }
+    BrUnless |op, rest, regs, mem, ctx| {
+        if r!(regs[op.a]) as u32 == 0 {
+            jump!(op.imm(), rest, ctx);
+        }
+    }
+    BrTable |op, rest, regs, mem, ctx| {
+        let i = (r!(regs[op.a]) as u32).min(op.imm());
+        let Some(to) = rest.get(i as usize) else { return };
+        jump!(to.imm(), rest, ctx);
+    }
+    Ret |op, rest, regs, mem, ctx| {
+        ret!(rest, regs, ctx);
+    }
+    Ret1 |op, rest, regs, mem, ctx| {
+        set!(regs[0] = r!(regs[op.a]));
+        ret!(rest, regs, ctx);
+    }
+    RetN |op, rest, regs, mem, ctx| {
+        for i in 0..op.b as usize {
+            set!(regs[i] = r!(regs[(op.a as usize + i) % WINDOW]));
+        }
+        ret!(rest, regs, ctx);
+    }
+    Call |op, rest, regs, mem, ctx| {
+        call!(op.imm(), op.a, 1, rest, regs, ctx);
+    }
+    CallImport |op, rest, regs, mem, ctx| {
+        return ctx.stop(rest, Exit::Import(op.a, op.imm()));
+    }
+    CallIndirect |op, rest, regs, mem, ctx| {
+        let Some(&target) = ctx.table.get(r!(regs[op.b]) as u32 as usize) else { return ctx.trap(rest, Trap::TableOutOfBounds) };
+        let want = word!(rest).imm() as usize;
+        let (owner, f) = func_of(target);
+        if owner != ctx.at.inst || (f as usize) < ctx.module.func_imports {
+            // The type is checked there. It stands in the word that was just read.
+            return ctx.stop(rest, Exit::Invoke(op.a, target));
+        }
+        if ctx.inst.types[ctx.module.funcs[f as usize].ty as usize] != ctx.inst.types[want] {
+            return ctx.trap(rest, Trap::WrongType);
+        }
+        call!(f, op.a, 2, rest, regs, ctx);
+    }
+    TailCall |op, rest, regs, mem, ctx| {
+        let f = word!(rest).imm();
+        let Some(callee) = ctx.module.code(f) else {
+            ctx.at.pc = (ctx.code.len() - rest.len()) as u32 - 2;
+            ctx.exit = Exit::Write(f);
+            return;
+        };
+        for i in 0..op.b as usize {
+            set!(regs[i] = r!(regs[(op.a as usize + i) % WINDOW]));
+        }
+        enter!(callee, f, 0, rest, regs, ctx);
+    }
+    Zero |op, rest, regs, mem, ctx| {
+        for i in 0..op.b as usize {
+            set!(regs[(op.a as usize + i) % WINDOW] = 0);
+        }
+    }
+    Copy |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]));
+    }
+    Copy2 |op, rest, regs, mem, ctx| {
+        let v = [r!(regs[op.b]), r!(regs[op.b.wrapping_add(1)])];
+        set!(regs[op.a] = v[0]);
+        set!(regs[op.a.wrapping_add(1)] = v[1]);
+    }
+    Const |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = op.imm() as i32 as i64 as u64);
+    }
+    Const64 |op, rest, regs, mem, ctx| {
+        let high = word!(rest);
+        set!(regs[op.a] = op.imm() as u64 | (high.imm() as u64) << 32);
+    }
+    Select |op, rest, regs, mem, ctx| {
+        let cond = word!(rest);
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = if r!(regs[cond.b]) as u32 != 0 { x } else { y });
+    }
+    Select2 |op, rest, regs, mem, ctx| {
+        let cond = word!(rest);
+        let from = if r!(regs[cond.b]) as u32 != 0 { op.b } else { op.c };
+        let v = [r!(regs[from]), r!(regs[from.wrapping_add(1)])];
+        set!(regs[op.a] = v[0]);
+        set!(regs[op.a.wrapping_add(1)] = v[1]);
+    }
+    GlobalGet |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = ctx.globals[ctx.inst.globals[op.imm() as usize] as usize].value[0]);
+    }
+    GlobalSet |op, rest, regs, mem, ctx| {
+        ctx.globals[ctx.inst.globals[op.imm() as usize] as usize].value[0] = r!(regs[op.a]);
+    }
+    MemSize |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = (mem.len() >> 16) as u64);
+    }
+    Slow |op, rest, regs, mem, ctx| {
+        let Some(rest) = rest.get(2..) else { return };
+        return ctx.stop(rest, Exit::Slow(op));
+    }
+
+    // Loads and stores: `a` is the value, `b` the address, `c` or the next word the offset.
+    Load8S |op, rest, regs, mem, ctx| {
+        load!(r!(regs[op.b]) as u32 as usize + op.c as usize, 1, op, rest, regs, mem, ctx, |b| i8::from_le_bytes(b) as i64);
+    }
+    Load8U |op, rest, regs, mem, ctx| {
+        load!(r!(regs[op.b]) as u32 as usize + op.c as usize, 1, op, rest, regs, mem, ctx, |b| b[0]);
+    }
+    Load16S |op, rest, regs, mem, ctx| {
+        load!(r!(regs[op.b]) as u32 as usize + op.c as usize, 2, op, rest, regs, mem, ctx, |b| i16::from_le_bytes(b) as i64);
+    }
+    Load16U |op, rest, regs, mem, ctx| {
+        load!(r!(regs[op.b]) as u32 as usize + op.c as usize, 2, op, rest, regs, mem, ctx, |b| u16::from_le_bytes(b));
+    }
+    Load32S |op, rest, regs, mem, ctx| {
+        load!(r!(regs[op.b]) as u32 as usize + op.c as usize, 4, op, rest, regs, mem, ctx, |b| i32::from_le_bytes(b) as i64);
+    }
+    Load32U |op, rest, regs, mem, ctx| {
+        load!(r!(regs[op.b]) as u32 as usize + op.c as usize, 4, op, rest, regs, mem, ctx, |b| u32::from_le_bytes(b));
+    }
+    Load64 |op, rest, regs, mem, ctx| {
+        load!(r!(regs[op.b]) as u32 as usize + op.c as usize, 8, op, rest, regs, mem, ctx, |b| u64::from_le_bytes(b));
+    }
+    Store8 |op, rest, regs, mem, ctx| {
+        store!(r!(regs[op.b]) as u32 as usize + op.c as usize, 1, u8, op, rest, regs, mem, ctx);
+    }
+    Store16 |op, rest, regs, mem, ctx| {
+        store!(r!(regs[op.b]) as u32 as usize + op.c as usize, 2, u16, op, rest, regs, mem, ctx);
+    }
+    Store32 |op, rest, regs, mem, ctx| {
+        store!(r!(regs[op.b]) as u32 as usize + op.c as usize, 4, u32, op, rest, regs, mem, ctx);
+    }
+    Store64 |op, rest, regs, mem, ctx| {
+        store!(r!(regs[op.b]) as u32 as usize + op.c as usize, 8, u64, op, rest, regs, mem, ctx);
+    }
+    FarLoad8S |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        load!(addr, 1, op, rest, regs, mem, ctx, |b| i8::from_le_bytes(b) as i64);
+    }
+    FarLoad8U |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        load!(addr, 1, op, rest, regs, mem, ctx, |b| b[0]);
+    }
+    FarLoad16S |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        load!(addr, 2, op, rest, regs, mem, ctx, |b| i16::from_le_bytes(b) as i64);
+    }
+    FarLoad16U |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        load!(addr, 2, op, rest, regs, mem, ctx, |b| u16::from_le_bytes(b));
+    }
+    FarLoad32S |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        load!(addr, 4, op, rest, regs, mem, ctx, |b| i32::from_le_bytes(b) as i64);
+    }
+    FarLoad32U |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        load!(addr, 4, op, rest, regs, mem, ctx, |b| u32::from_le_bytes(b));
+    }
+    FarLoad64 |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        load!(addr, 8, op, rest, regs, mem, ctx, |b| u64::from_le_bytes(b));
+    }
+    FarStore8 |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        store!(addr, 1, u8, op, rest, regs, mem, ctx);
+    }
+    FarStore16 |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        store!(addr, 2, u16, op, rest, regs, mem, ctx);
+    }
+    FarStore32 |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        store!(addr, 4, u32, op, rest, regs, mem, ctx);
+    }
+    FarStore64 |op, rest, regs, mem, ctx| {
+        let addr = r!(regs[op.b]) as u32 as usize + word!(rest).imm() as usize;
+        store!(addr, 8, u64, op, rest, regs, mem, ctx);
+    }
+
+    // The low half of the first results doesn't depend on the high halves, so those operations serve `i32` too.
+    Add |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x.wrapping_add(y));
+    }
+    Sub |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x.wrapping_sub(y));
+    }
+    Mul |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x.wrapping_mul(y));
+    }
+    And |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x & y);
+    }
+    Or |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x | y);
+    }
+    Xor |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x ^ y);
+    }
+    AddI |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x.wrapping_add(y));
+    }
+    MulI |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x.wrapping_mul(y));
+    }
+    AndI |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x & y);
+    }
+    OrI |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x | y);
+    }
+    XorI |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x ^ y);
+    }
+    Shl32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = x.wrapping_shl(y) as u64);
+    }
+    ShrS32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = (x as i32).wrapping_shr(y) as u32 as u64);
+    }
+    ShrU32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = x.wrapping_shr(y) as u64);
+    }
+    Rotl32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = x.rotate_left(y & 31) as u64);
+    }
+    Rotr32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = x.rotate_right(y & 31) as u64);
+    }
+    Shl32I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = x.wrapping_shl(y) as u64);
+    }
+    ShrS32I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = (x as i32).wrapping_shr(y) as u32 as u64);
+    }
+    ShrU32I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = x.wrapping_shr(y) as u64);
+    }
+    Rotl32I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = x.rotate_left(y & 31) as u64);
+    }
+    Shl64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x.wrapping_shl(y as u32));
+    }
+    ShrS64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = (x as i64).wrapping_shr(y as u32) as u64);
+    }
+    ShrU64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x.wrapping_shr(y as u32));
+    }
+    Rotl64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x.rotate_left(y as u32 & 63));
+    }
+    Rotr64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = x.rotate_right(y as u32 & 63));
+    }
+    Shl64I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x.wrapping_shl(y as u32));
+    }
+    ShrS64I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = (x as i64).wrapping_shr(y as u32) as u64);
+    }
+    ShrU64I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x.wrapping_shr(y as u32));
+    }
+    Rotl64I |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = x.rotate_left(y as u32 & 63));
+    }
+    DivS32 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, i32, u32, checked_div, return ctx.trap(rest, Trap::DivideOverflow));
+    }
+    DivU32 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, u32, u32, checked_div, return ctx.trap(rest, Trap::DivideOverflow));
+    }
+    RemS32 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, i32, u32, checked_rem, set!(regs[op.a] = 0));
+    }
+    RemU32 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, u32, u32, checked_rem, set!(regs[op.a] = 0));
+    }
+    DivS64 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, i64, u64, checked_div, return ctx.trap(rest, Trap::DivideOverflow));
+    }
+    DivU64 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, u64, u64, checked_div, return ctx.trap(rest, Trap::DivideOverflow));
+    }
+    RemS64 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, i64, u64, checked_rem, set!(regs[op.a] = 0));
+    }
+    RemU64 |op, rest, regs, mem, ctx| {
+        divide!(op, rest, regs, ctx, u64, u64, checked_rem, set!(regs[op.a] = 0));
+    }
+    Clz32 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = (r!(regs[op.b]) as u32).leading_zeros() as u64);
+    }
+    Ctz32 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = (r!(regs[op.b]) as u32).trailing_zeros() as u64);
+    }
+    Popcnt32 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = (r!(regs[op.b]) as u32).count_ones() as u64);
+    }
+    Clz64 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]).leading_zeros() as u64);
+    }
+    Ctz64 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]).trailing_zeros() as u64);
+    }
+    Popcnt64 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]).count_ones() as u64);
+    }
+    Ext8S |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) as i8 as i64 as u64);
+    }
+    Ext16S |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) as i16 as i64 as u64);
+    }
+    Ext32S |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) as i32 as i64 as u64);
+    }
+    Ext32U |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) as u32 as u64);
+    }
+
+    // Comparisons.
+    Eq32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = (x == y) as u64);
+    }
+    Ne32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = (x != y) as u64);
+    }
+    LtS32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = ((x as i32) < y as i32) as u64);
+    }
+    LtU32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = (x < y) as u64);
+    }
+    LeS32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = (x as i32 <= y as i32) as u64);
+    }
+    LeU32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, r!(regs[op.c]) as u32);
+        set!(regs[op.a] = (x <= y) as u64);
+    }
+    EqI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = (x == y) as u64);
+    }
+    NeI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = (x != y) as u64);
+    }
+    LtSI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = ((x as i32) < y as i32) as u64);
+    }
+    LtUI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = (x < y) as u64);
+    }
+    GtSI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = (x as i32 > y as i32) as u64);
+    }
+    GtUI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]) as u32, op.c as i16 as i32 as u32);
+        set!(regs[op.a] = (x > y) as u64);
+    }
+    Eq64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = (x == y) as u64);
+    }
+    Ne64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = (x != y) as u64);
+    }
+    LtS64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = ((x as i64) < y as i64) as u64);
+    }
+    LtU64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = (x < y) as u64);
+    }
+    LeS64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = (x as i64 <= y as i64) as u64);
+    }
+    LeU64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), r!(regs[op.c]));
+        set!(regs[op.a] = (x <= y) as u64);
+    }
+    EqI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = (x == y) as u64);
+    }
+    NeI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = (x != y) as u64);
+    }
+    LtSI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = ((x as i64) < y as i64) as u64);
+    }
+    LtUI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = (x < y) as u64);
+    }
+    GtSI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = (x as i64 > y as i64) as u64);
+    }
+    GtUI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.b]), op.c as i16 as i64 as u64);
+        set!(regs[op.a] = (x > y) as u64);
+    }
+    BrEq32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, r!(regs[op.b]) as u32);
+        if x == y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrNe32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, r!(regs[op.b]) as u32);
+        if x != y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtS32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, r!(regs[op.b]) as u32);
+        if (x as i32) < y as i32 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtU32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, r!(regs[op.b]) as u32);
+        if x < y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLeS32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, r!(regs[op.b]) as u32);
+        if x as i32 <= y as i32 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLeU32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, r!(regs[op.b]) as u32);
+        if x <= y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrEqI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, op.b as i16 as i32 as u32);
+        if x == y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrNeI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, op.b as i16 as i32 as u32);
+        if x != y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtSI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, op.b as i16 as i32 as u32);
+        if (x as i32) < y as i32 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtUI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, op.b as i16 as i32 as u32);
+        if x < y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrGtSI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, op.b as i16 as i32 as u32);
+        if x as i32 > y as i32 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrGtUI32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]) as u32, op.b as i16 as i32 as u32);
+        if x > y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrEq64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), r!(regs[op.b]));
+        if x == y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrNe64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), r!(regs[op.b]));
+        if x != y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtS64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), r!(regs[op.b]));
+        if (x as i64) < y as i64 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtU64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), r!(regs[op.b]));
+        if x < y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLeS64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), r!(regs[op.b]));
+        if x as i64 <= y as i64 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLeU64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), r!(regs[op.b]));
+        if x <= y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrEqI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), op.b as i16 as i64 as u64);
+        if x == y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrNeI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), op.b as i16 as i64 as u64);
+        if x != y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtSI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), op.b as i16 as i64 as u64);
+        if (x as i64) < y as i64 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrLtUI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), op.b as i16 as i64 as u64);
+        if x < y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrGtSI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), op.b as i16 as i64 as u64);
+        if x as i64 > y as i64 {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    BrGtUI64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (r!(regs[op.a]), op.b as i16 as i64 as u64);
+        if x > y {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    EqF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.b]), f32_of!(regs[op.c]));
+        set!(regs[op.a] = ((x == y) as u8 ^ op.x) as u64);
+    }
+    BrEqF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.a]), f32_of!(regs[op.b]));
+        if (x == y) as u8 != op.x {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    LtF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.b]), f32_of!(regs[op.c]));
+        set!(regs[op.a] = ((x < y) as u8 ^ op.x) as u64);
+    }
+    BrLtF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.a]), f32_of!(regs[op.b]));
+        if (x < y) as u8 != op.x {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    LeF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.b]), f32_of!(regs[op.c]));
+        set!(regs[op.a] = ((x <= y) as u8 ^ op.x) as u64);
+    }
+    BrLeF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.a]), f32_of!(regs[op.b]));
+        if (x <= y) as u8 != op.x {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    EqF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.b]), f64_of!(regs[op.c]));
+        set!(regs[op.a] = ((x == y) as u8 ^ op.x) as u64);
+    }
+    BrEqF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.a]), f64_of!(regs[op.b]));
+        if (x == y) as u8 != op.x {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    LtF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.b]), f64_of!(regs[op.c]));
+        set!(regs[op.a] = ((x < y) as u8 ^ op.x) as u64);
+    }
+    BrLtF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.a]), f64_of!(regs[op.b]));
+        if (x < y) as u8 != op.x {
+            jump!(op.c, rest, ctx);
+        }
+    }
+    LeF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.b]), f64_of!(regs[op.c]));
+        set!(regs[op.a] = ((x <= y) as u8 ^ op.x) as u64);
+    }
+    BrLeF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.a]), f64_of!(regs[op.b]));
+        if (x <= y) as u8 != op.x {
+            jump!(op.c, rest, ctx);
+        }
+    }
+
+    // Floating point.
+    AddF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.b]), f32_of!(regs[op.c]));
+        set!(regs[op.a] = (x + y).to_bits() as u64);
+    }
+    SubF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.b]), f32_of!(regs[op.c]));
+        set!(regs[op.a] = (x - y).to_bits() as u64);
+    }
+    MulF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.b]), f32_of!(regs[op.c]));
+        set!(regs[op.a] = (x * y).to_bits() as u64);
+    }
+    DivF32 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f32_of!(regs[op.b]), f32_of!(regs[op.c]));
+        set!(regs[op.a] = (x / y).to_bits() as u64);
+    }
+    AddF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.b]), f64_of!(regs[op.c]));
+        set!(regs[op.a] = (x + y).to_bits());
+    }
+    SubF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.b]), f64_of!(regs[op.c]));
+        set!(regs[op.a] = (x - y).to_bits());
+    }
+    MulF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.b]), f64_of!(regs[op.c]));
+        set!(regs[op.a] = (x * y).to_bits());
+    }
+    DivF64 |op, rest, regs, mem, ctx| {
+        let (x, y) = (f64_of!(regs[op.b]), f64_of!(regs[op.c]));
+        set!(regs[op.a] = (x / y).to_bits());
+    }
+    AbsF32 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) & 0x7FFF_FFFF);
+    }
+    NegF32 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) ^ 0x8000_0000);
+    }
+    SqrtF32 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = f32_of!(regs[op.b]).sqrt().to_bits() as u64);
+    }
+    AbsF64 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) & !(1 << 63));
+    }
+    NegF64 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]) ^ 1 << 63);
+    }
+    SqrtF64 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = f64_of!(regs[op.b]).sqrt().to_bits());
+    }
+    Num1 |op, rest, regs, mem, ctx| {
+        match num1(op.x, r!(regs[op.b])) {
+            Ok(v) => set!(regs[op.a] = v),
+            Err(t) => return ctx.trap(rest, t),
+        }
+    }
+    Num2 |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = num2(op.x, r!(regs[op.b]), r!(regs[op.c])));
     }
 }

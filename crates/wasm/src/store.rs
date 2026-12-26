@@ -1,10 +1,11 @@
 //! Everything that lives: instances, memories, tables, global variables, and the stack of calls.
 
 use crate::code::{Catch, slow};
-use crate::exec::{self, Exit, NOBODY, Parts, Place, WINDOW};
+use crate::exec::{Context, Exit, NOBODY, Place, WINDOW};
 use crate::module::{Init, Item, Items, Mode, Module, Step};
 use crate::types::*;
 use crate::{NULL, Trap};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
@@ -602,21 +603,16 @@ impl Store {
                 return Outcome::Done;
             }
             let inst = self.instances[self.at.inst].as_deref().expect("a living instance");
-            let parts = Parts {
-                module: &inst.module,
-                inst,
-                mem: match inst.memory {
-                    Some(m) => &mut self.memories[m].data,
-                    None => &mut [],
-                },
-                table: inst.tables.first().map_or(&[], |&t| &self.tables[t].items),
-                globals: &mut self.globals.items,
-                stack: &mut self.stack,
-                frames: &mut self.frames,
-                depth: &mut self.depth,
-                fuel: &mut fuel,
+            let mem = match inst.memory {
+                Some(m) => &mut self.memories[m].data[..],
+                None => &mut [],
             };
-            let step = match exec::run(parts, &mut self.at) {
+            let table = inst.tables.first().map_or(&[][..], |&t| &self.tables[t].items);
+            let stack = Cell::from_mut(&mut self.stack[..]).as_slice_of_cells();
+            let mut c = Context::new(self.at, fuel, self.depth, stack, &mut self.frames, &inst.module, inst, table, &mut self.globals.items);
+            let exit = c.run(mem);
+            (self.at, fuel, self.depth) = (c.at, c.fuel, c.depth);
+            let step = match exit {
                 Exit::Return => Ok(None),
                 Exit::Fuel => {
                     let regs = self.inst(self.at.inst).module.code(self.at.func).map_or(0, |c| c.regs);
