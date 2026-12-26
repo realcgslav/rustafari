@@ -1056,8 +1056,8 @@ impl Page {
         self.film_look(n, |l| l.plan().at((at.0 - c.0, at.1 - c.1)))?
     }
 
-    /// The mouse moved. Controls come up under it.
-    pub(crate) fn film_pointed(&mut self) {
+    /// Something is under the mouse. Controls come up there. `moved` when the mouse did that, and not the page under it.
+    pub(crate) fn film_pointed(&mut self, moved: bool) {
         if self.media.is_none() {
             return;
         }
@@ -1065,10 +1065,11 @@ impl Page {
         for n in self.films() {
             let here = under == Some(n);
             let part = self.mouse.filter(|_| here).and_then(|at| self.film_part(n, at));
-            // Also under the controls that a page has made itself. Starting a decoder takes longer than a click.
+            // Also under the controls that a page has made itself. Starting a decoder takes longer than a click. A film that comes to
+            // rest is painted once more, which must not wake it.
             let near = self.mouse.zip(self.window_rect(n)).is_some_and(|((x, y), r)| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1);
             let r = self.reel(n);
-            r.player.iter().filter(|_| near && r.paused).for_each(Player::expect);
+            r.player.iter().filter(|_| moved && near && r.paused).for_each(Player::expect);
             if here {
                 r.until = Some(Instant::now() + LINGER);
             } else if r.until.is_some() && r.hover.is_some() {

@@ -768,14 +768,27 @@ fn a_film_that_the_system_shows_looks_the_same() {
         d.draw();
         assert!(d.browser.film().is_some());
     }
-    // The box for searching lies on the film, and the page paints it until the box is gone.
-    run(&mut d, "size 400 500\nkey Ctrl+f\nwatch 0.1");
-    assert!(d.browser.film().is_none());
-    run(&mut d, "key Escape\njs v.play(), 0");
-    left(&mut d);
-    run(&mut d, "js v.pause()\nwatch 0.1");
-    let direct = composed(&d).expect("after the search");
-    // At rest the decoder and its memory go away, and the window takes the film back.
+    // A menu and the box for searching lie on the film, and the page paints it until they are gone.
+    run(&mut d, "size 400 500");
+    for over in ["right 100 120", "key Ctrl+f"] {
+        run(&mut d, over);
+        run(&mut d, "watch 0.1");
+        assert!(d.browser.film().is_none(), "{over}");
+        run(&mut d, "key Escape\njs v.play(), 0");
+        left(&mut d);
+    }
+    // Pictures that the decoder made while something lay on the film may still come.
+    let start = Instant::now();
+    let direct = loop {
+        run(&mut d, "js v.pause()\nwatch 0.1");
+        if let Some(px) = composed(&d) {
+            break px;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "the film is never left to the system again");
+        run(&mut d, "js v.play(), 0\nwatch 0.2");
+    };
+    // At rest the decoder and its memory go away, and the window takes the film back. The mouse lies on the film and changes nothing.
+    assert!(d.browser.mouse.1 > 100.0);
     rested(&mut d, 0);
     assert!(d.browser.film().is_none());
     let far = differs(&direct, &d.px);

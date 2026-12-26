@@ -3684,7 +3684,9 @@ A film in a real window of a hidden 60 Hz screen, old and new by turns on the sa
 
 At 1080p60 that is level with Chrome, not ahead: making the planes smaller takes about a third of a core. At 720p60 it is ahead.
 
-**A mistake on the way.** `requestVideoFrameCallback` was tied to the pictures that reach the page. A film out of sight is decoded without pixels, so none reach it, and scripts waited for ever: 8 of 13 web platform tests instead of 11. Films out of sight go by the player's own count again, and 12 pass.
+**Two mistakes on the way.** `requestVideoFrameCallback` was tied to the pictures that reach the page. A film out of sight is decoded without pixels, so none reach it, and scripts waited for ever: 8 of 13 web platform tests instead of 11. Films out of sight go by the player's own count again, and 12 pass.
+
+A paused film sends its decoder away after 8 seconds, and then the window paints it once more. After painting, the page looks at what is under the mouse, and a film under the mouse got its decoder back, because a click may follow. So a paused film with the mouse on it would have started a decoder again and again. Now only a mouse that has moved does that.
 
 ## Do zbadania
 

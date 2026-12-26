@@ -222,7 +222,7 @@ impl Page {
         let n = at.and_then(|p| self.node_at(p));
         self.set_hover(n);
         self.tell_move(old, new);
-        self.film_pointed();
+        self.film_pointed(new);
         self.outdated()
     }
 
