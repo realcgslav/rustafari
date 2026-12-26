@@ -1505,6 +1505,8 @@ impl Layout<'_> {
         let tables: Vec<(Id, Vec<(Id, Rect)>)> = plan.iter().filter(cut).map(|e| (e.id, self.table_rows(e.id))).collect();
         self.struts.get_mut().age += 1;
         for e in plan {
+            // Its place and its column say nothing about where they were before.
+            self.tree.unsettle(e.id);
             self.tree.ports.insert(e.id, number(e.port.0, e.port.1));
             // A positioned box whose containing block lies outside the columns is not laid out yet.
             let waits = self.tree.is_out_of_flow(e.id) && !self.flows.settled.contains_key(&e.id);
@@ -1528,6 +1530,7 @@ impl Layout<'_> {
             }
         }
         for e in empty {
+            self.tree.unsettle(e.id);
             let (b, port, first) = (&self.tree.boxes[e.id], number(e.port.0, e.port.1), self.tree.ports[&e.id]);
             let n = b.lines.len() as u32;
             let whole = || vec![Piece { x: 0.0, y: 0.0, w: b.w, h: b.h, skip: (0.0, 0.0), lines: (0, n), port: first }];

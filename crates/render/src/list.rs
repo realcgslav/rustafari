@@ -446,6 +446,8 @@ pub(crate) struct Plan {
 /// All that the plan says of it depends on this, and all that the boxes around want to know is where the content reaches.
 struct Easy {
     clip: u32,
+    /// The column that all of it is in.
+    port: u32,
     deco: Option<Id>,
     around: u32,
     item: bool,
@@ -551,8 +553,8 @@ pub fn arrange(tree: &Tree) -> List {
 /// [`arrange`] after another layout of the same tree. Of the boxes that are as they were for the `old` list, or have only
 /// moved as a whole, it looks at the outermost ones.
 pub fn rearrange(tree: &Tree, old: Option<List>) -> List {
-    let known = old.map(|l| l.plan).filter(|p| tree.has_settled() && !(p.stale || p.whole || p.deep || p.blends) && p.ports.is_empty());
-    let simple = tree.ports.is_empty() && tree.unseen.is_empty() && tree.trimmed.is_empty() && tree.followers.is_empty();
+    let known = old.map(|l| l.plan).filter(|p| tree.has_settled() && !(p.stale || p.whole || p.deep || p.blends));
+    let simple = tree.unseen.is_empty() && tree.trimmed.is_empty() && tree.followers.is_empty();
     let Some(p) = known.filter(|_| simple) else { return arrange(tree) };
     let n = tree.boxes.len();
     let sized = |mut v: Vec<u32>, z| {
@@ -563,7 +565,8 @@ pub fn rearrange(tree: &Tree, old: Option<List>) -> List {
     reach.resize(n, NOWHERE);
     level.resize(n, None);
     holds.resize(n, (false, false));
-    let known = Plan { clip_of: sized(p.clip_of, 0), around: sized(p.around, NONE), decorated: sized(p.decorated, NONE), reach, level, holds, outer_line: p.outer_line, easy: p.easy, ..Plan::default() };
+    let ports = if tree.ports.is_empty() { Vec::new() } else { sized(p.ports, NONE) };
+    let known = Plan { clip_of: sized(p.clip_of, 0), ports, around: sized(p.around, NONE), decorated: sized(p.decorated, NONE), reach, level, holds, outer_line: p.outer_line, easy: p.easy, ..Plan::default() };
     let (list, odd) = plan(tree, known, true);
     if odd { arrange(tree) } else { list }
 }
@@ -1257,9 +1260,20 @@ impl Plan {
 
     /// Finds the places of positioned inline elements in the rows of a box.
     fn span(&mut self, tree: &Tree, id: Id) {
+        let mut inlines = vec![id];
+        let mut some = false;
+        while let Some(at) = inlines.pop().filter(|_| !some) {
+            let inside = tree.boxes[at].children.iter().copied().filter(|&c| tree.boxes[c].kind == Kind::Inline);
+            for c in inside {
+                some |= moved_inline(&tree.boxes[c]);
+                inlines.push(c);
+            }
+        }
+        if !some {
+            return;
+        }
         // What each part of the rows is directly in.
         let mut within: FastMap<Id, Id> = FastMap::default();
-        let mut some = false;
         let mut stack = vec![id];
         while let Some(at) = stack.pop() {
             for &c in &tree.boxes[at].children {
@@ -1268,13 +1282,9 @@ impl Plan {
                     stack.push(c);
                     if moved_inline(&tree.boxes[c]) {
                         self.spans.insert(c, Span::default());
-                        some = true;
                     }
                 }
             }
-        }
-        if !some {
-            return;
         }
         let turn = tree.turn(id);
         for (li, l) in tree.boxes[id].lines.iter().enumerate() {
@@ -1369,7 +1379,9 @@ impl<'a> Planner<'a> {
 
     /// Goes through a box, and remembers how it got there when the content of the box can change alone.
     fn prepare(&mut self, id: Id, clips: (u32, u32, u32), deco: Option<Id>, item: bool, area: (Rect, Id, u32), port: u32) {
-        if self.again && self.pass_by(id, clips.0, deco, item) {
+        let (start, own) = (clips.0, self.tree.ports.get(&id).copied());
+        let column = own.unwrap_or(port);
+        if self.again && self.pass_by(id, start, deco, item, column) {
             return;
         }
         let way = self.tree.seam(id).then(|| {
@@ -1384,11 +1396,11 @@ impl<'a> Planner<'a> {
         let easy = &mut self.list.plan.easy;
         if self.calm && self.passed >= EASY && !flat(b) {
             let around = self.nest.last().map_or(NONE, |n| n.id);
-            easy.insert(id, Easy { clip: clips.0, deco, around, item, land: self.land.moved(-b.x, -b.y) });
+            easy.insert(id, Easy { clip: start, port: column, deco, around, item, land: self.land.moved(-b.x, -b.y) });
         } else if !easy.is_empty() {
             easy.remove(&id);
         }
-        (self.calm, self.passed, self.land) = (self.calm && around.0, self.passed + around.1 + 1, self.land.or(&around.2));
+        (self.calm, self.passed, self.land) = (self.calm && around.0 && own.is_none(), self.passed + around.1 + 1, self.land.or(&around.2));
         if let Some(way) = way {
             let mut lands = self.lands.pop().unwrap_or_default();
             lands.shrink_to_fit();
@@ -1397,10 +1409,10 @@ impl<'a> Planner<'a> {
     }
 
     /// Leaves a box with everything inside as the last plan has it, if that still holds.
-    fn pass_by(&mut self, id: Id, clip: u32, deco: Option<Id>, item: bool) -> bool {
+    fn pass_by(&mut self, id: Id, clip: u32, deco: Option<Id>, item: bool, port: u32) -> bool {
         let Some(e) = self.list.plan.easy.get(&id).filter(|_| self.tree.is_settled(id)) else { return false };
         let b = &self.tree.boxes[id];
-        let same = (e.clip, e.deco, e.around, e.item) == (clip, deco, self.nest.last().map_or(NONE, |n| n.id), item);
+        let same = (e.clip, e.deco, e.around, e.item, e.port) == (clip, deco, self.nest.last().map_or(NONE, |n| n.id), item, port) && self.list.plan.slice(self.tree, clip, port) == clip;
         // Where all of the content reaches says enough only when nothing cuts or turns single parts of it.
         let mut clips = std::iter::successors(Some(clip), |&c| Some(self.list.clips[c as usize].parent)).take_while(|&c| c != 0).map(|c| &self.list.clips[c as usize].motion);
         let mut whole = || clips.find(|m| matches!(m, Motion::Scroll(_) | Motion::None)).is_none_or(|m| matches!(m, Motion::Scroll(_)));
@@ -1621,7 +1633,7 @@ impl<'a> Planner<'a> {
             }
         }
         // Whatever has its own place in some table of the plan needs a look every time.
-        self.calm &= !(positioned || layer || self.glued || self.loose || b.clamped || attached(Attach::Fixed)) && (clip, inner) == (start, start) && self.list.plan.level[id].is_none();
+        self.calm &= !(positioned || layer || self.glued || self.loose || b.clamped || attached(Attach::Fixed)) && (clip, inner) == (start, start) && pieces.is_empty() && (plain || self.list.plan.clip_of[id] == start) && self.list.plan.level[id].is_none();
         let mut reach = self.reach(id, plain, s.position == Position::Fixed && !self.held);
         let scroller = matches!(&self.list.clips[inner as usize].motion, Motion::Scroll(p) if p.id == id);
         self.loose |= matches!(&self.list.clips[inner as usize].motion, Motion::Scroll(p) if p.id == id && p.user.1);

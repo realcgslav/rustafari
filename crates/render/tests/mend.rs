@@ -110,8 +110,14 @@ fn random_changes() {
 /// A new plan passes by what the layout has left alone or only moved.
 #[test]
 fn a_plan_looks_only_at_what_has_changed() {
+    passes_by("", "");
+    // Lists of sources are in columns, but nothing in them has moved to another one.
+    passes_by("columns: 2", "break-inside: avoid");
+}
+
+fn passes_by(outer: &str, item: &str) {
     let text = "<p>a <b>b</b> c <i>d</i> e <a>f</a> g <b>h</b> i <u>j</u></p>".repeat(3);
-    let mut doc = rf_html::parse(&format!("<!doctype html><body><p id=x>one</p>{}<div style='position:relative'>two</div>", format!("<section>{text}</section>").repeat(50)));
+    let mut doc = rf_html::parse(&format!("<!doctype html><body><p id=x>one</p><div style='{outer}'>{}</div><div style='position:relative'>two</div>", format!("<section style='{item}'>{text}</section>").repeat(50)));
     let x = doc.descendants(NodeId::ROOT).find(|&n| doc.attr(n, "id") == Some("x")).unwrap();
     let (look_at, mut around) = (Look { size: (400.0, 300.0), letters: false }, Default::default());
     let mut tree = look_at.layout(&doc, None, &mut around).unwrap();
@@ -122,6 +128,6 @@ fn a_plan_looks_only_at_what_has_changed() {
     let changes = Changes { nodes: [x].into_iter().collect(), looks: true, ..Changes::default() };
     let tree = look_at.layout(&doc, Some((tree, Some(&changes))), &mut around).unwrap();
     let mut new = rearrange(&tree, Some(list));
-    assert!(new.looked < 20, "{}", new.looked);
+    assert!(new.looked < 20, "{} with {outer}", new.looked);
     compare(&mut new, &tree, &String::new);
 }
