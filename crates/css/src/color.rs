@@ -72,6 +72,13 @@ captiontext 000000 inactiveborder 000000 inactivecaption ffffff inactivecaptiont
 menu ffffff menutext 000000 scrollbar ffffff threeddarkshadow 000000 threedface efefef threedhighlight 000000 \
 threedlightshadow 000000 threedshadow 000000 window ffffff windowframe 000000 windowtext 000000";
 
+/// The colours of the system for an element with a dark scheme, as in Chrome. The rest is the same in both.
+const DARK: &str = "canvas 121212 canvastext ffffff linktext 9e9eff visitedtext d0adf0 buttonface 6b6b6b buttontext ffffff buttonborder ffffff \
+field 3b3b3b fieldtext ffffff selecteditem 99c8ff selecteditemtext 3b3b3b highlight 0041c6cc activeborder ffffff activecaption 121212 \
+appworkspace 121212 background 121212 buttonhighlight 6b6b6b buttonshadow 6b6b6b captiontext ffffff inactiveborder ffffff inactivecaption 121212 \
+infobackground 121212 infotext ffffff menu 121212 menutext ffffff scrollbar 121212 threeddarkshadow ffffff threedface 6b6b6b \
+threedhighlight ffffff threedlightshadow ffffff threedshadow ffffff window 121212 windowframe ffffff windowtext ffffff";
+
 impl Color {
     pub const BLACK: Color = Color::rgb(0, 0, 0);
     pub const WHITE: Color = Color::rgb(255, 255, 255);
@@ -100,7 +107,11 @@ impl Color {
         if s.eq_ignore_ascii_case("transparent") {
             return Some(Color::TRANSPARENT);
         }
-        let mut it = NAMED.split(' ');
+        Color::listed(NAMED, s)
+    }
+
+    fn listed(all: &str, s: &str) -> Option<Self> {
+        let mut it = all.split(' ');
         while let (Some(name), Some(hex)) = (it.next(), it.next()) {
             if name.eq_ignore_ascii_case(s) {
                 return Color::from_hex(hex);
@@ -458,8 +469,9 @@ pub fn parse(c: &mut Cur) -> Option<Paint> {
 
 /// Jak `parse`, ale `currentColor` zamienia od razu na kolor tekstu elementu.
 pub fn raw(c: &mut Cur) -> Option<Raw> {
-    let current = c.units.current;
-    if let Some(p) = c.try_ident(|s| if s.eq_ignore_ascii_case("currentcolor") { Some(current) } else { Color::from_name(s) }) {
+    let (current, dark) = (c.units.current, c.units.dark);
+    let known = |s: &str| if dark { Color::listed(DARK, s) } else { None }.or_else(|| Color::from_name(s));
+    if let Some(p) = c.try_ident(|s| if s.eq_ignore_ascii_case("currentcolor") { Some(current) } else { known(s) }) {
         return Some(p.into());
     }
     if let Some(h) = c.hash() {

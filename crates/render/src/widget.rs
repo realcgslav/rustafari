@@ -9,9 +9,12 @@ use crate::{
 use rf_css::{Color, Style, style::{BorderStyle, ListStyle, WritingMode}};
 use rf_layout::{ACCENT, Id, Turn, Widget, symbol_size};
 
-/// Kolor wyłączonego zaznaczenia.
-const OFF: Color = Color::rgb(0xD1, 0xD1, 0xD1);
-const TRACK: Color = Color::rgb(0xEF, 0xEF, 0xEF);
+/// What is switched on in a disabled control, the inside of a bar, the same in a disabled one, and the line around it. Light and dark.
+const OFF: [Color; 2] = [Color::rgb(0xD1, 0xD1, 0xD1), Color::rgb(0x75, 0x75, 0x75)];
+const TRACK: [Color; 2] = [Color::rgb(0xEF, 0xEF, 0xEF), Color::rgb(0x3B, 0x3B, 0x3B)];
+const TRACK_OFF: [Color; 2] = [Color::rgb(0xF8, 0xF8, 0xF8), Color::rgb(0x36, 0x36, 0x36)];
+const RIM: [Color; 2] = [Color::rgb(0xB2, 0xB2, 0xB2), Color::rgb(0x85, 0x85, 0x85)];
+const RIM_OFF: [Color; 2] = [OFF[0], Color::rgb(0x62, 0x62, 0x62)];
 
 fn round(rect: Rect, r: f32) -> Shape {
     Shape { rect, radii: [(r, r); 4] }.normalize()
@@ -51,7 +54,8 @@ impl Builder<'_> {
         let r = shape.rect;
         let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
         let k = s.rare.zoomed;
-        let accent = |off: bool| if off { OFF } else { s.accent.unwrap_or(ACCENT) };
+        let mode = usize::from(s.dark);
+        let accent = |off: bool| if off { OFF[mode] } else { rf_layout::accent(s) };
         // Paski i suwaki rosną wzdłuż wiersza. Liczymy je w poziomie, od lewej, a `place` przenosi wynik na właściwe miejsce.
         let vertical = s.writing_mode.vertical();
         let back = s.rtl != (s.writing_mode == WritingMode::SidewaysLr);
@@ -73,7 +77,7 @@ impl Builder<'_> {
                 let x = line.x0 + (line.w() - size) * at;
                 if s.native {
                     let track = Rect::new(line.x0 + k, middle - 4.0 * k, line.w() - 2.0 * k, 8.0 * k);
-                    self.track(clip, round(place(track), 4.0 * k), place(Rect { x1: x + size / 2.0, ..track }), accent(off), off);
+                    self.track(clip, round(place(track), 4.0 * k), place(Rect { x1: x + size / 2.0, ..track }), accent(off), (off, mode));
                 }
                 if self.tree.slider_thumb(id).is_none() {
                     self.push(clip, Draw::Fill(round(place(Rect::new(x, middle - size / 2.0, size, size)), size / 2.0), accent(off)));
@@ -95,6 +99,8 @@ impl Builder<'_> {
                 self.push(clip, Draw::Fill(shape, color));
                 let light = 299 * color.r as u32 + 587 * color.g as u32 + 114 * color.b as u32 > 170_000;
                 let mark = match (off, light) {
+                    // On the dark one the mark is a hole.
+                    _ if s.dark && (off || light) => TRACK[1],
                     (true, _) => Color::rgb(0xED, 0xED, 0xED),
                     (_, true) => Color::BLACK,
                     _ => Color::rgb(255, 255, 255),
@@ -111,9 +117,16 @@ impl Builder<'_> {
             }
             Widget::Bar { at, color } => {
                 let track = Rect::new(line.x0, middle - 4.0 * k, line.w(), 8.0 * k);
-                let color = if color == ACCENT { accent(false) } else { color };
+                let color = match color {
+                    ACCENT => accent(false),
+                    c if !s.dark => c,
+                    // Good, middling and bad.
+                    Color { r: 0x10, .. } => Color::rgb(0x74, 0xB3, 0x74),
+                    Color { r: 0xFF, .. } => Color::rgb(0xF2, 0xC8, 0x12),
+                    _ => Color::rgb(0xE9, 0x8F, 0x6D),
+                };
                 let end = track.x0 + track.w() * at.unwrap_or(0.0);
-                self.track(clip, round(place(track), 4.0 * k), place(Rect { x1: end, ..track }), color, false);
+                self.track(clip, round(place(track), 4.0 * k), place(Rect { x1: end, ..track }), color, (false, mode));
                 if at.is_none() {
                     // Bez animacji pokazujemy kawałek, tak jak pierwsza klatka w Chrome.
                     let w = track.w() * 0.2;
@@ -125,8 +138,8 @@ impl Builder<'_> {
     }
 
     /// Zaokrąglony tor wypełniony kolorem do prostokąta `done`.
-    fn track(&mut self, clip: u32, shape: Shape, done: Rect, color: Color, off: bool) {
-        let (inside, rim) = if off { (Color::rgb(0xF8, 0xF8, 0xF8), OFF) } else { (TRACK, Color::rgb(0xB2, 0xB2, 0xB2)) };
+    fn track(&mut self, clip: u32, shape: Shape, done: Rect, color: Color, (off, mode): (bool, usize)) {
+        let (inside, rim) = if off { (TRACK_OFF[mode], RIM_OFF[mode]) } else { (TRACK[mode], RIM[mode]) };
         self.push(clip, Draw::Fill(shape, inside));
         self.outline(clip, shape, rim);
         if done.w() > 0.0 {

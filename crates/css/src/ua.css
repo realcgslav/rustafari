@@ -33,7 +33,7 @@ nobr { white-space: nowrap }
 wbr { white-space: normal }
 wbr::before { content: "\200B" }
 abbr[title] { text-decoration: underline dotted }
-:link { color: #0000ee; text-decoration: underline; cursor: pointer }
+:link { color: LinkText; text-decoration: underline; cursor: pointer }
 :link:active { color: #ff0000 }
 /* W trakcie pisania widać cały tekst, a nie wielokropek. */
 input:focus, textarea:focus { text-overflow: clip !important }
@@ -74,7 +74,7 @@ td, th { display: table-cell; padding: 1px; vertical-align: inherit }
 th { text-align: -internal-th }
 table[rules=cols i] :is(td, th) { border-inline: 1px solid }
 table[rules=all i] :is(td, th) { border: 1px solid }
-fieldset { margin-inline: 2px; border: 2px groove #efefef; min-width: min-content; padding: .35em .75em .625em }
+fieldset { margin-inline: 2px; border: 2px groove ButtonFace; min-width: min-content; padding: .35em .75em .625em }
 legend { padding-inline: 2px }
 img, video, canvas, iframe, svg, embed, object, audio { display: inline-block }
 iframe { border: 2px inset }
@@ -85,42 +85,42 @@ svg { overflow: hidden }
 audio { width: 300px; height: 54px }
 /* Kontrolki. Wymiary i kolory zmierzone w Chrome. `-rf-native-*` działa, dopóki strona nie zmieni tła ani ramki, a `-rf-styled-*` potem. */
 input, select, button, textarea, ::file-selector-button {
-  display: inline-block; margin: 0; font: 13.3333px Arial; color: black; letter-spacing: normal; word-spacing: normal;
+  display: inline-block; margin: 0; font: 13.3333px Arial; color: FieldText; letter-spacing: normal; word-spacing: normal;
   text-transform: none; text-indent: 0; text-align: start; cursor: default; line-height: normal; appearance: auto;
 }
-input { background: white; border: 2px inset #767676; -rf-native-border-radius: 2px; padding: 1px 2px; cursor: text; white-space: pre }
+input { background: Field; border: 2px inset light-dark(#767676, #858585); -rf-native-border-radius: 2px; padding: 1px 2px; cursor: text; white-space: pre }
 textarea {
-  background: white; border: 1px solid #767676; -rf-native-border-radius: 2px; padding: 2px; cursor: text;
+  background: Field; border: 1px solid light-dark(#767676, #858585); -rf-native-border-radius: 2px; padding: 2px; cursor: text;
   font-family: monospace; white-space: pre-wrap; overflow: auto;
 }
 select {
-  appearance: menulist; background: #efefef; -rf-native-background: white; border: 1px solid #767676; -rf-native-border-radius: 2px;
+  appearance: menulist; background: ButtonFace; -rf-native-background: Field; border: 1px solid light-dark(#767676, #858585); -rf-native-border-radius: 2px;
   box-sizing: border-box; white-space: pre; padding: 0;
 }
-select:is([multiple], [size]) { appearance: auto; overflow: auto; padding: 0; vertical-align: text-bottom; background: white }
+select:is([multiple], [size]) { appearance: auto; overflow: auto; padding: 0; vertical-align: text-bottom; background: Field }
 select:is([multiple], [size]) option { padding: 0 2px 1px; min-height: 1.2em }
-select:is([multiple], [size]) option:checked { background: #cecece; color: #101010 }
+select:is([multiple], [size]) option:checked { background: light-dark(#cecece, #545454); color: light-dark(#101010, #fff) }
 button, input:is([type=submit], [type=reset], [type=button]), ::file-selector-button {
-  background: #efefef; border: 2px outset black; -rf-native-border-color: #767676; -rf-native-border-radius: 3px; padding: 1px 6px;
+  background: ButtonFace; border: 2px outset ButtonBorder; -rf-native-border-color: light-dark(#767676, #6b6b6b); -rf-native-border-radius: 3px; padding: 1px 6px;
   text-align: center; box-sizing: border-box; cursor: default; white-space: pre;
 }
 button { white-space: inherit }
-button:hover, input:is([type=submit], [type=reset], [type=button]):hover { -rf-native-background: #e5e5e5; -rf-native-border-color: #4f4f4f }
-button:active, input:is([type=submit], [type=reset], [type=button]):active { -rf-native-background: #f5f5f5; -rf-native-border-color: #8d8d8d }
-:is(input, select, textarea):disabled { -rf-native-background: #f8f8f8 }
+button:hover, input:is([type=submit], [type=reset], [type=button]):hover { -rf-native-background: light-dark(#e5e5e5, #7b7b7b); -rf-native-border-color: light-dark(#4f4f4f, #7b7b7b) }
+button:active, input:is([type=submit], [type=reset], [type=button]):active { -rf-native-background: light-dark(#f5f5f5, #616161); -rf-native-border-color: light-dark(#8d8d8d, #616161) }
+:is(input, select, textarea):disabled { -rf-native-background: light-dark(#f8f8f8, #3b3b3b) }
 input[type=file] { border: 0; padding: 0; background: none; cursor: default }
 ::file-selector-button { margin-inline-end: 4px }
-input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid #767676; border-radius: 2px; box-sizing: border-box; cursor: default }
+input:is([type=checkbox], [type=radio]) { width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: 1px solid light-dark(#767676, #858585); border-radius: 2px; box-sizing: border-box; cursor: default }
 input[type=radio] { border-radius: 50%; margin: 3px 3px 3px 5px }
 input[type=image] { border: 0; padding: 0; background: none }
 input[type=range] { margin: 2px; padding: 0; border: 0; background: none; cursor: default }
 input[type=range]::-webkit-slider-thumb { appearance: auto; box-sizing: border-box }
-input[type=color] { inline-size: 50px; block-size: 27px; box-sizing: border-box; border: 1px solid #767676; padding: 1px 2px; background: #efefef; cursor: default }
+input[type=color] { inline-size: 50px; block-size: 27px; box-sizing: border-box; border: 1px solid light-dark(#767676, #6b6b6b); padding: 1px 2px; background: ButtonFace; cursor: default }
 progress, meter { appearance: auto; -rf-styled-appearance: none; display: inline-block; inline-size: 10em; block-size: 1em; box-sizing: border-box; vertical-align: -.2em }
 meter { inline-size: 5em }
-:disabled { color: #6d6d6d; cursor: default }
-:is(input, select, textarea):disabled { border-color: #d0d0d0 }
-:is(button, input:is([type=submit], [type=reset], [type=button])):disabled { color: #b2b2b2; -rf-native-background: #eee; border-color: #d0d0d0 }
+:disabled { color: light-dark(#6d6d6d, #aaa); cursor: default }
+:is(input, select, textarea):disabled { border-color: light-dark(#d0d0d0, #626262) }
+:is(button, input:is([type=submit], [type=reset], [type=button])):disabled { color: light-dark(#b2b2b2, #727272); -rf-native-background: light-dark(#eee, #363636); border-color: light-dark(#d0d0d0, #363636); -rf-native-border-color: light-dark(#d0d0d0, #363636) }
 ::placeholder { color: #757575 }
 q::before { content: open-quote }
 q::after { content: close-quote }
@@ -132,7 +132,7 @@ frameset, frame { display: block }
 /* Najwyższej warstwy jeszcze nie ma, więc zastępuje ją z-index. */
 dialog, [popover] {
   position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; border: 3px solid; padding: 1em;
-  background: #fff; color: #000;
+  background: Canvas; color: CanvasText;
 }
 dialog[data-rf-modal], [popover] { position: fixed; top: 0; bottom: 0; overflow: auto; z-index: 2147483647 }
 dialog[data-rf-modal] { max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em)}

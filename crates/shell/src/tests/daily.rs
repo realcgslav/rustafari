@@ -171,7 +171,7 @@ fn the_keyboard_opens_menus() {
 
 #[test]
 fn a_page_names_its_colours_in_the_head() {
-    let page = |name: &str, head: &str| std::fs::write(name, format!("<!doctype html><title>x</title>{head}<p id=t>text</p><p id=own style='color-scheme: light; color: light-dark(red, blue)'>x</p><script>const c = () => getComputedStyle(t).color;</script>")).unwrap();
+    let page = |name: &str, head: &str| std::fs::write(name, format!("<!doctype html><title>x</title>{head}<p id=t>text</p><p id=own style='color-scheme: light; color: light-dark(red, blue)'>x</p><input id=f><script>const c = () => getComputedStyle(t).color;</script>")).unwrap();
     let place = Place::new("scheme");
     let file = place.0.join("a.html").to_string_lossy().into_owned();
     let mut d = place.driver();
@@ -195,6 +195,8 @@ fn a_page_names_its_colours_in_the_head() {
     assert_eq!(js(&mut d, "c()"), white);
     assert_eq!(js(&mut d, "m.content = 'light'; c()"), black);
     assert_eq!(js(&mut d, "m.content = 'dark'; c()"), white);
+    // Fields and the names of the system's colours follow.
+    assert_eq!(js(&mut d, "f.style.borderColor = 'LinkText'; ((s) => s.color + s.backgroundColor + s.borderTopColor)(getComputedStyle(f))"), "rgb(255, 255, 255)rgb(59, 59, 59)rgb(158, 158, 255)");
     assert_eq!(js(&mut d, "m.remove(); c()"), black);
 }
 

@@ -3393,6 +3393,29 @@ A page now hears the right button: `pointerdown`, `mousedown` and `contextmenu`,
 
 **What it costs.** Nothing measurable. An empty window shows its first frame after 29.7 ms (before 30.8) and holds 26.1 MB (before 26.8), medians of 10 starts each in turns, old and new on the same loaded computer. The program is 40 KB larger.
 
+## NN. Dragging, and a clipboard of our own on Wayland
+
+Files, links, pictures and selected text can be dragged into pages, out of them, between them, onto the bar and into other programs. `winit` has no dragging on Wayland, and `smithay-clipboard` carried only text and waited for the other program without end: with one that never answers, the whole browser stood still. `crates/shell/src/wayland.rs` replaces it. It stands on `wayland-client`, which `winit` brings anyway, with one listening thread, as before. Whoever reads or writes another program's data does it on a thread that nobody waits for.
+
+**One path for everybody.** The page has two sides, "what do you give away" and "what would you do with this here", and the browser stands between them. On Wayland the system moves the mouse during a drag; elsewhere, and in tests, the browser does the same with its own. So the tests need no window, and X11 and Windows have dragging inside the browser already.
+
+**Where others tripped, and we first did too:**
+
+- *A pipe that says "later".* GTK reads the clipboard through a pipe that doesn't wait when it is full. A plain write to it ends after 64 KB with an error, and of 320 KB of text a fifth arrived. Now the writer tries again, and gives up only after 30 s in which nobody reads.
+- *The path of a file.* File managers send the paths of the files as plain text too. A page would learn the reader's name and folders from it. Text that comes with files is thrown away, as in Chrome.
+- *A file by its address.* A page can put `file:///etc/passwd` into what is dragged, and the program where it is dropped would take that for the reader's file. Only `http` and `https` addresses leave the browser, and only those open on the bar.
+- *Ctrl during a drag.* The keyboard is silent then and the system chooses the effect by itself. When it chooses a copy although we asked for a move, that is Ctrl. If we then asked for a copy ourselves, it would stay one after Ctrl goes up.
+- *A program that never says it is done.* The next press ends such a drag, or the mouse would go on carrying a thing that is long gone.
+- *Finishing what nobody took* is an error for which the system closes the whole window, so it is said only after an accepted drop.
+
+**Decisions.** A file that the page doesn't want opens in a new tab. Chrome and Firefox put it in place of the page, and whoever misses a drop zone by a few pixels loses the form. A link let go over its own page does nothing. A press on selected text no longer takes the selection away, only a click does; before, selected text couldn't be picked up at all.
+
+**Checked** on a hidden screen with a GTK window as the other program: text of 100,000 letters in both directions, a picture into the page, the marked text both ways, a file into a drop zone, text into a field, a link into the other window, a drag given up, a program that never answers and one whose window has closed.
+
+**Dark controls.** `<meta name="color-scheme">` now counts, and showed at once that a dark page had blue links on black and white fields. Links, fields, buttons, bars and the names of the system's colours have their dark variants, measured in Chromium. Side by side the two pictures differ in the drawing of dates, the arrow of lists and the corner of `<textarea>`, as in light.
+
+MEASURED
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
