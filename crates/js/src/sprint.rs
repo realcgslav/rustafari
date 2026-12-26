@@ -1103,6 +1103,7 @@ impl Vm {
                                                 | Op::DefElem { .. }
                 | Op::DefMethod { .. }
                 | Op::SetProto { .. }
+                | Op::Data { .. }
                 | Op::CopyProps { .. }
                 | Op::RestObj { .. }
                 | Op::SetHome { .. }

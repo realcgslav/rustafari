@@ -71,8 +71,11 @@ fn create(vm: &mut Vm, a: Args, head: &str, proto: I) -> JsResult {
     let params = params.join(",");
     // The parameters and the body have to be correct separately, so that they don't close each other.
     let check = |vm: &mut Vm, p: &str, b: &str| vm.compile_check(&format!("({head} anonymous({p}\n) {{\n{b}\n}})"));
-    check(vm, "", &body)?;
-    check(vm, &params, "")?;
+    // Without parameters the whole is the same text as the check would be.
+    if !params.is_empty() {
+        check(vm, "", &body)?;
+        check(vm, &params, "")?;
+    }
     let src = format!("({head} anonymous({params}\n) {{\n{body}\n}})");
     let f = vm.indirect_eval_text(&src)?;
     if a.is_new()

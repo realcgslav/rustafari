@@ -151,6 +151,8 @@ pub(crate) struct Realm {
     pub args_callee: ObjId,
     /// The class of objects `{value, done}`.
     pub result_shape: u32,
+    /// The class of objects `{value, writable, enumerable, configurable}`.
+    pub desc_shape: u32,
     /// The class of new regular expressions and the original fields of their prototype: when they match, calls that a
     /// page could replace can be skipped.
     pub regexp_shape: u32,
@@ -190,6 +192,7 @@ impl Realm {
             args_shapes: [NONE; 2],
             args_callee: ObjId::NONE,
             result_shape: NONE,
+            desc_shape: NONE,
             regexp_shape: NONE,
             regexp_slots: Vec::new(),
             last_match: LastMatch::default(),
@@ -209,7 +212,7 @@ impl Realm {
         self.lex_vals.iter().for_each(|v| m.value(v.value));
         m.values(&self.regexp_slots);
         m.value(self.intl_symbol);
-        for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.regexp_shape] {
+        for s in [self.object_shape, self.array_shape, self.function_shape, self.result_shape, self.desc_shape, self.regexp_shape] {
             m.shape(s, h);
         }
         self.capturing_shapes.iter().chain(&self.args_shapes).for_each(|&s| m.shape(s, h));
@@ -1601,6 +1604,11 @@ impl Vm {
                         }
                     }
                     Op::RegExp { dst, k } => r!(dst) = self.regexp_literal(&code.regexes[k as usize])?,
+                    Op::Data { dst, start } => {
+                        let Op::Ext(len) = code.ops[pc] else { unreachable!() };
+                        pc += 1;
+                        r!(dst) = self.data_literal(start as usize, len as usize)?;
+                    }
                     Op::TemplateObj { dst, k } => r!(dst) = self.template_object(&code, k as usize)?,
                     Op::RequireObj { src } => {
                         let v = r!(src);
