@@ -3312,6 +3312,58 @@ asked for in files under 512 kB, or when a round would need more than half of th
 Until the rest is here only page 1 can be seen and searched, and the corner says "loading". If the connection breaks, page 1 stays and the corner says so.
 1500 damaged files, each also opened in parts: no reader process ended.
 
+## NN. Text of a PDF as a person would write it
+
+A PDF says which shape stands where, not what was written. Arabic often comes backwards, with a character for each shape of a letter
+or with dots apart from their letters. An Indian vowel comes before its consonant. A column of Japanese is one letter per line.
+
+**Measured, not looked at.** 14 texts whose words are known (article 1 of the Universal Declaration of Human Rights, and sentences that mix scripts,
+numbers and brackets) were printed to PDF by Chrome, Firefox and Cairo, and the files of Chrome and Cairo once more through Ghostscript, which throws
+away most of what they say about their text. "All" was selected and copied in each viewer. 100 = every letter in its place, by edit distance; the
+mean over the programs that printed the text:
+
+| script | Chrome | Firefox | Poppler | before | now |
+|---|---:|---:|---:|---:|---:|
+| Arabic | 28 | 33 | 69 | 28 | 100 |
+| Persian | 28 | 33 | 70 | 38 | 100 |
+| Urdu | 31 | 34 | 71 | 51 | 99 |
+| Hebrew | 70 | 66 | 88 | 27 | 100 |
+| Hindi | 90 | 86 | 78 | 87 | 98 |
+| Bengali | 93 | 71 | 62 | 73 | 99 |
+| Tamil | 87 | 84 | 79 | 84 | 92 |
+| Thai | 92 | 97 | 81 | 98 | 100 |
+| Japanese | 100 | 94 | 96 | 94 | 100 |
+| Japanese, columns | 100 | 83 | 6 | 83 | 100 |
+| Chinese | 100 | 86 | 94 | 86 | 100 |
+| Chinese, columns | 100 | 73 | 3 | 73 | 100 |
+| Korean | 99 | 99 | 97 | 99 | 99 |
+| English | 100 | 100 | 98 | 100 | 100 |
+| **all 60 files** | 76.6 | 72.1 | 72.6 | 70.6 | 98.9 |
+
+Files copied without a fault: 17, 5, 17, 5 and 46. For Firefox the text of the selection was taken, with joined shapes turned into letters as its
+viewer does when it copies.
+
+**What did it:**
+- *Positions decide, never the order in the file.* Letters of a row are sorted by place, and the Unicode bidirectional algorithm (UAX 9) is undone.
+  So it doesn't matter whether a program wrote the text in reading order or in that of the paper; reversing the first kind once more is what others trip over.
+  A test runs random rows forward through the page's own layout and back.
+- *`ActualText`.* Chrome and Firefox write the true letters there, and Chrome's viewer still gets only 25% of the Arabic that Chrome printed.
+- *Brackets vote.* Some programs store the typed bracket and some the mirrored one. All brackets of a page are turned if they pair up better that way.
+- *Vowels vote.* If more than a fifth of the Indian vowels that are painted first have no consonant before them, the page has them in the order of the shapes.
+- *Tags.* In a tagged file, lines come in the order of its author. The way up from the pieces of one page is enough, so the tree of a book
+  is never walked. It changed 5 of the 1134 pdf.js files, and all five read better: a title before its labels.
+
+**Nothing else moved.** Of the 1134 files, 31 gave other text than before the change (before tags), and those 31 were looked at. One can't be judged: its
+letters are mirrored, and its map says other words than the shapes.
+
+**Selection.** CSS puts no space between joined letters, so the usual trick of stretching the substitute font by `letter-spacing` left Arabic a fifth too
+wide. A line with joined letters is stretched as a whole, and the space after each word takes up the rest. Placing every word by a margin
+was exact too, but left gaps and overlaps in the coloured band.
+
+**Not solved:** a font whose map is lost (Tamil through Ghostscript: 60). The shapes themselves could still be recognised. A Korean word split at the
+end of a line gets a space, in every viewer. A search for papers brought
+benchmarks of English articles (Bast and Korzen, 2017) and none on the order of letters in other scripts; the notes that exist are in issues of extraction tools.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
