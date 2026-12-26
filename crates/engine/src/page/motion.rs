@@ -1,9 +1,20 @@
 //! Ruch strony między klatkami: przesuwa czas, podmienia style w gotowym układzie i mówi, kiedy znów się obudzić.
 
 use super::Page;
-use rf_css::{cascade::Known, motion::Handle};
+use rf_css::{
+    Style,
+    cascade::Known,
+    motion::{Handle, Place},
+    style::Size,
+    timeline::{Line, Of, Reading, View},
+};
+use rf_dom::NodeId;
+use rf_render::{Motion, Rect};
 use rf_script::Note;
-use std::time::{Duration, Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 /// Zegar strony bez skryptów. Ze skryptami czas podaje ich środowisko, żeby zgadzał się z `performance.now()`.
 pub(super) struct Clock {
@@ -12,11 +23,13 @@ pub(super) struct Clock {
     ahead: f64,
     /// Whose boxes in the present layout the time moves.
     pub(super) moving: rf_layout::Moving,
+    /// Something has scrolled that may move an animation.
+    pub(super) adrift: bool,
 }
 
 impl Default for Clock {
     fn default() -> Clock {
-        Clock { start: Instant::now(), ahead: 0.0, moving: Default::default() }
+        Clock { start: Instant::now(), ahead: 0.0, moving: Default::default(), adrift: false }
     }
 }
 
@@ -34,7 +47,7 @@ impl Page {
 
     fn own_move(&self) -> Option<Duration> {
         let m = self.motion.borrow();
-        let wait = if m.has_events() { 0.0 } else { m.next()? - self.clock() };
+        let wait = if m.has_events() || self.clock.adrift { 0.0 } else { m.next()? - self.clock() };
         // Bardzo odległą chwilę i tak poprzedzi jakieś inne przebudzenie.
         Some(Duration::from_secs_f64(wait.clamp(0.0, 1e7) / 1e3))
     }
@@ -69,10 +82,87 @@ impl Page {
         let motion: Handle = self.motion.clone();
         let changes = motion.borrow_mut().tick(now);
         self.shift(changes);
+        self.follow();
+        // This frame tells the scripts about all of it.
+        motion.borrow_mut().stirred();
         let events = motion.borrow_mut().take_events();
         if let Some(l) = &mut self.live {
             l.notes.extend(events.into_iter().map(Note::Motion));
         }
+    }
+
+    /// Brings animations that run with scrolling to where the page is now. Usually nothing but the paint commands changes.
+    pub(super) fn follow(&mut self) {
+        self.clock.adrift = false;
+        let motion: Handle = self.motion.clone();
+        if !motion.borrow().led() || self.view.is_none() {
+            return;
+        }
+        let changes = motion.borrow_mut().follow(&self.doc, |at, style, line| self.reading(at, style, line));
+        self.shift(changes);
+    }
+
+    /// Where the timeline of an element is. `None` when it has no box or nothing to follow.
+    fn reading(&self, at: Place, style: Option<&Rc<Style>>, line: &Line) -> Option<Reading> {
+        self.timeline_at(at, style, line).map(|t| t.0)
+    }
+
+    /// The same with the element that scrolls: the root of the document for the window.
+    pub(super) fn timeline_at(&self, (n, pseudo): Place, style: Option<&Rc<Style>>, line: &Line) -> Option<(Reading, NodeId)> {
+        let (tree, list) = self.view.as_ref()?;
+        let top = self.doc.parent(n) == Some(NodeId::ROOT) && pseudo.is_none();
+        // A pseudo-element is known only by its style.
+        let id = || match pseudo {
+            None => self.known_box(n),
+            Some(_) => style.zip(self.known_box(n)).and_then(|(s, up)| {
+                let same = |b: &Rc<Style>| Rc::ptr_eq(b, s) || **b == Style { display: b.display, ..(**s).clone() };
+                tree.descendants(up).into_iter().find(|&i| tree.boxes[i].node.is_none() && same(&tree.boxes[i].style))
+            }),
+        };
+        let around = || id().map(|id| list.scroller_of(tree, id) as usize);
+        let (clip, axis) = match line {
+            Line::Scroll(Of::Root, axis) => (0, axis),
+            Line::Scroll(Of::Me, axis) if top => (0, axis),
+            Line::Scroll(Of::Me, axis) if pseudo.is_some() => (id().and_then(|id| list.clips.iter().position(|c| matches!(&c.motion, Motion::Scroll(s) if s.id == id)))?, axis),
+            Line::Scroll(Of::Me, axis) => (self.scroller_of(n)?, axis),
+            Line::Scroll(Of::Nearest, axis) | Line::View(axis, _) => (around()?, axis),
+            _ => return None,
+        };
+        let (host, port, at, room, back) = match &list.clips[clip].motion {
+            Motion::Scroll(s) => (s.id, list.clips[clip].shape.rect, s.offset, list.room(clip), s.back),
+            _ => (tree.root, Rect::new(0.0, 0.0, self.size.0, self.size.1), self.scroll, self.window_room(), tree.back),
+        };
+        let style = &tree.boxes[host].style;
+        let across = axis.across(style.writing_mode.vertical());
+        let pick = |x: f32, y: f32| if across { x } else { y };
+        let back = if across { back.0 } else { back.1 };
+        let room = if across { room[0] } else { room[1] };
+        let (from, to) = (pick(port.x0, port.y0), pick(port.x1, port.y1));
+        let view = match line {
+            Line::View(_, insets) => {
+                let r = match pseudo {
+                    None => self.rect(n)?.0,
+                    Some(_) => id().map(|i| &tree.boxes[i]).map(|b| Rect::new(b.x, b.y, b.w, b.h))?,
+                };
+                let (a, b) = (pick(r.x0, r.y0), pick(r.x1, r.y1));
+                let mut stuck = id().map_or(Vec::new(), |i| list.sticks(tree, i, &port, across));
+                if back {
+                    stuck.iter_mut().for_each(|m| *m = (-m.0, -m.1));
+                }
+                let port = to - from;
+                let s = &style.rare;
+                let pads = if across { [&s.scroll_padding_left, &s.scroll_padding_right] } else { [&s.scroll_padding_top, &s.scroll_padding_bottom] };
+                let turned = |i: usize| if back { 1 - i } else { i };
+                let inset = |i: usize| match (&insets[i], pads[turned(i)]) {
+                    (Some(l), _) | (None, Size::Len(l)) => l.resolve(port),
+                    _ => 0.0,
+                };
+                Some(View { start: if back { to - b } else { a - from }, size: b - a, port, insets: [inset(0), inset(1)], stuck })
+            }
+            _ => None,
+        };
+        let source = if clip == 0 { NodeId::ROOT } else { tree.boxes[host].node.unwrap_or(n) };
+        Some((Reading { at: pick(at.0, at.1).abs(), room: room.1 - room.0, view }, source))
     }
 
     /// Podmienia style w układzie. Zmiana, która rusza układ albo potomków, idzie zwykłą drogą.
@@ -660,6 +750,75 @@ mod tests {
             let want = p.eval("document.body.offsetHeight; look()").unwrap();
             let bad = got.lines().zip(want.lines()).find(|(a, b)| a != b);
             assert!(got.lines().count() > 5 && got == want, "seed {seed}: {bad:?}\n{body}");
+        }
+    }
+
+    /// Scrolling moves such an animation in the same frame, without a new layout or list, and then the page rests.
+    #[test]
+    fn an_animation_on_scrolling() {
+        let (mut p, fonts) = (page("<!doctype html><style>body { margin: 0; height: 1400px; display: flow-root } @keyframes g { from { transform: scaleX(0) } } @keyframes f { from { opacity: 0 } }
+            #a { position: fixed; top: 0; width: 100%; height: 9px; background: red; transform-origin: 0 0; animation: g linear; animation-timeline: scroll() }
+            #b { margin-top: 600px; width: 90px; height: 100px; background: #06c; animation: f linear both; animation-timeline: view(); animation-range: entry 0% cover 40% }</style><div id=a></div><div id=b></div>"), Fonts::system());
+        p.update(SIZE, &fonts, None);
+        let (mut frame, mut glyphs) = (Frame::new(SIZE.0 as usize, SIZE.1 as usize), Glyphs::default());
+        let red = |f: &Frame| f.px[..SIZE.0 as usize].iter().filter(|p| **p & 0xFF_FFFF == 0xFF_0000).count();
+        for (y, wide) in [(0.0, 0), (500.0, 250), (300.0, 150), (1000.0, 500), (0.0, 0)] {
+            assert!(p.scroll_to((0.0, y)) == p.outdated() && !p.behind(), "{y}");
+            p.frame();
+            assert!(!p.behind(), "{y}: only the commands change");
+            p.update(SIZE, &fonts, None);
+            p.paint(1.0, &fonts, &mut glyphs, &mut frame, None);
+            assert_eq!(red(&frame), wide, "{y}");
+            assert!(p.moves_in().is_none() && !p.outdated() && !p.wants_frame(), "{y}: the page rests");
+            assert_eq!(differing(&frame, &whole(&mut p, &fonts, true)), 0, "{y}");
+        }
+    }
+
+    /// Elements that look alike share a style until they move, and each still has to move alone.
+    #[test]
+    fn look_alikes_move_one_at_a_time() {
+        let (mut p, fonts) = (page("<!doctype html><style>body { margin: 0; padding-top: 50px } @keyframes o { from, to { background: #00f } } i { display: block; width: 50px; height: 100px; margin-bottom: 100px; background: #f00; animation: o linear;
+            animation-timeline: view(); animation-range: contain }</style><i></i><i></i><i></i>"), Fonts::system());
+        p.update(SIZE, &fonts, None);
+        // Rows of the picture and their colours. Only what is seen whole is blue.
+        for (y, want) in [(0.0, [(60, 0xFF), (260, 0xFF)]), (100.0, [(10, 0xFF_0000), (160, 0xFF)]), (100.0, [(160, 0xFF), (360, 0xFF_0000)]), (200.0, [(60, 0xFF), (260, 0xFF)])] {
+            p.scroll_to((0.0, y));
+            p.frame();
+            p.update(SIZE, &fonts, None);
+            let f = whole(&mut p, &fonts, false);
+            assert_eq!(want.map(|(row, _)| (row, f.px[row * SIZE.0 as usize] & 0xFF_FFFF)), want, "{y}");
+        }
+    }
+
+    /// Names, ranges, insets and keyframes that name a part of the timeline.
+    #[test]
+    fn view_timelines_and_their_ranges() {
+        let loader = Loader::new(|| {});
+        let html = "<!doctype html><style>#s { overflow: auto; width: 200px; height: 200px } .gap { height: 300px } #t { height: 100px; view-timeline: --t; z-index: -1 } @keyframes z { from { z-index: 0 } to { z-index: 100 } }
+            @keyframes n { entry 0% { z-index: 0 } entry 100% { z-index: 50 } exit 0% { z-index: 50 } exit 100% { z-index: 100 } }</style><div style='timeline-scope: --t'><i id=o></i><div id=s><div class=gap></div><div id=t></div><div class=gap></div></div></div><script></script>";
+        let mut p = scripted(html, &loader);
+        let fonts = Fonts::system();
+        while p.scripts_loading() {
+            p.work(SIZE, &fonts);
+        }
+        // The element comes in from 100 to 200 px, and goes out from 300 to 400.
+        for (style, places) in [
+            ("animation: z linear; animation-timeline: view()", [(100, "0"), (250, "50"), (400, "100"), (50, "auto")]),
+            ("animation: z linear both; animation-timeline: --t; animation-range: entry", [(100, "0"), (150, "50"), (200, "100"), (50, "0")]),
+            ("animation: z linear; animation-timeline: view(25px); animation-range: contain", [(225, "0"), (250, "50"), (275, "auto"), (200, "auto")]),
+            ("animation: z linear; animation-timeline: --t; animation-range: exit 50% cover 100%", [(350, "0"), (375, "50"), (400, "100"), (340, "auto")]),
+            ("animation: n linear; animation-timeline: --t", [(150, "25"), (200, "50"), (300, "50"), (350, "75")]),
+            ("animation: z 1s linear 1s; animation-timeline: --t", [(250, "0"), (325, "50"), (400, "100"), (200, "auto")]),
+        ] {
+            let el = if style.contains("view(") { "t" } else { "o" };
+            p.eval(&format!("for (const e of [o, t]) e.style = ''; {el}.style = '{style}'; {el}.style.zIndex = 'auto'")).unwrap();
+            for (y, want) in places {
+                p.eval(&format!("s.scrollTop = {y}")).unwrap();
+                p.update(SIZE, &fonts, Some(&loader));
+                p.frame();
+                p.update(SIZE, &fonts, Some(&loader));
+                assert_eq!(p.eval(&format!("getComputedStyle({el}).zIndex")).as_deref(), Ok(want), "{style} at {y}");
+            }
         }
     }
 

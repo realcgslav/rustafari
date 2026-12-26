@@ -137,7 +137,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **CSS:** the cascade, layers, `@scope`, variables with `@property`, nesting, media queries, `@supports` and `@container`.
 - **Colours:** `oklch`, `lab`, `color()`, `color-mix()`, relative colours and `light-dark()`, in gradients too.
 - **Effects:** `filter` (also with SVG filters through `url(#id)`), `backdrop-filter`, `mix-blend-mode`, `clip-path` and masks (also from SVG), `border-image`, `mask-border`, `zoom`, motion paths (`offset-path`), `object-view-box`, fixed backgrounds and 3D transforms. One filter has a bounded cost: `blur(5000px)` takes 46 MB instead of the 7.4 GB it took before.
-- **Motion:** CSS transitions and animations, Web Animations and their events. A loading spinner takes 1.4% of one core (measured without a window), and a page at rest draws no frames at all. The system's reduced motion setting is respected.
+- **Motion:** CSS transitions and animations, Web Animations and their events. Animations can run with scrolling (`scroll()`, `view()`, `ScrollTimeline`), without a new layout when only transforms and opacity move. A loading spinner takes 1.4% of one core (measured without a window), and a page at rest draws no frames at all. The system's reduced motion setting is respected.
 - **Text:** right-to-left and mixed text, `text-wrap: balance` and `pretty`, underlines that skip letters, text stroke, soft hyphens and custom list markers.
 - **Shadow DOM** declared in HTML: slots, `:host`, `::slotted()`, `::part()` and styles scoped to a component.
 - **Layout:** blocks, text, floats, flexbox, grid (with subgrids and `grid-lanes`), tables, columns with fragmentation (`columns`, `break-*`), positioning (with `anchor()` and `position: sticky`), text flowing around shapes (`shape-outside`), `line-clamp`, `text-box-trim`, decorated gaps (`css-gaps`), vertical writing (`writing-mode`, `text-orientation`, `text-combine-upright`).
@@ -181,7 +181,6 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
-- scroll-driven animations
 - filters, animations and `foreignObject` in SVG
 - HTTP/3
 - `palette-mix()` for colour fonts

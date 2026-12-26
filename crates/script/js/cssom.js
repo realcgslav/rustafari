@@ -298,7 +298,25 @@
       adopt(document);
     }
   };
-  for (const u of ['px', 'em', 'rem', 'percent', 'vw', 'vh', 'deg', 's', 'ms', 'number']) CSS[u] = (value) => ({ value, unit: u, toString: () => `${value}${{ percent: '%', number: '' }[u] ?? u}` });
+  class CSSStyleValue {}
+  class CSSNumericValue extends CSSStyleValue {
+    /** A number with a unit. Sums are not known here. */
+    static parse(text) {
+      const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|[a-z]*)\s*$/i.exec(text);
+      if (!m) throw err(`Failed to execute 'parse' on 'CSSNumericValue': '${text}' is not a number with a unit.`, 'SyntaxError');
+      return new CSSUnitValue(m[1], { '%': 'percent', '': 'number' }[m[2]] ?? m[2].toLowerCase());
+    }
+  }
+  class CSSUnitValue extends CSSNumericValue {
+    constructor(value, unit) {
+      super();
+      this.value = +value;
+      this.unit = `${unit}`;
+      if (!Number.isFinite(this.value)) throw new TypeError("Failed to construct 'CSSUnitValue': The value is not finite.");
+    }
+    toString() { return `${+this.value.toFixed(6)}${{ percent: '%', number: '' }[this.unit] ?? this.unit}`; }
+  }
+  for (const u of ['px', 'em', 'rem', 'percent', 'vw', 'vh', 'deg', 's', 'ms', 'number']) CSS[u] = (value) => new CSSUnitValue(value, u);
   Object.defineProperty(CSS, Symbol.toStringTag, { value: 'CSS', configurable: true });
   // Czekający na fonty: warunek i to, co zrobić po jego spełnieniu.
   let queue = [];
@@ -368,9 +386,9 @@
   $.handlers(FontFaceSet.prototype, 'loading loadingdone loadingerror');
   const fontSet = new FontFaceSet($);
 
-  $.brand(MediaList, CSSRuleList, CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSGroupingRule, CSSMediaRule, CSSSupportsRule, CSSLayerBlockRule, CSSKeyframesRule, CSSImportRule, StyleSheet, CSSStyleSheet, StyleSheetList, FontFace, FontFaceSet);
+  $.brand(CSSStyleValue, CSSNumericValue, CSSUnitValue, MediaList, CSSRuleList, CSSRule, CSSStyleRule, CSSFontFaceRule, CSSKeyframeRule, CSSGroupingRule, CSSMediaRule, CSSSupportsRule, CSSLayerBlockRule, CSSKeyframesRule, CSSImportRule, StyleSheet, CSSStyleSheet, StyleSheetList, FontFace, FontFaceSet);
   return {
-    CSS, StyleSheet, CSSStyleSheet, StyleSheetList, CSSRule, CSSRuleList, CSSStyleRule, CSSMediaRule, CSSSupportsRule, CSSImportRule, CSSFontFaceRule, CSSKeyframesRule, CSSKeyframeRule, CSSGroupingRule, CSSLayerBlockRule, MediaList, FontFace,
+    CSS, CSSStyleValue, CSSNumericValue, CSSUnitValue, StyleSheet, CSSStyleSheet, StyleSheetList, CSSRule, CSSRuleList, CSSStyleRule, CSSMediaRule, CSSSupportsRule, CSSImportRule, CSSFontFaceRule, CSSKeyframesRule, CSSKeyframeRule, CSSGroupingRule, CSSLayerBlockRule, MediaList, FontFace,
     FontFaceSet, styleSheets, sheetOf, adoptedSheets, setAdoptedSheets, sheetModule: (css) => { const s = new CSSStyleSheet(); s.replaceSync(css); return s; }, saveSheets, fonts: fontSet, fontsTick
   };
 })

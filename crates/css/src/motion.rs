@@ -9,6 +9,7 @@ use crate::{
     sheet::{self, UNITS},
     space,
     style::{self, Direction, Display, FillMode, Stacking, Style, Transform},
+    timeline::{self, AUTO, Drive, Edge, Line, Reading, Stage},
     timing::{Easing, Moment, Phase, Timing, nth},
     values::{Cur, Len, Units},
 };
@@ -72,7 +73,10 @@ impl Clock {
 /// Klatka kluczowa tak, jak ją zapisano.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Key {
+    /// Minus infinity when `stage` has no place on the timeline. Such a keyframe doesn't count.
     pub offset: f64,
+    /// A place named by a part of a view timeline, such as `entry 25%`. The offset then follows from the layout.
+    pub stage: Option<(Stage, f64)>,
     pub easing: Easing,
     pub stacking: Option<Stacking>,
     pub css: Rc<str>,
@@ -95,6 +99,8 @@ pub enum Kind {
 /// Klatka z wartościami obliczonymi dla elementu.
 struct Frame {
     offset: f64,
+    /// Which of the keyframes it comes from.
+    key: usize,
     easing: Easing,
     stacking: Stacking,
     style: Style,
@@ -105,6 +111,8 @@ struct Frame {
 struct Track {
     frames: Vec<Frame>,
     names: Vec<(Rc<str>, Vec<usize>)>,
+    /// What the frames without a place on the timeline would change. Only scripts can see them.
+    lost: Vec<(Rc<str>, usize)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -112,6 +120,8 @@ pub struct Taken {
     pub clock: bool,
     pub timing: bool,
     pub keys: bool,
+    pub line: bool,
+    pub range: bool,
 }
 
 pub struct Effect {
@@ -127,6 +137,8 @@ pub struct Effect {
     pub taken: Taken,
     /// Czy skrypt trzyma obiekt tej animacji, więc trzeba mu powiedzieć, jak się skończyła.
     pub held: bool,
+    /// What moves it, when it isn't time. Its clock then counts in percent of that timeline.
+    pub drive: Option<Box<Drive>>,
     track: Option<Track>,
     /// Faza i powtórzenie, o których strona już wie.
     told: (Phase, f64),
@@ -136,11 +148,63 @@ pub struct Effect {
 
 impl Effect {
     fn new(id: u32, kind: Kind, timing: Timing, keys: Rc<[Key]>, paused: bool) -> Effect {
-        Effect { id, batch: 0, kind, clock: Clock::new(paused), timing, keys, stacking: Stacking::Replace, taken: Taken::default(), held: false, track: None, told: (Phase::Idle, 0.0), drawn: None }
+        Effect { id, batch: 0, kind, clock: Clock::new(paused), timing, keys, stacking: Stacking::Replace, taken: Taken::default(), held: false, drive: None, track: None, told: (Phase::Idle, 0.0), drawn: None }
     }
 
     pub fn moment(&self, now: f64) -> Moment {
-        self.timing.at(self.clock.time(now), self.clock.rate < 0.0)
+        let mut time = self.time(now);
+        // Pixels turned into percent rarely meet the ends exactly.
+        if self.drive.is_some() {
+            let ends = [self.timing.delay, self.timing.delay + self.timing.active()];
+            time = time.map(|t| ends.into_iter().find(|e| (e - t).abs() < 1e-5).unwrap_or(t));
+        }
+        self.timing.at(time, self.clock.rate < 0.0, self.drive.as_ref().is_some_and(|d| d.at_end()))
+    }
+
+    /// The time of the animation, by its own timeline or by `now`.
+    pub fn time(&self, now: f64) -> Option<f64> {
+        match &self.drive {
+            Some(d) => self.clock.hold.or_else(|| self.clock.time(d.time?)),
+            None => self.clock.time(now),
+        }
+    }
+
+    /// Takes over what the layout says about the timeline, and tells whether that moved the animation.
+    fn lead(&mut self, found: Option<(Place, Line)>, r: Option<Reading>) -> bool {
+        let state = |f: &Effect| (f.clock, f.drive.as_ref().map(|d| (d.time, d.span)));
+        let old = state(self);
+        self.follow(found, r);
+        old != state(self)
+    }
+
+    fn follow(&mut self, found: Option<(Place, Line)>, r: Option<Reading>) {
+        let Some(d) = &mut self.drive else { return };
+        (d.found, d.time, d.fresh) = (found, r.as_ref().and_then(Reading::time), false);
+        if let Some(r) = r.as_ref().filter(|_| d.time.is_some()) {
+            d.span = [r.edge(&d.range[0], false), r.edge(&d.range[1], true)];
+        }
+        self.timing = d.timing();
+        if let Some(keys) = d.place(&self.keys, r.as_ref().filter(|_| d.time.is_some())) {
+            (self.keys, self.track) = (keys, None);
+        }
+        let (Some(now), c) = (d.time, &mut self.clock) else { return };
+        let from = d.span[(c.next.unwrap_or(c.rate) < 0.0) as usize];
+        if c.wait == Wait::No {
+            if d.aligned && c.start.is_some() {
+                c.start = Some(from);
+            }
+            return;
+        }
+        let rate = c.next.take().unwrap_or(c.rate);
+        // Until now it ran at the old rate.
+        let time = c.hold.unwrap_or_else(|| c.start.map_or((now - from) * rate, |s| (now - s) * c.rate));
+        (c.start, c.hold) = match std::mem::replace(&mut c.wait, Wait::No) {
+            Wait::Pause => (None, Some(time)),
+            _ if d.aligned => (Some(from), None),
+            _ if rate == 0.0 => (Some(now), Some(time)),
+            _ => (Some(now - time / rate), None),
+        };
+        c.rate = rate;
     }
 
     fn is(&self, prop: &str) -> bool {
@@ -158,6 +222,10 @@ impl Effect {
 
     /// Kiedy zmieni się obraz: teraz, później albo nigdy.
     fn next(&self, now: f64) -> Option<f64> {
+        // Scrolling and a new layout ask for a frame by themselves.
+        if let Some(d) = &self.drive {
+            return (d.fresh && self.clock.wait != Wait::No).then_some(now);
+        }
         if self.clock.wait != Wait::No {
             return Some(now);
         }
@@ -175,7 +243,7 @@ impl Effect {
 
     /// Kiedy skończy się ruch, którego nie widać. Skrypt może czekać na jego koniec.
     fn over(&self, now: f64) -> Option<f64> {
-        let (Some(start), None) = (self.clock.start, self.clock.hold) else { return None };
+        let (Some(start), None, None) = (self.clock.start, self.clock.hold, &self.drive) else { return None };
         let end = if self.clock.rate > 0.0 { self.timing.end() } else { 0.0 };
         Some(start + end / self.clock.rate).filter(|t| t.is_finite() && *t > now)
     }
@@ -296,6 +364,12 @@ pub struct Motion {
     ended: Vec<(u32, Clock)>,
     /// Rośnie po każdej zmianie ze skryptu.
     pub version: u64,
+    /// Elements that name timelines for others, with their styles and the last recalculation that saw them.
+    lines: FastMap<Place, (Rc<Style>, u32)>,
+    /// Whether anything runs with scrolling.
+    led: bool,
+    /// Whether scrolling or a new layout has moved such an animation since the last question.
+    stirred: bool,
 }
 
 /// Sekundy ze stylu w milisekundach, bez szumu z zaokrągleń `f32`.
@@ -319,12 +393,21 @@ impl Motion {
     }
 
     pub(crate) fn knows(&self, place: &Place) -> bool {
-        !self.entries.is_empty() && self.entries.contains_key(place)
+        !self.entries.is_empty() && self.entries.contains_key(place) || !self.lines.is_empty() && self.lines.contains_key(place)
     }
 
     /// Element z niezmienionym stylem, na którym nic nie trwa: wystarczy odnotować, że nadal jest na stronie.
     pub(crate) fn rests(&mut self, place: &Place, style: &Rc<Style>) -> bool {
-        let Some(e) = self.entries.get_mut(place) else { return style.rare.moves.is_none() };
+        let line = self.lines.get_mut(place).map(|l| {
+            l.1 = self.pass;
+            &l.0
+        });
+        let Some(e) = self.entries.get_mut(place) else {
+            return match line {
+                Some(old) => Rc::ptr_eq(old, style) && !style.rare.moves.as_ref().is_some_and(|m| m.eases() || m.animation_name.is_some()),
+                None => style.rare.moves.is_none(),
+            };
+        };
         let same = e.run.is_none() && e.base.as_ref().is_some_and(|b| Rc::ptr_eq(b, style));
         if same {
             (e.seen, e.last) = (self.pass, e.base.clone());
@@ -366,17 +449,20 @@ impl Motion {
         let pass = self.pass;
         let lost: Vec<Place> = self.entries.iter().filter(|(p, e)| e.seen != pass && gone(p.0)).map(|(p, _)| *p).collect();
         lost.into_iter().for_each(|p| self.end(p));
+        self.lines.retain(|p, l| l.1 == pass || !gone(p.0));
     }
 
     /// Zapomina elementy, których już nie ma.
     pub fn retain(&mut self, alive: impl Fn(&NodeId) -> bool) {
         self.entries.retain(|p, _| alive(&p.0));
+        self.lines.retain(|p, _| alive(&p.0));
         self.events.retain(|e| alive(&e.place.0));
     }
 
     /// Element wypadł ze strony. Jego ruch ustaje, nawet jeśli zaraz wróci w inne miejsce.
     pub fn leave(&mut self, n: NodeId) {
         self.before.remove(&n);
+        self.lines.retain(|p, _| p.0 != n);
         let places: Vec<Place> = self.entries.keys().filter(|p| p.0 == n).copied().collect();
         for place in places {
             self.end(place);
@@ -406,7 +492,9 @@ impl Motion {
             Kind::Script => return,
         };
         if self.listen {
-            self.events.push(Event { kind, place, name, elapsed: elapsed / 1000.0, id: f.id, at });
+            // Scrolling has no seconds.
+            let elapsed = if f.drive.is_some() { 0.0 } else { elapsed / 1000.0 };
+            self.events.push(Event { kind, place, name, elapsed, id: f.id, at });
         }
     }
 
@@ -415,7 +503,7 @@ impl Motion {
         if matches!(f.told.0, Phase::Idle | Phase::After) {
             return;
         }
-        let spent = (f.clock.time(now).unwrap_or(0.0) - f.timing.delay).clamp(0.0, f.timing.active());
+        let spent = (f.time(now).unwrap_or(0.0) - f.timing.delay).clamp(0.0, f.timing.active());
         self.tell(if matches!(f.kind, Kind::Css { .. }) { "animationcancel" } else { "transitioncancel" }, place, f, spent, now);
     }
 
@@ -434,7 +522,7 @@ impl Motion {
         let (active, delay) = (f.timing.active(), f.timing.delay);
         let begin = (0.0 - delay).clamp(0.0, active);
         let start = f.clock.start.unwrap_or(now);
-        let at = |t: f64| if f.clock.rate == 0.0 { now } else { start + t / f.clock.rate };
+        let at = |t: f64| if f.clock.rate == 0.0 || f.drive.is_some() { now } else { start + t / f.clock.rate };
         let [first, last] = if matches!(f.kind, Kind::Css { .. }) { ["animationstart", "animationend"] } else { ["transitionstart", "transitionend"] };
         let (from, to) = ((begin, at(delay)), (active, at(delay + active)));
         let list: &[(&'static str, (f64, f64))] = match (was.0, new.0) {
@@ -477,6 +565,11 @@ impl Motion {
     /// Nakłada ruch na styl `base`, a zmiany w stylu zamienia na nowe przejścia i animacje.
     pub(crate) fn flow(&mut self, doc: &Document, place: Place, base: Rc<Style>, parent: &Rc<Style>, src: &mut dyn Source) -> Rc<Style> {
         let now = self.now;
+        if base.display != Display::None && base.rare.moves.as_ref().is_some_and(|m| m.names_lines()) {
+            self.lines.insert(place, (base.clone(), self.pass));
+        } else if !self.lines.is_empty() {
+            self.lines.remove(&place);
+        }
         let mut e = self.entries.remove(&place).unwrap_or_default();
         let again = std::mem::replace(&mut e.seen, self.pass) == self.pass;
         let shown = |s: &Rc<Style>| s.display != Display::None;
@@ -637,14 +730,12 @@ impl Motion {
             // Przy powtórzonej nazwie zostaje przy swoim ta animacja, która jest dalej na liście.
             for (at, name) in names.iter().enumerate().rev().filter_map(|(i, n)| Some((i, n.clone()?))) {
                 let Some(body) = src.keyframes(&name) else { continue };
-                let line = nth(&m.animation_timeline, at, "auto".into());
-                if &*line == "none" {
-                    continue;
-                }
-                let timing = Timing {
+                let line = nth(&m.animation_timeline, at, Line::Auto);
+                let duration = nth(&m.animation_duration, at, AUTO);
+                let mut timing = Timing {
                     delay: ms(nth(&m.animation_delay, at, 0.0)),
                     end_delay: 0.0,
-                    duration: ms(nth(&m.animation_duration, at, 0.0)),
+                    duration: if duration == AUTO && line == Line::Auto { 0.0 } else { ms(duration) },
                     iterations: nth(&m.animation_iterations, at, 1.0) as f64,
                     start: 0.0,
                     direction: nth(&m.animation_direction, at, Direction::Normal),
@@ -662,12 +753,28 @@ impl Motion {
                     None => Effect::new(self.fresh_id(), Kind::Css { name: name.clone(), body: "".into(), at }, timing.clone(), Rc::new([]), paused),
                 };
                 let stopped = f.clock.hold.is_some() && f.clock.start.is_none() && f.clock.wait == Wait::No || f.clock.wait == Wait::Pause;
-                if &*line != "auto" {
-                    // Oś czasu z przewijania stoi: strona jest na początku, a widoczny element już się pokazał.
-                    f.clock = Clock { start: None, hold: Some(if line.starts_with("scroll(") { timing.delay } else { f64::MAX }), rate: 1.0, next: None, wait: Wait::No };
+                if !f.taken.line && line != f.drive.as_ref().map_or(Line::Auto, |d| d.line.clone()) {
+                    f.clock = Clock::new(paused);
+                    let none = found.is_none() && line == Line::None;
+                    f.drive = (line != Line::Auto).then(|| Box::new(Drive::new(line, Default::default(), timing.clone())));
+                    if f.drive.is_some() {
+                        // Without a timeline it stands at its beginning.
+                        f.clock.hold = none.then_some(0.0);
+                    }
                 } else if !f.taken.clock && found.is_some() && paused != stopped {
-                    f.clock.hold = f.clock.time(now);
+                    f.clock.hold = f.time(now);
                     f.clock.wait = if paused { Wait::Pause } else { Wait::Play };
+                    f.drive.iter_mut().filter(|_| !paused).for_each(|_| f.clock.hold = None);
+                }
+                if let Some(d) = &mut f.drive {
+                    self.led = true;
+                    if !f.taken.range {
+                        d.range = [nth(&m.animation_range_start, at, Edge::default()), nth(&m.animation_range_end, at, Edge::default())];
+                    }
+                    if !f.taken.timing {
+                        d.given = timing;
+                    }
+                    timing = d.timing();
                 }
                 let stacking = nth(&m.animation_stacking, at, Stacking::Replace);
                 let known = matches!(&f.kind, Kind::Css { body: b, .. } if *b == body);
@@ -694,14 +801,22 @@ impl Motion {
     /// Przesuwa ruch do chwili `now` i podaje elementy, które wyglądają teraz inaczej.
     pub fn tick(&mut self, now: f64) -> Vec<Change> {
         self.now = now;
+        let active = self.entries.iter().filter(|e| e.1.run.is_some()).map(|e| *e.0).collect();
+        self.step(active)
+    }
+
+    /// Brings the elements at `active` to the present moment.
+    fn step(&mut self, active: Vec<Place>) -> Vec<Change> {
+        let now = self.now;
         let mut out = Vec::new();
-        let active: Vec<Place> = self.entries.iter().filter(|e| e.1.run.is_some()).map(|e| *e.0).collect();
         for place in active {
             let Some(mut e) = self.entries.remove(&place) else { continue };
             let mut run = e.run.take().unwrap();
             let mut moved = run.at.is_none();
             for f in &mut run.effects {
-                f.clock.settle(now);
+                if f.drive.is_none() {
+                    f.clock.settle(now);
+                }
                 self.notice(place, f, now);
                 let m = f.moment(now);
                 moved |= f.drawn != m.progress;
@@ -734,6 +849,55 @@ impl Motion {
         out
     }
 
+    /// Whether any animation runs with scrolling.
+    pub fn led(&self) -> bool {
+        self.led
+    }
+
+    pub fn stirred(&mut self) -> bool {
+        std::mem::take(&mut self.stirred)
+    }
+
+    /// Asks the layout where the timelines are and brings along the animations on them. `read` gets the element that makes
+    /// the timeline, with its style.
+    pub fn follow(&mut self, doc: &Document, read: impl Fn(Place, Option<&Rc<Style>>, &Line) -> Option<Reading>) -> Vec<Change> {
+        if !self.led {
+            return Vec::new();
+        }
+        let mut led: Vec<Place> = Vec::new();
+        let mut news = Vec::new();
+        for (p, f) in self.effects() {
+            let Some(d) = &f.drive else { continue };
+            let found = self.find_line(doc, *p, &d.line);
+            let r = found.as_ref().and_then(|(at, line)| read(*at, self.style_of(at), line));
+            news.push((*p, f.id, found, r));
+        }
+        for (p, id, found, r) in news {
+            let run = self.entries.get_mut(&p).and_then(|e| e.run.as_mut());
+            run.into_iter().flat_map(|r| &mut r.effects).filter(|f| f.id == id).for_each(|f| self.stirred |= f.lead(found.clone(), r.clone()));
+            if led.last() != Some(&p) {
+                led.push(p);
+            }
+        }
+        self.led = !led.is_empty();
+        self.step(led)
+    }
+
+    /// The element that makes a timeline, and the timeline without its name.
+    pub fn find_line(&self, doc: &Document, place: Place, line: &Line) -> Option<(Place, Line)> {
+        match line {
+            Line::Auto | Line::None => None,
+            Line::Named(n) => timeline::search(doc, place, n, self.lines.keys().copied(), |p| self.lines.get(p).and_then(|s| s.0.rare.moves.as_deref())),
+            Line::Made(at, l) => Some(((*at)?, (**l).clone())),
+            l => Some((place, l.clone())),
+        }
+    }
+
+    /// The style the element has on the screen, as far as anybody here knows.
+    pub fn style_of(&self, p: &Place) -> Option<&Rc<Style>> {
+        self.entries.get(p).and_then(|e| e.run.as_ref()).map(|r| &r.shown).or_else(|| self.lines.get(p).map(|l| &l.0))
+    }
+
     fn effects(&self) -> impl Iterator<Item = (&Place, &Effect)> {
         self.entries.iter().flat_map(|(p, e)| e.run.iter().flat_map(move |r| r.effects.iter().map(move |f| (p, f))))
     }
@@ -748,7 +912,7 @@ impl Motion {
     /// Kiedy skończy się ostatni ruch, który ma koniec i potrwa najwyżej `within` milisekund.
     pub fn rest(&self, within: f64) -> Option<f64> {
         let end = |f: &Effect| {
-            f.clock.runs().then(|| f.timing.end() - f.clock.time(self.now).unwrap_or(0.0)).filter(|left| f.clock.rate == 1.0 && *left > 0.0 && *left <= within)
+            (f.clock.runs() && f.drive.is_none()).then(|| f.timing.end() - f.clock.time(self.now).unwrap_or(0.0)).filter(|left| f.clock.rate == 1.0 && *left > 0.0 && *left <= within)
         };
         self.effects().filter_map(|(_, f)| end(f)).max_by(f64::total_cmp)
     }
@@ -793,6 +957,16 @@ impl Motion {
         run.effects.sort_by_key(Effect::rank);
         run.at = None;
         self.touched.push(place.0);
+    }
+
+    /// Ties a script's animation to scrolling. `make` gets the timing it has had.
+    pub fn drive(&mut self, id: u32, make: impl FnOnce(Timing) -> Drive) {
+        self.led = true;
+        self.change(id, false, |f| {
+            let d = make(f.timing.clone());
+            f.timing = d.timing();
+            f.drive = Some(Box::new(d));
+        });
     }
 
     /// Usuwa efekt bez zdarzenia. Przejście albo animacja z arkusza zgłasza przerwanie.
@@ -895,24 +1069,33 @@ impl Motion {
         let base = self.entries.get(&place).and_then(|e| e.base.clone()).unwrap_or_default();
         let Some(t) = &f.track else {
             let Kind::Transition { name, from, to, .. } = &f.kind else { return Vec::new() };
-            let one = |offset: f64, s: &Style| Shown { offset, easing: "linear".into(), stacking: None, values: vec![(name.clone(), get(s, name))] };
+            let one = |offset: f64, s: &Style| Shown { offset, stage: None, easing: "linear".into(), stacking: None, values: vec![(name.clone(), get(s, name))] };
             return vec![one(0.0, from), one(1.0, to)];
         };
         let easing = nth_easing(f).map(Easing::css).unwrap_or_default();
         let mut out: Vec<Shown> = Vec::new();
         for (i, k) in t.frames.iter().enumerate() {
-            let own = (k.easing.css(), f.keys[i].stacking);
-            let values = t.names.iter().filter(|n| n.1.contains(&i)).map(|n| (n.0.clone(), get(&k.style, &n.0)));
-            match out.iter_mut().find(|o| o.offset == k.offset && (&o.easing, o.stacking) == (&own.0, own.1)) {
-                Some(o) => {
+            let own = (k.easing.css(), f.keys[k.key].stacking);
+            let stage = f.keys[k.key].stage;
+            let lost = t.lost.iter().filter(|n| n.1 == i).map(|n| &n.0);
+            let values = t.names.iter().filter(|n| n.1.contains(&i)).map(|n| &n.0).chain(lost).map(|n| (n.clone(), get(&k.style, n)));
+            match out.iter().position(|o| o.offset == k.offset && o.stage == stage && (&o.easing, o.stacking) == (&own.0, own.1)) {
+                Some(at) => {
+                    let o = &mut out[at];
                     for (n, v) in values {
                         o.values.retain(|o| o.0 != n);
                         o.values.push((n, v));
                     }
+                    // Frames in one place stand in the order of the last ones.
+                    if stage.is_some() {
+                        out[at..].rotate_left(1);
+                    }
                 }
-                None => out.push(Shown { offset: k.offset, easing: own.0, stacking: own.1, values: values.collect() }),
+                None => out.push(Shown { offset: k.offset, stage, easing: own.0, stacking: own.1, values: values.collect() }),
             }
         }
+        // Those that name a part of the timeline come after the others.
+        let named: Vec<Shown> = out.extract_if(.., |o| o.stage.is_some()).collect();
         // Właściwość bez klatki na początku albo na końcu przechodzi od wartości elementu.
         for offset in [0.0, 1.0] {
             let bare: Vec<_> = t.names.iter().filter(|n| !n.1.iter().any(|&i| t.frames[i].offset == offset)).map(|n| (n.0.clone(), get(&base, &n.0))).collect();
@@ -923,10 +1106,11 @@ impl Motion {
                 Some(o) => o.values.extend(bare),
                 None => {
                     let at = if offset == 0.0 { 0 } else { out.len() };
-                    out.insert(at, Shown { offset, easing: easing.clone(), stacking: None, values: bare });
+                    out.insert(at, Shown { offset, stage: None, easing: easing.clone(), stacking: Some(Stacking::Replace), values: bare });
                 }
             }
         }
+        out.extend(named);
         out
     }
 }
@@ -938,6 +1122,7 @@ fn text(s: &Style, name: &str) -> String {
 /// Klatka kluczowa dla skryptów.
 pub struct Shown {
     pub offset: f64,
+    pub stage: Option<(timeline::Stage, f64)>,
     pub easing: String,
     pub stacking: Option<Stacking>,
     pub values: Vec<(Rc<str>, String)>,
@@ -989,6 +1174,7 @@ fn keys(body: &str, easing: &Easing) -> Rc<[Key]> {
             n if n.eq_ignore_ascii_case("to") => Some(1.0),
             n => n.strip_suffix('%').and_then(|v| v.parse::<f64>().ok()).map(|v| v / 100.0).filter(|v| (0.0..=1.0).contains(v)),
         };
+        let at = |n: &str| at(n).map(|v| (v, None)).or_else(|| timeline::key(n.trim()).map(|k| (f64::NEG_INFINITY, Some(k))));
         // Jeden zły selektor unieważnia całą klatkę.
         let Some(offsets) = names.split(',').map(at).collect::<Option<Vec<_>>>() else { continue };
         let css: Rc<str> = body[start..end].into();
@@ -1001,10 +1187,10 @@ fn keys(body: &str, easing: &Easing) -> Rc<[Key]> {
                 _ => {}
             }
         }
-        out.extend(offsets.into_iter().map(|offset| Key { offset, easing: own.clone(), stacking, css: css.clone() }));
+        out.extend(offsets.into_iter().map(|(offset, stage)| Key { offset, stage, easing: own.clone(), stacking, css: css.clone() }));
     }
     out.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-    out.push(Key { offset: 2.0, easing: easing.clone(), stacking: None, css: "".into() });
+    out.push(Key { offset: f64::INFINITY, stage: None, easing: easing.clone(), stacking: None, css: "".into() });
     out.into()
 }
 
@@ -1012,7 +1198,7 @@ fn keys(body: &str, easing: &Easing) -> Rc<[Key]> {
 fn track(f: &Effect, base: &Rc<Style>, src: &mut dyn Source) -> Track {
     let script = matches!(f.kind, Kind::Script);
     let mut t = Track::default();
-    for k in f.keys.iter().filter(|k| k.offset <= 1.0) {
+    for (key, k) in f.keys.iter().enumerate().filter(|(_, k)| k.offset < f64::INFINITY) {
         let mut plain = String::new();
         let mut names: Vec<Rc<str>> = Vec::new();
         for d in sheet::declarations(&k.css, 0).iter().filter(|d| script || !d.important) {
@@ -1031,6 +1217,10 @@ fn track(f: &Effect, base: &Rc<Style>, src: &mut dyn Source) -> Track {
         }
         let i = t.frames.len();
         for n in names.into_iter().filter(|n| !src.important(n)) {
+            if k.offset == f64::NEG_INFINITY {
+                t.lost.push((n, i));
+                continue;
+            }
             match t.names.iter_mut().find(|t| t.0 == n) {
                 Some(old) if old.1.last() == Some(&i) => {}
                 Some(old) => old.1.push(i),
@@ -1038,7 +1228,7 @@ fn track(f: &Effect, base: &Rc<Style>, src: &mut dyn Source) -> Track {
             }
         }
         let style = if plain.is_empty() { (**base).clone() } else { src.with(&plain) };
-        t.frames.push(Frame { offset: k.offset, easing: k.easing.clone(), stacking: k.stacking.unwrap_or(f.stacking), style });
+        t.frames.push(Frame { offset: k.offset, key, easing: k.easing.clone(), stacking: k.stacking.unwrap_or(f.stacking), style });
     }
     t
 }

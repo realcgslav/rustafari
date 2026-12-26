@@ -618,10 +618,12 @@ impl Page {
             let mut wait = self.work(viewport, fonts);
             if self.wants_frame() && !self.scripts_loading() {
                 // Sama animacja może trwać bez końca, więc nie każe czekać na następną klatkę.
-                if self.asks_frame() {
+                let asked = self.asks_frame();
+                self.frame();
+                // A script may have asked for the next one only now.
+                if asked || self.asks_frame() {
                     wait = Some(wait.unwrap_or(FRAME).min(FRAME));
                 }
-                self.frame();
             }
             if self.styled() && self.live.as_ref().is_none_or(|_| !self.scripts_loading()) {
                 self.update(viewport, fonts, Some(loader));
@@ -885,7 +887,7 @@ impl Page {
 
     /// Czy przed malowaniem trzeba coś przeliczyć, tu albo w widocznej ramce.
     pub fn outdated(&self) -> bool {
-        self.behind() || self.painted() || self.kids_behind() || self.any_kid(Page::painted)
+        self.behind() || self.clock.adrift || self.painted() || self.kids_behind() || self.any_kid(Page::painted)
     }
 
     /// Czy ta strona, bez swoich ramek, ma nieaktualny układ.
@@ -916,6 +918,17 @@ impl Page {
             }
             self.heading = self.scripts_loading().then_some(self.scroll);
         }
+        // An animation on a scroll timeline may change the layout, and with it the timeline. The page settles here, so that it
+        // can rest afterwards.
+        for _ in 0..3 {
+            self.follow();
+            if !self.behind() {
+                break;
+            }
+            self.relayout(viewport, fonts, loader);
+        }
+        // Scripts learn about it in a frame.
+        self.clock.adrift |= self.motion.borrow_mut().stirred() && self.live.is_some();
         loader.into_iter().for_each(|l| self.approach(l));
         self.complete(fonts, loader);
         self.tend(fonts, loader);

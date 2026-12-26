@@ -3272,6 +3272,24 @@ Wall time wasn't fit for judging this: under the same load the medians of one pr
 
 **Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
 
+## NN. Animations that run with scrolling
+
+`scroll()` and `view()`, named timelines with `timeline-scope`, `animation-range`, keyframes such as `entry 25%`, and `ScrollTimeline` and `ViewTimeline` in scripts. Until now such an animation stood still: at its beginning for `scroll()`, at its end for `view()`.
+
+**What others tripped over.** A timeline depends on the layout and an animation may change the layout, so the specification lets a page settle once per frame. Chromium keeps a snapshot of every timeline and invalidates it. It also stored one offset for each moment when an edge of the element meets an edge of the scroller, which gives the wrong `contain` when the element is sticky at that moment ([crbug 1448294](https://crbug.com/1448294)).
+
+**Here a timeline is not an object that lives.** An animation holds only the description of its timeline. After a layout, and in a frame in which something has scrolled, the engine reads the place from the finished layout and gives the animation its time in percent. When that changes the layout, it is done again, at most three times. The rest is the same as with ordinary animations: transforms, opacity and filters go straight into the ready list of commands. A timeline never asks for a frame by itself. Only a new animation that waits for its timeline asks, once. A page without such animations pays for one comparison of a flag.
+
+Every meeting of two edges has a first and a last moment, because a sticky box can hold an element at an edge for a while. `contain` takes the outer ones and the crossings the inner ones.
+
+**What the tests found:**
+
+- Boxes of moving elements were found by the address of their old style. Elements that look alike share a style until they move, so a change of one could go to all of them. That was so for ordinary animations too, when several elements began to move at different moments. Now the element decides, and the address only tells its text from what is generated in it.
+- A script heard that its animation was ready only if it asked. When a layout, and not a frame, started the animation, nobody told the script, and `await animation.ready` waited for ever.
+- `scrollLeft = -50` did nothing on a page that begins on the right, while `scrollTo(-50, 0)` worked: negative places were taken for the beginning.
+
+WPT `scroll-animations`: 29 of 34 pictures (0 before) and 981 of 1059 assertions. What is missing: names of timelines kept apart between a shadow tree and the page, scrollers that scroll one way only and are passed over by the other axis, `ident()`, sums as `CSSMathSum`, and shorthands put together again in `style.cssText`.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

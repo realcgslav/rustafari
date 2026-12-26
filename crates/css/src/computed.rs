@@ -670,7 +670,7 @@ impl Style {
             "color-interpolation-filters" => kw(s.rare.filter_linear, "linearrgb", "srgb"),
             "stroke-width" => len(&s.rare.stroke_width),
             "resize" => "none".into(),
-            n if n.starts_with("transition") || n.starts_with("animation") => return s.rare.moves.as_ref().map_or_else(|| Moves::default().css(n), |m| m.css(n)),
+            n if crate::timing::moves(n) => return s.rare.moves.as_ref().map_or_else(|| Moves::default().css(n), |m| m.css(n)),
             // Rysunki pamiętamy w postaci gotowej do rysowania, z której nie da się odtworzyć zapisu.
             "filter" | "backdrop-filter" => match if name == "filter" { &s.rare.filter } else { &s.rare.backdrop } {
                 None => "none".into(),

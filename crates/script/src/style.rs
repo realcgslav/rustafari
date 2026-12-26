@@ -14,7 +14,7 @@ use std::{any::Any, borrow::Cow, collections::HashSet, rc::Rc, sync::OnceLock};
 /// Właściwości, które przeglądarki znają, także te, których silnik jeszcze nie rysuje.
 /// Skrypty sprawdzają ich obecność i liczą na to, że zapisana wartość wróci.
 const KNOWN: &str = "accent-color align-content align-items align-self alignment-baseline all animation animation-composition animation-delay animation-direction animation-duration animation-fill-mode \
-animation-iteration-count animation-name animation-play-state animation-range animation-timeline animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background \
+animation-iteration-count animation-name animation-play-state animation-range animation-range-end animation-range-start animation-timeline animation-timing-function appearance aspect-ratio backdrop-filter backface-visibility background \
 background-attachment background-blend-mode background-clip background-color background-image background-origin background-position background-position-x background-position-y background-repeat \
 background-size baseline-shift block-size border border-block border-block-color border-block-end border-block-end-color border-block-end-style border-block-end-width border-block-start \
 border-block-start-color border-block-start-style border-block-start-width border-block-style border-block-width border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius \
@@ -38,12 +38,12 @@ outline outline-color outline-offset outline-style outline-width overflow overfl
 overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top page \
 paint-order perspective perspective-origin place-content place-items place-self pointer-events position print-color-adjust quotes r resize right rotate row-gap ruby-position rx ry scale scroll-behavior \
 scroll-margin scroll-margin-block scroll-margin-bottom scroll-margin-inline scroll-margin-left scroll-margin-right scroll-margin-top scroll-padding scroll-padding-block scroll-padding-bottom \
-scroll-padding-inline scroll-padding-left scroll-padding-right scroll-padding-top scroll-snap-align scroll-snap-stop scroll-snap-type scrollbar-color scrollbar-gutter scrollbar-width shape-image-threshold \
+scroll-padding-inline scroll-padding-left scroll-padding-right scroll-padding-top scroll-snap-align scroll-snap-stop scroll-snap-type scroll-timeline scroll-timeline-axis scroll-timeline-name scrollbar-color scrollbar-gutter scrollbar-width shape-image-threshold \
 shape-margin shape-outside shape-rendering speak src stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width tab-size \
 table-layout text-align text-align-last text-anchor text-autospace text-combine-upright text-decoration text-decoration-color text-decoration-inset text-decoration-line text-decoration-skip-ink text-decoration-skip-spaces text-decoration-style \
 text-decoration-thickness text-emphasis text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-justify text-orientation text-overflow text-rendering text-shadow text-size-adjust text-transform \
-text-underline-offset text-underline-position text-wrap text-wrap-mode text-wrap-style top touch-action transform transform-box transform-origin transform-style transition transition-behavior \
-transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi unicode-range user-select vector-effect vertical-align view-transition-name visibility white-space \
+text-underline-offset text-underline-position text-wrap text-wrap-mode text-wrap-style timeline-scope top touch-action transform transform-box transform-origin transform-style transition transition-behavior \
+transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi unicode-range user-select vector-effect vertical-align view-timeline view-timeline-axis view-timeline-inset view-timeline-name view-transition-name visibility white-space \
 white-space-collapse widows width will-change word-break word-spacing word-wrap writing-mode x y z-index zoom \
 -webkit-appearance -webkit-background-clip -webkit-box-align -webkit-box-direction -webkit-box-flex -webkit-box-orient -webkit-box-pack -webkit-box-shadow -webkit-font-smoothing -webkit-line-clamp \
 -webkit-mask -webkit-mask-box-image -webkit-mask-image -webkit-mask-position -webkit-mask-repeat -webkit-mask-size -webkit-tap-highlight-color -webkit-text-fill-color -webkit-text-size-adjust -webkit-text-stroke \
@@ -234,11 +234,14 @@ fn tidy(name: &str, value: &str) -> String {
     if name.ends_with("color") && v.starts_with("rgb") && v.contains(',') && !v[4..].contains('(') {
         return v.split(',').map(str::trim).collect::<Vec<_>>().join(", ");
     }
+    if let Some(v) = rf_css::timeline::canonical(name, v) {
+        return v;
+    }
     let word = !v.contains(['(', '"', '\'', ' ', ',', '/']);
     if v == "0" && (name == "top" || name == "left" || name == "right" || name == "bottom" || name.contains("width") || name.contains("height") || name.starts_with("margin") || name.starts_with("padding") || name.contains("gap") || name.contains("radius") || name == "font-size") && name != "line-height" {
         return "0px".into();
     }
-    let v = if word && name != "animation" && !name.contains("name") && !name.contains("family") && !name.contains("area") && !name.starts_with("grid") { v.to_ascii_lowercase() } else { v.split_ascii_whitespace().collect::<Vec<_>>().join(" ") };
+    let v = if word && !v.starts_with("--") && name != "animation" && !name.contains("name") && !name.contains("family") && !name.contains("area") && !name.starts_with("grid") { v.to_ascii_lowercase() } else { v.split_ascii_whitespace().collect::<Vec<_>>().join(" ") };
     if v.starts_with('.') { format!("0{v}") } else if v.starts_with("-.") { format!("-0{}", &v[1..]) } else { v }
 }
 

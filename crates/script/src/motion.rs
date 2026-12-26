@@ -11,6 +11,7 @@ use rf_css::{
     Pseudo,
     motion::{Clock, Handle, Key, Kind, Place, Wait},
     style::{Direction, FillMode, Stacking},
+    timeline::{self, Drive, Edge, Line, Reading},
     timing::{Easing, Phase, Timing},
 };
 use rf_dom::NodeId;
@@ -48,9 +49,10 @@ fn clock(vm: &mut Vm, a: &Args, i: usize) -> R<Clock> {
     Ok(Clock { start: opt_num(vm, a, i)?, hold: opt_num(vm, a, i + 1)?, rate: num(vm, a, i + 2)?, next: opt_num(vm, a, i + 4)?, wait })
 }
 
-fn show_clock(vm: &mut Vm, c: Clock) -> Value {
+/// `led` is for one that scrolling moves.
+fn show_clock(vm: &mut Vm, c: Clock, led: bool) -> Value {
     let n = |v: Option<f64>| v.map_or(Value::NULL, Value::num);
-    let list = vec![n(c.start), n(c.hold), Value::num(c.rate), Value::int(c.wait as i32), n(c.next)];
+    let list = vec![n(c.start), n(c.hold), Value::num(c.rate), Value::int(c.wait as i32), n(c.next), Value::from(led)];
     vm.array(list).into()
 }
 
@@ -79,8 +81,10 @@ fn keys(vm: &mut Vm, a: &Args, mut i: usize) -> R<Vec<Key>> {
     let mut out = Vec::new();
     while i + 3 < a.len() {
         let easing = arg_text(vm, a, i + 1, "animate")?;
+        let stage = timeline::read_key(&arg_text(vm, a, i, "animate")?);
         out.push(Key {
-            offset: num(vm, a, i)?,
+            offset: if stage.is_some() { f64::NEG_INFINITY } else { num(vm, a, i)? },
+            stage,
             easing: Easing::read(&easing).unwrap_or(Easing::Linear),
             stacking: word(vm, a, i + 2, &Stacking::TABLE.iter().map(|t| (t.0, Some(t.1))).collect::<Vec<_>>(), None)?,
             css: arg_text(vm, a, i + 3, "animate")?.into(),
@@ -107,14 +111,14 @@ fn time(vm: &mut Vm, _: Args) -> R {
     Ok(Value::num(motion(vm).borrow().now))
 }
 
-/// `$.motionPut(id, element, pseudoelement, ...zegar, ...czas, nakładanie, ...klatki)`.
+/// `$.motionPut(id, element, pseudo-element, ...clock, taken, aligned, ...timing, stacking, ...keyframes)`.
 fn put(vm: &mut Vm, a: Args) -> R {
     let id = id(vm, &a)?;
     let node = as_node(vm, a.at(vm, 1)).unwrap_or(NodeId::ROOT);
     let pseudo = pseudo(&arg_text(vm, &a, 2, "animate")?);
-    let (clock, timing) = (clock(vm, &a, 3)?, timing(vm, &a, 9)?);
-    let stacking = word(vm, &a, 17, Stacking::TABLE, Stacking::Replace)?;
-    let keys = keys(vm, &a, 18)?;
+    let (clock, timing) = (clock(vm, &a, 3)?, timing(vm, &a, 10)?);
+    let stacking = word(vm, &a, 18, Stacking::TABLE, Stacking::Replace)?;
+    let keys = keys(vm, &a, 19)?;
     motion(vm).borrow_mut().put(id, (node, pseudo), clock, timing, keys.into(), stacking);
     Ok(Value::UNDEFINED)
 }
@@ -125,29 +129,39 @@ fn clock_of(vm: &mut Vm, a: Args) -> R {
     if a.len() > 1 {
         let (c, taken) = (clock(vm, &a, 1)?, a.at(vm, 6));
         let taken = vm.truthy(taken);
+        let aligned = a.at(vm, 7);
+        let aligned = vm.truthy(aligned);
         motion(vm).borrow_mut().change(id, false, |f| {
             f.taken.clock |= taken;
             f.clock = c;
+            f.drive.iter_mut().for_each(|d| (d.aligned, d.fresh) = (aligned, true));
         });
         return Ok(Value::UNDEFINED);
     }
-    let c = motion(vm).borrow().effect(id).map(|e| e.1.clock);
-    Ok(c.map_or(Value::NULL, |c| show_clock(vm, c)))
+    let c = motion(vm).borrow().effect(id).map(|e| (e.1.clock, e.1.drive.is_some()));
+    Ok(c.map_or(Value::NULL, |(c, led)| show_clock(vm, c, led)))
 }
 
 /// `$.motionEnded(id)`: zegar przejścia, które właśnie się skończyło.
 fn ended(vm: &mut Vm, a: Args) -> R {
     let id = id(vm, &a)?;
     let c = motion(vm).borrow_mut().ended(id);
-    Ok(c.map_or(Value::NULL, |c| show_clock(vm, c)))
+    Ok(c.map_or(Value::NULL, |c| show_clock(vm, c, false)))
 }
 
 /// `$.motionTiming(id, ...czas)`.
 fn set_timing(vm: &mut Vm, a: Args) -> R {
-    let (id, timing) = (id(vm, &a)?, timing(vm, &a, 1)?);
+    let (id, timing, auto) = (id(vm, &a)?, timing(vm, &a, 1)?, a.at(vm, 9));
+    let auto = vm.truthy(auto);
     motion(vm).borrow_mut().change(id, false, |f| {
         f.taken.timing = true;
-        f.timing = timing;
+        f.timing = match &mut f.drive {
+            Some(d) => {
+                d.given = Timing { duration: if auto { timeline::AUTO.into() } else { timing.duration }, ..timing };
+                d.timing()
+            }
+            None => timing,
+        };
     });
     Ok(Value::UNDEFINED)
 }
@@ -162,6 +176,106 @@ fn set_keys(vm: &mut Vm, a: Args) -> R {
     Ok(Value::UNDEFINED)
 }
 
+/// The timeline described by five arguments from `i`: kind, element, pseudo-element, axis and insets.
+fn line(vm: &mut Vm, a: &Args, i: usize) -> R<Line> {
+    let mut word = |i: usize| arg_text(vm, a, i, "animate");
+    let (kind, under, axis, inset) = (word(i)?, word(i + 2)?, word(i + 3)?, word(i + 4)?);
+    let node = as_node(vm, a.at(vm, i + 1));
+    Ok(timeline::made(&kind, node.map(|n| (n, pseudo(&under))), &axis, &inset))
+}
+
+fn edges(vm: &mut Vm, a: &Args, i: usize) -> R<[Edge; 2]> {
+    let mut one = |i: usize| Ok(timeline::read_edge(&arg_text(vm, a, i, "animate")?).unwrap_or_default());
+    Ok([one(i)?, one(i + 1)?])
+}
+
+/// `$.motionLead(id, ...timeline, start, end, auto, aligned)`: scrolling moves the animation from now on.
+fn lead(vm: &mut Vm, a: Args) -> R {
+    let (id, line, range) = (id(vm, &a)?, line(vm, &a, 1)?, edges(vm, &a, 6)?);
+    let [auto, aligned] = [8, 9].map(|i| a.at(vm, i)).map(|v| vm.truthy(v));
+    motion(vm).borrow_mut().drive(id, |given| Drive { aligned, ..Drive::new(line, range, Timing { duration: if auto { timeline::AUTO.into() } else { given.duration }, ..given }) });
+    Ok(Value::UNDEFINED)
+}
+
+/// `$.motionRange(id)` gives both ends of the range, and with them as further arguments it sets them.
+fn range(vm: &mut Vm, a: Args) -> R {
+    let id = id(vm, &a)?;
+    if a.len() > 1 {
+        let range = edges(vm, &a, 1)?;
+        motion(vm).borrow_mut().change(id, false, |f| {
+            f.taken.range = true;
+            if let Some(d) = &mut f.drive {
+                d.range = range;
+            }
+        });
+        return Ok(Value::UNDEFINED);
+    }
+    let range = motion(vm).borrow().effect(id).and_then(|e| Some(e.1.drive.as_ref()?.range.clone())).unwrap_or_default();
+    let list = vec![vm.string(&*range[0].css(false)), vm.string(&*range[1].css(true))];
+    Ok(vm.array(list).into())
+}
+
+/// `$.motionLine(id)`: the timeline of an animation in the order of [`line`], or `null` when it has none.
+fn line_of(vm: &mut Vm, a: Args) -> R {
+    let id = id(vm, &a)?;
+    flush(vm)?;
+    let found = {
+        let host = world(vm).host.clone();
+        let host = host.borrow();
+        let m = host.motion();
+        let m = m.borrow();
+        m.effect(id).and_then(|(p, f)| m.find_line(host.doc(), p, &f.drive.as_ref()?.line))
+    };
+    let Some(((n, under), line)) = found else { return Ok(Value::NULL) };
+    let [kind, axis, inset] = line.words();
+    let list = vec![vm.string(&*kind), wrap(vm, n), vm.string(under.map_or("", Pseudo::css)), vm.string(&*axis), vm.string(&*inset)];
+    Ok(vm.array(list).into())
+}
+
+fn read_line(vm: &mut Vm, a: &Args) -> R<Option<(Reading, NodeId)>> {
+    let Line::Made(Some(at), line) = line(vm, a, 0)? else { return Ok(None) };
+    crate::save_sheets(vm)?;
+    Ok(world(vm).host.borrow_mut().timeline(at, &line))
+}
+
+/// `$.lineRead(...timeline, start, end)`: its time, the time at both ends of the range, and both ends of the whole timeline in pixels.
+fn line_read(vm: &mut Vm, a: Args) -> R {
+    let (found, range) = (read_line(vm, &a)?.filter(|r| r.0.time().is_some()), edges(vm, &a, 5)?);
+    let list = match found {
+        Some((r, _)) => {
+            let (from, to) = r.ends();
+            [r.time(), Some(r.edge(&range[0], false)), Some(r.edge(&range[1], true)), Some(from), Some(to)]
+        }
+        None => [None, Some(0.0), Some(100.0), None, None],
+    };
+    let list = list.into_iter().map(|v| v.map_or(Value::NULL, Value::num)).collect();
+    Ok(vm.array(list).into())
+}
+
+fn line_source(vm: &mut Vm, a: Args) -> R {
+    let Some((_, n)) = read_line(vm, &a)? else { return Ok(Value::NULL) };
+    Ok(wrap(vm, n))
+}
+
+fn line_inset(vm: &mut Vm, a: Args) -> R {
+    Ok(Value::from(timeline::read_insets(&arg_text(vm, &a, 0, "animate")?).is_some()))
+}
+
+/// `$.lineEdge(text, end)`: the stage, the number and the unit of an end of a range, or `null` for a mistake.
+fn line_edge(vm: &mut Vm, a: Args) -> R {
+    let end = a.at(vm, 1);
+    let end = vm.truthy(end);
+    let Some(e) = timeline::read_edge(&arg_text(vm, &a, 0, "animate")?) else { return Ok(Value::NULL) };
+    let (name, value, unit) = e.words(end);
+    let list = vec![vm.string(name), Value::num(value as f64), vm.string(unit)];
+    Ok(vm.array(list).into())
+}
+
+fn settle_styles(vm: &mut Vm, _: Args) -> R {
+    flush(vm)?;
+    Ok(Value::UNDEFINED)
+}
+
 fn drop_effect(vm: &mut Vm, a: Args) -> R {
     let id = id(vm, &a)?;
     motion(vm).borrow_mut().drop_effect(id);
@@ -172,7 +286,9 @@ fn drop_effect(vm: &mut Vm, a: Args) -> R {
 fn moment(vm: &mut Vm, a: Args) -> R {
     let (at, back) = (opt_num(vm, &a, 0)?, a.at(vm, 1));
     let back = vm.truthy(back);
-    let m = timing(vm, &a, 2)?.at(at, back);
+    let ends = a.at(vm, 10);
+    let ends = vm.truthy(ends);
+    let m = timing(vm, &a, 2)?.at(at, back, ends);
     let phase = match m.phase {
         Phase::Idle => "idle",
         Phase::Before => "before",
@@ -221,7 +337,7 @@ fn info(vm: &mut Vm, a: Args) -> R {
             Kind::Css { name, .. } => ("CSSAnimation", name.clone()),
             Kind::Script => ("Animation", "".into()),
         };
-        (p, kind, f.timing.clone(), f.stacking)
+        (p, kind, f.drive.as_ref().map_or(&f.timing, |d| &d.given).clone(), f.stacking)
     }) else {
         return Ok(Value::NULL);
     };
@@ -254,14 +370,15 @@ fn script_name(css: &str) -> String {
     }
 }
 
-/// `$.motionFrames(id)`: klatki kluczowe, każda jako `[położenie, funkcja czasu, nakładanie, [nazwa, wartość], ...]`.
+/// `$.motionFrames(id)`: the keyframes, each as `[offset, part of the timeline, easing, composition, [name, value], ...]`.
 fn frames(vm: &mut Vm, a: Args) -> R {
     let id = id(vm, &a)?;
     flush(vm)?;
     let all = motion(vm).borrow().frames(id);
     let mut out = Vec::new();
     for f in all {
-        let mut list = vec![Value::num(f.offset), vm.string(&*f.easing), vm.string(f.stacking.map_or("auto", |s| name(Stacking::TABLE, s)))];
+        let stage = f.stage.map_or(Value::NULL, |s| vm.string(&*timeline::key_css(s)));
+        let mut list = vec![if f.offset.is_finite() { Value::num(f.offset) } else { Value::NULL }, stage, vm.string(&*f.easing), vm.string(f.stacking.map_or("auto", |s| name(Stacking::TABLE, s)))];
         for (n, v) in f.values {
             let pair = vec![vm.string(&*script_name(&n)), vm.string(&*v)];
             list.push(vm.array(pair).into());
@@ -281,7 +398,7 @@ fn commit(vm: &mut Vm, a: Args) -> R {
         let mut was = to;
         let now = m.borrow().now;
         m.borrow_mut().change(id, true, |f| {
-            let t = f.clock.time(now).unwrap_or(-1.0) - f.timing.delay;
+            let t = f.time(now).unwrap_or(-1.0) - f.timing.delay;
             if (0.0..=f.timing.active()).contains(&t) {
                 was = std::mem::replace(&mut f.timing.fill, to);
             }
@@ -351,6 +468,7 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("motionId", 0, fresh), ("motionTime", 0, time), ("motionPut", 0, put), ("motionClock", 0, clock_of), ("motionEnded", 0, ended), ("motionTiming", 0, set_timing), ("motionKeys", 0, set_keys),
     ("motionDrop", 0, drop_effect), ("motionAt", 0, moment), ("motionList", 0, list), ("motionInfo", 0, info), ("motionFrames", 0, frames), ("motionProperty", 0, property), ("motionValue", 0, value),
     ("motionAsk", 0, ask), ("motionCommit", 0, commit), ("motionNames", 0, names), ("easing", 0, easing),
+    ("motionFlush", 0, settle_styles), ("motionLead", 0, lead), ("motionRange", 0, range), ("motionLine", 0, line_of), ("lineRead", 0, line_read), ("lineSource", 0, line_source), ("lineInset", 0, line_inset), ("lineEdge", 0, line_edge),
 ];
 
 pub(crate) fn animate(vm: &mut Vm, a: Args) -> R {

@@ -10,6 +10,7 @@ use crate::{
     lexer::Token,
     mix::{Mix, Mixer},
     offset::{OffsetPath, Reach, Turn},
+    timeline::{Axis, Edge, Insets, Line},
     timing::{self, Easing},
     values::{Cur, Len, Units},
 };
@@ -1074,8 +1075,17 @@ properties! { Moves, MOVES
         animation_fill: List<FillMode> = None, "animation-fill-mode";
         animation_paused: List<bool> = None, "animation-play-state";
         animation_stacking: List<Stacking> = None, "animation-composition";
-        /// Zapis osi czasu innej niż `auto`.
-        animation_timeline: List<Rc<str>> = None, "animation-timeline";
+        animation_timeline: List<Line> = None, "animation-timeline";
+        animation_range_start: List<Edge> = None, "animation-range-start";
+        animation_range_end: List<Edge> = None, "animation-range-end";
+        // Timelines the element gives to others.
+        scroll_line_name: List<Option<Rc<str>>> = None, "scroll-timeline-name";
+        scroll_line_axis: List<Axis> = None, "scroll-timeline-axis";
+        view_line_name: List<Option<Rc<str>>> = None, "view-timeline-name";
+        view_line_axis: List<Axis> = None, "view-timeline-axis";
+        view_line_inset: List<Insets> = None, "view-timeline-inset";
+        /// `all` stands for itself.
+        timeline_scope: List<Rc<str>> = None, "timeline-scope";
     }
     extra {}
 }
@@ -1483,8 +1493,11 @@ const SHORTHANDS: &[(&str, &[&str])] = &[
     ("transition", &["transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior"]),
     (
         "animation",
-        &["animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "animation-name", "animation-timeline"],
+        &["animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "animation-name", "animation-timeline", "animation-range-start", "animation-range-end"],
     ),
+    ("animation-range", &["animation-range-start", "animation-range-end"]),
+    ("scroll-timeline", &["scroll-timeline-name", "scroll-timeline-axis"]),
+    ("view-timeline", &["view-timeline-name", "view-timeline-axis", "view-timeline-inset"]),
     ("grid-lanes", &["grid-template", "grid-auto-rows", "grid-auto-columns", "grid-lanes-direction"]),
 ];
 
@@ -2231,7 +2244,7 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
         return c.done().then_some(());
     }
     match name {
-        n if n.starts_with("transition") || n.starts_with("animation") => {
+        n if timing::moves(n) => {
             let mut m = s.rare.moves.as_deref().cloned().unwrap_or_default();
             timing::apply(&mut m, name, c)?;
             c.done().then_some(())?;
