@@ -3272,6 +3272,43 @@ Wall time wasn't fit for judging this: under the same load the medians of one pr
 
 **Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
 
+## NN. A film that keeps in step with the screen
+
+**The question.** A film of 60 pictures a second ran at 43 on YouTube, while `getVideoPlaybackQuality` said that none was dropped. Is it speed?
+
+**First the counter.** It counted what was decoded. Now a picture that gave way to the next one before anybody painted it is a dropped one. While the film is out of sight, or the window is covered, none is.
+
+**It was not speed.** With an honest counter the window showed 59.5 frames a second, and still 4 to 41 of the film's 60 pictures never got into any of them. A sleeping thread put each picture in its place at the right time, and the screen took whatever was there. When the two were close in time, one frame got two pictures and the next one none, for minutes, until they drifted apart. How bad it was depended only on the moment in which the film had started.
+
+**Now the frame takes the picture.** The film's thread hands pictures over up to 8 ms early, with the time when each is due. At most three wait. Every frame of the window takes the next one, and leaves one out only when the one after it is 40 ms late. A film a frame behind its sound is not noticed; a missing picture is. Callbacks of `requestVideoFrameCallback` come with the frame that shows their picture, and `mediaTime` is the time of that picture.
+
+A real window on a hidden screen of 60 Hz, old and new by turns on the same busy computer, pictures dropped a second (each number is five seconds of one run):
+
+| | before | after |
+|---|---|---|
+| 1080p60 | 0.8, 1.8, 2.0, 2.2 | 0.0, 0.0, 0.4, 0.2 |
+| 720p60, the page works 3 ms in each frame | 1.6, 0.8 | 0.0, 0.2 |
+| 1080p60, the same page | 1.6, 4.0 | 0.2, 0.6 |
+
+Next to the others, 1080p60 in the same window, one run each: 108 to 113% of a core and 125 to 133 MB for us, 126% and 602 MB for Chrome, which dropped 0.2 to 0.4 a second. Firefox took 138% and 905 MB.
+
+On a computer that is busier still, so that the window itself gets only 45 to 55 frames a second, both versions lose what there is no frame for.
+
+**A decoder that fell behind showed 5 pictures a second.** It decoded nearly all of them and threw them away unpainted, although painting is a fifth of the work. Now everything up to 45 ms late is painted, and after that 30 pictures a second.
+
+**The first picture.** After `play()` a film that is ready shows its next picture in 9 to 18 ms, and that picture is due after 17. The 52 ms of the last comparison were a film whose decoder was not running. Two such cases:
+
+| ms, busy computer | Rustafari | Chrome | Firefox |
+|---|---|---|---|
+| a new film, `play()` at once | 94, 103, 127, 120 | 65, 119, 90, 70 | 99, 74, 83, 71 |
+| paused for 10 s, then `play()` | 83, 111, 674 | 5 | 126 |
+
+After 8 s of pause our decoder goes away and its memory with it. Now the mouse over a paused film brings it back, also when the page has its own controls above the film: it gets there long before the click. Starting with the keyboard still takes that long. For a new film we stay about 30 ms behind. A third of the time is the system loading FFmpeg with some ninety libraries. A spare decoder would save it and take 7 MB on every page with a film, so it was not made.
+
+**What didn't work.** A store of decoded pictures that grew from 6 to 14 when a film came late took 28 MB more at 1080p. Where the computer has time for the film it was not needed, and where it hasn't it was drained as fast. Removed.
+
+**What misled.** At a low priority (`nice 15`) on a full computer the decoder gets too little time and every version looks equally bad, so the versions could only be told apart at normal priority. And the first good result was luck: only several starts of the same film showed how much depends on the phase.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
