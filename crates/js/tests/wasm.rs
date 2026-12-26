@@ -4,20 +4,28 @@
 #[path = "../../wasm/tests/wat/mod.rs"]
 mod wat;
 
-use rf_js::Vm;
+use rf_js::{Value, Vm, WasmHost};
 use std::time::{Duration, Instant};
+
+const HOST: WasmHost = WasmHost {
+    answer: |_, v| Ok(v),
+    apart: |vm, work, done| {
+        work();
+        vm.call(done, Value::UNDEFINED, &[]).unwrap();
+    },
+};
 
 /// An engine in which `bytes` is the module.
 fn engine(module: &str) -> Vm {
     let mut vm = Vm::new();
-    let (ns, g) = (vm.web_assembly(|_, v| Ok(v)), vm.global());
+    let (ns, g) = (vm.web_assembly(HOST), vm.global());
     vm.define_value(g, "WebAssembly", ns.into(), false);
     let bytes = wat::module(&wat::read(module).unwrap()[0]).unwrap();
     let list = bytes.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
     vm.eval(&format!("const bytes = new Uint8Array([{list}])"), "bytes").unwrap();
     vm
 }
-fn eval(vm: &mut Vm, script: &str) -> rf_js::Value {
+fn eval(vm: &mut Vm, script: &str) -> Value {
     vm.eval(script, "test.js").unwrap_or_else(|e| panic!("{}", vm.describe(e).message))
 }
 /// Runs a script twice, the second time with a collection every few steps, each of them checked.

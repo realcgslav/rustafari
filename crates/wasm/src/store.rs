@@ -1066,11 +1066,12 @@ fn zeros(n: usize) -> Option<Vec<u8>> {
     Vec::<u8>::new().try_reserve_exact(n).ok()?;
     Some(vec![0; n])
 }
-/// Makes a memory larger. A small part is added in place. A large one that nobody has used yet should not take memory, and only
-/// new vectors come from the system empty, so then the old content moves there, without its empty pages.
+/// Makes a memory larger. A small part is added in place, which copies nothing where the system can move pages. A large one that
+/// nobody has used yet should not take memory, and only new vectors come from the system empty, so then the old content moves
+/// there, without its empty pages.
 fn enlarge(data: &mut Vec<u8>, n: usize) -> Option<()> {
     const PART: usize = 4096;
-    if n - data.len() <= 1 << 20 {
+    if n - data.len() <= (data.len() / 4).max(1 << 20) {
         data.try_reserve_exact(n - data.len()).ok()?;
         data.resize(n, 0);
         return Some(());

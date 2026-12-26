@@ -94,10 +94,15 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
         let v = vm.get(g, k)?;
         vm.add_value(g, key, v, false);
     } else if name == "WebAssembly" {
-        let o = vm.web_assembly(|vm, answer| {
+        let answer = |vm: &mut Vm, answer| {
             let f = chunks::export(vm, "moduleBytes")?;
             vm.call(f, Value::UNDEFINED, &[answer])
+        };
+        let apart = |vm: &mut Vm, work: Job, done| apart(vm, done, move || {
+            work();
+            Some(vec![])
         });
+        let o = vm.web_assembly(rf_js::WasmHost { answer, apart });
         vm.add_value(g, key, o.into(), false);
     } else if chunks::is_global(name) && (!SECURE.contains(&name) || world(vm).host.borrow().secure()) {
         let v = chunks::export(vm, name)?;
@@ -632,9 +637,14 @@ fn later(vm: &mut Vm, a: Args) -> R {
     let (key, data) = (bytes(vm, v[2]), bytes(vm, v[3]));
     // The script has checked the range.
     let (rounds, length) = (vm.to_number(v[4])? as u32, (vm.to_number(v[5])? as usize).min(1 << 20));
+    apart(vm, v[6], move || if sign { rf_net::crypto::rsa_sign(&name, &key, &data) } else { rf_net::crypto::pbkdf2(&name, &key, &data, rounds, length) });
+    Ok(Value::UNDEFINED)
+}
+/// Does work away from the thread of the page, and then calls `done` with the bytes it gave.
+fn apart(vm: &mut Vm, done: Value, work: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) {
     let w = world(vm);
     let id = w.new_id();
-    w.waiting.borrow_mut().insert(id, net::Waiting::Work(v[6]));
+    w.waiting.borrow_mut().insert(id, net::Waiting::Work(done));
     let inbox = Arc::downgrade(&w.inbox());
     let bench = w.bench.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
@@ -647,7 +657,7 @@ fn later(vm: &mut Vm, a: Args) -> R {
         if inbox.strong_count() == 0 {
             return;
         }
-        let out = if sign { rf_net::crypto::rsa_sign(&name, &key, &data) } else { rf_net::crypto::pbkdf2(&name, &key, &data, rounds, length) };
+        let out = work();
         if let Some(inbox) = inbox.upgrade() {
             let reply = out.map(|b| rf_net::Response { url: Url::parse("about:blank").unwrap(), status: 200, headers: vec![], body: b.into() });
             inbox.put(Mail::Reply(id, reply.ok_or_else(String::new)));
@@ -656,7 +666,6 @@ fn later(vm: &mut Vm, a: Args) -> R {
     if let Err(lost) = bench.send(job) {
         lost.0();
     }
-    Ok(Value::UNDEFINED)
 }
 /// `$.files(pole)`: numer, nazwa, typ, rozmiar i czas zmiany każdego wybranego pliku, jeden za drugim.
 fn files(vm: &mut Vm, a: Args) -> R {

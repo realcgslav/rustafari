@@ -270,6 +270,9 @@ fn transfer(vm: &mut Vm, v: Value, options: bool) -> R<Vec<Value>> {
         if !v.is_object() {
             return Err(vm.type_error("The transfer list contains a value that is not an object."));
         }
+        if v.as_obj().is_some_and(|o| vm.is_wasm_buffer(o)) {
+            return Err(vm.type_error("The buffer of a WebAssembly.Memory cannot be transferred."));
+        }
         let fits = canvas::loose(vm, v) || stream(vm, v).is_some() && call_export(vm, "streamFree", &[v])? == Value::from(true) || v.as_obj().is_some_and(|o| vm.is_buffer(o) || number(vm, o).is_some_and(|n| agent.ports.borrow().get(&n).is_some_and(|p| p.moves)));
         if !fits || list[..i].contains(&v) {
             return Err(clone_error(vm));

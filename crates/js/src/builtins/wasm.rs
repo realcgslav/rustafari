@@ -5,7 +5,7 @@ use crate::code::ErrKind;
 use crate::heap::{E, WEC};
 use crate::ops::error_proto;
 use rf_wasm::{ExternKind, FuncType, GlobalType, Limits, MAX_PAGES, MAX_TABLE, Module, PAGE, Store, TableType, Thing, ValType};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Methods and getters as WebIDL describes them: a page can list them.
 fn put_methods(vm: &mut Vm, o: ObjId, defs: &[Def]) {
@@ -83,7 +83,9 @@ pub(crate) fn namespace(vm: &mut Vm) -> ObjId {
                 if a.at(vm, 1).is_undefined() {
                     return Err(vm.type_error("WebAssembly.Module.customSections(): Argument 1 is required"));
                 }
-                let name = vm.to_text(a.at(vm, 1))?;
+                let name = vm.to_str(a.at(vm, 1))?;
+                // Half of a pair of surrogates is in no name of a module.
+                let Ok(name) = String::from_utf16(&vm.text_units(name)) else { return Ok(vm.new_array(vec![]).into()) };
                 let list = m.custom_sections(&name).map(|b| vm.array_buffer(b.to_vec()).into()).collect();
                 Ok(vm.new_array(list).into())
             }),
@@ -185,7 +187,6 @@ pub(crate) fn namespace(vm: &mut Vm) -> ObjId {
     put_methods(vm, p, &[("valueOf", 0, global_value)]);
     let set: NativeFn = |vm, a| {
         let g = this_global(vm, a)?;
-        vm.need_args(&a, 1, "set value")?;
         let ty = vm.wasm().store.global(g).0;
         if !ty.mutable {
             return Err(vm.type_error("set WebAssembly.Global.value: Can't set the value of an immutable global."));
@@ -411,7 +412,10 @@ fn adopt(vm: &mut Vm, made: Value, a: &Args, i: I) -> JsResult {
     Ok(made)
 }
 fn compile(vm: &mut Vm, bytes: Vec<u8>, name: &str) -> JsResult {
-    match Module::new(bytes) {
+    finish(vm, Module::new(bytes), name)
+}
+fn finish(vm: &mut Vm, made: Result<Module, rf_wasm::Error>, name: &str) -> JsResult {
+    match made {
         Ok(m) => Ok(vm.wasm_module(Arc::new(m)).into()),
         Err(e) => Err(vm.error(ErrKind::WasmCompile, &format!("{name}: {e}"))),
     }
@@ -434,22 +438,47 @@ fn then(vm: &mut Vm, p: ObjId, f: NativeFn, data: Vec<Value>) -> Value {
     promise
 }
 fn compile_later(vm: &mut Vm, a: Args, name: &'static str) -> JsResult<ObjId> {
-    promised(vm, |vm| {
-        let bytes = source(vm, a.at(vm, 0), name)?;
-        compile(vm, bytes, name)
-    })
+    let bytes = source(vm, a.at(vm, 0), name);
+    match bytes {
+        Ok(b) if b.len() > SMALL => Ok(compile_apart(vm, b, name)),
+        b => promised(vm, |vm| compile(vm, b?, name)),
+    }
+}
+/// Modules with more bytes are checked away from the thread of the page. A smaller one takes less than a millisecond.
+const SMALL: usize = 100_000;
+fn compile_apart(vm: &mut Vm, bytes: Vec<u8>, name: &'static str) -> ObjId {
+    let p = vm.new_promise();
+    let waiting = vm.handle(p);
+    let made = Arc::new(Mutex::new(None));
+    let slot = made.clone();
+    let work = Box::new(move || *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Module::new(bytes)));
+    let done = vm.function("", 0, move |vm, _| {
+        let made = made.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let p = waiting.get(vm).as_obj();
+        if let (Some(m), Some(p)) = (made, p) {
+            match finish(vm, m, name) {
+                Ok(m) => vm.fulfill_promise(p, m),
+                Err(e) => vm.reject_promise(p, e.0),
+            }
+        }
+        Ok(Value::UNDEFINED)
+    });
+    match vm.wasm_host {
+        Some(h) => (h.apart)(vm, work, done.into()),
+        None => vm.reject_promise(p, Value::UNDEFINED),
+    }
+    p
 }
 /// A promise of the module in an answer of a server.
 fn compile_answer(vm: &mut Vm, a: Args) -> JsResult<ObjId> {
     let first = a.at(vm, 0);
-    let bytes = match vm.wasm_source {
-        Some(f) => f(vm, first)?,
+    let bytes = match vm.wasm_host {
+        Some(h) => (h.answer)(vm, first)?,
         None => first,
     };
     let Some(bytes) = bytes.as_obj() else { return Err(vm.type_error("no answer")) };
     let compile: NativeFn = |vm, a| {
-        let bytes = source(vm, a.at(vm, 0), "WebAssembly.compileStreaming()")?;
-        compile(vm, bytes, "WebAssembly.compileStreaming()")
+        Ok(compile_later(vm, a, "WebAssembly.compileStreaming()")?.into())
     };
     Ok(then(vm, bytes, compile, vec![]).as_obj().unwrap_or(bytes))
 }

@@ -301,7 +301,7 @@ pub struct Vm {
     /// Made when a page first uses WebAssembly.
     pub(crate) wasm: Option<Box<crate::wasm::Wasm>>,
     /// See [`Vm::web_assembly`].
-    pub(crate) wasm_source: Option<fn(&mut Vm, Value) -> JsResult>,
+    pub(crate) wasm_host: Option<crate::WasmHost>,
 }
 
 const FUEL: i32 = 5_000;

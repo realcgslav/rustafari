@@ -72,6 +72,7 @@ fn talk(s: TcpStream, root: &Path, report: &str, ports: [u16; 2]) {
             Some("gif") => "image/gif",
             Some("webp") => "image/webp",
             Some("txt") => "text/plain",
+            Some("wasm") => "application/wasm",
             _ => "application/octet-stream",
         };
         // Nagłówki testu leżą obok niego w pliku `.headers`.

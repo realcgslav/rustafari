@@ -23,6 +23,10 @@ impl Vm {
     pub fn is_buffer(&self, o: ObjId) -> bool {
         matches!(&self.heap.objs[o.0].kind, Kind::Buffer(b) if !b.shared && !b.detached && !b.fixed)
     }
+    /// Whether the buffer belongs to a memory of WebAssembly, so that nobody else can take its bytes.
+    pub fn is_wasm_buffer(&self, o: ObjId) -> bool {
+        matches!(&self.heap.objs[o.0].kind, Kind::Buffer(b) if b.fixed)
+    }
     /// Dane z [`Vm::set_host`]. Zły typ to błąd gospodarza, a nie strony.
     pub fn host<T: 'static>(&self) -> Rc<T> {
         self.realms[self.realm].data.clone().and_then(|d| d.downcast().ok()).expect("brak danych gospodarza")

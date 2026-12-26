@@ -106,6 +106,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::time::{Duration, Instant};
 
+/// What [`Vm::web_assembly`] needs from the host.
+#[derive(Clone, Copy)]
+pub struct WasmHost {
+    /// Turns an answer of a server, or a promise of one, into a promise of its bytes, for `compileStreaming`.
+    pub answer: fn(&mut Vm, Value) -> JsResult,
+    /// Does the work on another thread, and then calls the function in the current realm, in a job of its own.
+    pub apart: fn(&mut Vm, Box<dyn FnOnce() + Send>, Value),
+}
+
 /// Keeps the value alive until its `Drop`.
 pub struct Handle {
     slab: Rc<RefCell<HandleSlab>>,
@@ -249,7 +258,7 @@ impl Vm {
             gc_gap: 0,
             can_block: false,
             wasm: None,
-            wasm_source: None,
+            wasm_host: None,
         };
         // The seed comes from the random hash of the standard library and from the clock.
         use std::hash::{BuildHasher, Hasher};
@@ -430,10 +439,9 @@ impl Vm {
         self.heap.outside.clone()
     }
     /// The object `WebAssembly` of the current realm, made at the first question. It isn't put in the global object, so that
-    /// pages without it pay nothing. `source` turns an answer of a server, or a promise of one, into a promise of its bytes, for
-    /// `compileStreaming` and `instantiateStreaming`.
-    pub fn web_assembly(&mut self, source: fn(&mut Vm, Value) -> JsResult) -> ObjId {
-        self.wasm_source = Some(source);
+    /// pages without it pay nothing.
+    pub fn web_assembly(&mut self, host: WasmHost) -> ObjId {
+        self.wasm_host = Some(host);
         builtins::wasm::namespace(self)
     }
     /// How much of the Rust stack nested calls can take (about 1 MB by default).
