@@ -38,7 +38,7 @@ const RULES: &[&str] = &[
     // Sizes that depend on each other.
     "display: flex; height: 100%", "height: 90px; width: min-content", "height: 60px; width: fit-content", "aspect-ratio: 1", "flex: 1 0 auto; min-height: 50px", "min-width: fit-content",
     // Lists and numbers.
-    "display: list-item; list-style: decimal", "display: list-item; list-style: inside disc", "counter-increment: n", "counter-reset: n", "display: list-item; margin-left: 30px", "align-content: center; height: 80px",
+    "display: list-item; list-style: decimal", "display: list-item; list-style: inside disc", "counter-increment: n", "counter-reset: n", "counter-reset: list-item 7", "counter-increment: list-item 2", "counter-set: n 9", "contain: style", "display: list-item; margin-left: 30px", "align-content: center; height: 80px",
 ];
 
 /// Rules that switch parts of the reuse off or reach deep into the content, so only some documents have them.
@@ -206,7 +206,7 @@ pub struct Look {
 
 impl Look {
     pub fn layout(&self, doc: &Document, old: Option<(Tree, Option<&Changes>)>, containers: &mut rf_css::Containers) -> Option<Tree> {
-        const CSS: &str = "@position-try --less { min-height: 20px; height: 20px } body { margin: 8px; font: 10px/15px Arial } .one::before { content: 'before '; display: block } .two::after { content: counter(n) ' ' open-quote; float: right } .three { counter-reset: n 4 }
+        const CSS: &str = "@position-try --less { min-height: 20px; height: 20px } body { margin: 8px; font: 10px/15px Arial } .one::before { content: 'before '; display: block } .two::after { content: counter(n) ' ' open-quote; float: right } .three { counter-reset: n 4 } .three::before { content: counters(n, '.') }
             LETTERS @container (width > 150px) { b, p { padding: 4px; font-size: 13px } } @container (height > 60px) { i { display: block } }";
         let mut c = Cascade::new(vec![Rc::new(Sheet::parse(CSS.replace("LETTERS", if self.letters { ".l::first-letter { initial-letter: 2 } .f::first-letter { font-size: 25px; float: left }" } else { "" })))], self.size, doc.quirks);
         c.measure = Some(Rc::new(|s| FONTS.with(|f| rf_layout::font_units(f, s))));

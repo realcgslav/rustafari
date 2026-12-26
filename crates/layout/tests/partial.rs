@@ -287,3 +287,33 @@ fn hidden_markers_and_percent_shifts() {
     let shift = "body{line-height:15px} #x{display:flex;align-items:last baseline;position:absolute;top:anchor(bottom)} ul{margin:10px 0} h1{margin:10px 0;font:inherit;position:relative;top:10%;display:grid}";
     hover(shift, "<div id=x data-deep><b></b><ul><h1>a</h1></ul></div>");
 }
+
+/// The numbers of a list depend on nothing outside it, so a change next to it leaves the boxes around the list alone.
+#[test]
+fn numbers_of_a_list_stay_when_something_else_changes() {
+    let list = "<section><div><ol><li>a<li>b<li>c</ol></div></section>";
+    let made = |css: &str, more: &str| {
+        let doc = rf_html::parse(&format!("<!doctype html><body><p id=x>one</p>{more}"));
+        let fonts = Fonts::system();
+        let mut c = Cascade::new(vec![Rc::new(Sheet::parse(css.to_owned()))], (800.0, 600.0), doc.quirks);
+        let off = State::default();
+        let mut look = |state: &State, old| layout(&doc, &mut c, state, &fonts, &|_, _| None, &|_, _, _| None, &|_| (0.0, 0.0), old).unwrap();
+        let tree = look(&off, None);
+        let before = tree.boxes.len();
+        let x = by_id(&doc, "x");
+        let changes = Changes { nodes: [x].into_iter().collect(), ..Changes::default() };
+        look(&State { hover: Some(x), ..off }, Some(Old { tree, changes: Some(&changes), void: false, rest: None })).boxes.len() - before
+    };
+    let css = "p:hover{padding:9px} li{counter-increment:list-item n} ol{counter-reset:n} ";
+    assert_eq!(made(css, list), made(css, ""));
+    assert_eq!(made(&format!("{css} li::before{{content:counter(n)}}"), list), made(css, ""));
+    // `counters()` shows the ones from outside, too.
+    assert!(made(&format!("{css} li::before{{content:counters(n,'.')}}"), list) > made(css, ""));
+    // Changes that do reach the numbers.
+    for css in ["#x:hover{counter-increment:n 3}", "#x:hover{counter-reset:list-item 5}", "body:hover{counter-reset:n 5}"] {
+        for more in ["", "ol{counter-reset:none}", "ol{display:contents}", "section{contain:style}"] {
+            let numbers = "li::before{content:counter(n) counters(n,'.')} li{counter-increment:n}";
+            hover(&format!("{css} {numbers} {more}"), &format!("<p id=x>one</p>{list}<ol><li>d<ul style='list-style:decimal'><li>e</ul></ol>"));
+        }
+    }
+}
