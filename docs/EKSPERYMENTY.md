@@ -3618,6 +3618,39 @@ Other glyphs mean a misspelled word: the front page of the BBC in Hindi opens no
 
 **gov.pl doesn't open, and it isn't us.** `curl`, `openssl` and Chrome get the same: the server takes the connection, says nothing for about 12 seconds and hangs up. The error page used to say that the site couldn't prove who it is. Now it says that the site closed the connection.
 
+## NN. What the engine learned about a script, kept for the next visit
+
+Our parser checks every function once, throws its body away and remembers where the function ends and which outer names it uses. When the function is called for the first time, it is read again, and the functions inside it are skipped. So most of the reading on a page is spent on functions that nobody calls. Now this table is kept on disk, and on the next visit the parser jumps over a function without looking at it.
+
+**What others do.** [V8](https://v8.dev/blog/code-caching-for-devs) keeps the bytecode of functions compiled by the time the script ends; the second visit makes it and the third uses it. [Firefox](https://blog.mozilla.org/javascript/2017/12/12/javascript-startup-bytecode-cache/) keeps bytecode too, together with the source. Bytecode is a program: when it is damaged, the engine runs something else than the page wrote. A table only says where to skip, is many times smaller, and works from the second visit on. [V8's preparser](https://v8.dev/blog/preparser) makes a similar table, but we found no sign that it is kept between visits.
+
+**Which functions ran, too.** The first idea was to compile those at once. It would bring nothing here: with a table a function that runs is read exactly once whenever it is compiled. The knowledge makes the table small instead. What sits inside a function that never ran is left out, because nobody will ask about it. If somebody does, that one function costs as much as on the first visit.
+
+**When it can't go wrong.** A table belongs to a hash of the whole script, of whether it is a module, and of the engine's own sources, so a new build never meets an old table. The file starts with a hash of the rest. The table is checked again while it is unpacked, and when the parser fails with one, it starts over without it. 40,000 tables damaged on purpose, past the hash: no panic.
+
+**On disk.** One file per site and embedding site, named by a hash, at most 1 MB, all of them at most 24 MB. It is written at least 5 s after the first script, once the page has loaded or after half a minute. Clearing history or site data removes it, and so does a server's `Clear-Site-Data: "cache"`. Without a folder nothing is kept, which is the place for private windows.
+
+| | first visit | second visit |
+|---|---:|---:|
+| reading 112 scripts, 10.2 MB, with nothing run | 1,243 M instructions | 80 M |
+
+Live pages, a new process each time, three pairs in turns on a busy computer, 14 s of watching, medians for the whole browser:
+
+| | YouTube, first | second | Flipkart, first | second | BBC, first | second |
+|---|---:|---:|---:|---:|---:|---:|
+| instructions | 17.0 G | 15.6 G | 36.8 G | 35.0 G | 22.9 G | 22.6 G |
+| processor time | 5.22 s | 4.91 s | 10.01 s | 9.53 s | 7.87 s | 7.84 s |
+| time in scripts | 1.47 s | 1.09 s | 1.64 s | 1.65 s | 0.76 s | 0.66 s |
+| first content | 304 ms | 291 ms | 154 ms | 173 ms | 186 ms | 198 ms |
+| memory (PSS) | 199 MB | 199 MB | 203 MB | 191 MB | 127 MB | 128 MB |
+| file on disk | | 300 kB | | 161 kB | | 83 kB |
+
+**What the first visit pays.** Making a table for one 615 kB script took 9 M instructions on top of 383 M in the bare engine, 2%. Hashing the script and writing the file come on top and were not measured apart.
+
+The first content does not come sooner: the differences are as large as those between single runs, and these pages show something before their big scripts run. Memory did not change either; Flipkart's 11 MB is not explained by tables, which are far smaller. The scripts themselves are still fetched again, because our HTTP cache lives in memory only.
+
+**Smaller tables.** Functions next to each other often use the same outer names. A name is now written once for all of them, unless a block around them declares it again. Finding that out costs 1% more instructions on the first reading (1,230 to 1,243 M). Deflate, already in the program for other uses, takes off another third.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
