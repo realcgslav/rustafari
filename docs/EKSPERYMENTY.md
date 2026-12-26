@@ -1400,7 +1400,7 @@ The first picture comes clearly sooner on GitHub and MDN. `load` is better only 
 
 ## 91. JavaScript: objects without an allocation, faster built-ins, JetStream 3, and what a JIT would bring
 
-Measured with other programs running, so instructions count more than times. Node is version 24.12; "no JIT" means `--jitless`, which is V8's interpreter alone. Before = `9b17a90`.
+Measured with other programs running, so instructions count more than times. Node is version 24.12; "no JIT" means `--jitless`, which is V8's interpreter alone. Before = `267e8b8`.
 
 | Microbenchmarks, `--profile pomiar` | before | after | V8, no JIT | V8 with JIT |
 |---|---:|---:|---:|---:|
@@ -1543,7 +1543,7 @@ Not built. V8 with and without its JIT shows how much there is to win; whether o
 
 ## 93. Smoothness: painting only what changed, scrolling that moves the finished picture, zooming that stays sharp, and settings
 
-Saved copies of Wikipedia ("Polska"), GitHub (rust-lang/rust) and BBC News, 1280×860, `--profile pomiar`, one computer shared with other work. Times moved by up to half between runs, so where a table has instructions, trust those. "Before" is commit c2340eb.
+Saved copies of Wikipedia ("Polska"), GitHub (rust-lang/rust) and BBC News, 1280×860, `--profile pomiar`, one computer shared with other work. Times moved by up to half between runs, so where a table has instructions, trust those. "Before" is commit b0b4dc0.
 
 **Hover.** The page keeps the last picture and the list of what was painted, and compares it with the new one. Rules are found by the kind of state they look at (`:hover`, `:active`, `:focus`, form values, `:target`), so moving the mouse never touches a rule with `:focus`. An underline that appears is written into the finished display list.
 
@@ -1585,7 +1585,7 @@ No frame had a missing picture. At 400 px a frame BBC used to miss some in about
 
 ## 94. JavaScript: the garbage collector in steps, so that scripts stop for 4 ms and not for 57
 
-`--profile pomiar`, one computer shared with other work (load 8 to 20). Pauses are therefore given in the thread's own CPU time, which the system counts in steps of about 1 ms. "Before" is `main` at e07bd08 for the two portals, Speedometer and the program size. The other numbers were taken earlier, on the code of section 92.
+`--profile pomiar`, one computer shared with other work (load 8 to 20). Pauses are therefore given in the thread's own CPU time, which the system counts in steps of about 1 ms. "Before" is `main` at cf3e1b3 for the two portals, Speedometer and the program size. The other numbers were taken earlier, on the code of section 92.
 
 **Needless work first.** Every function noted the names of all scopes around it for `eval` and the debugger, and marking walked the whole chain again for each of them. On a YouTube video's page that was 422 million visits in one collection, and pauses of up to 655 ms. A scope now keeps the number of the collection that marked it: at most 75 ms, and 71 → 42 billion instructions for the page.
 
@@ -1713,7 +1713,7 @@ A page used to be laid out whole whenever a size changed: Wikipedia ("Polska", a
 
 B stayed. 71% of its building time is matching selectors, so the rest is a matter of styles. The times were taken under load.
 
-**Against `main` (8e956f6), `--profile pomiar`, live pages, median of 3:**
+**Against `main` (2a34ec1), `--profile pomiar`, live pages, median of 3:**
 
 | | instructions, millions | peak memory, MB |
 |---|---:|---:|
@@ -1725,7 +1725,7 @@ B stayed. 71% of its building time is matching selectors, so the rest is a matte
 
 The specification is laid out 2 or 3 times depending on timing, and each row has only one or two runs. Memory at rest (PSS, median of 5): Wikipedia 112.9 → 108.3 MB, GitHub 107.4 → 106.9 MB.
 
-**The `load` event, release builds, median of 5 (range), ms.** "Before" is e07bd08. The computer was busy with other work (load average 10 to 17), so compare only within a row.
+**The `load` event, release builds, median of 5 (range), ms.** "Before" is cf3e1b3. The computer was busy with other work (load average 10 to 17), so compare only within a row.
 
 | | before | after | Chromium |
 |---|---:|---:|---:|
@@ -1762,7 +1762,7 @@ Only Wikipedia is clearly better. The other differences are smaller than the spr
 
 The aim was half the script time. It was **not reached**: 11% less on gazeta.pl, 17% less on wp.pl. The longest stop is 26% and 33% shorter.
 
-`--profile pomiar`, on a busy computer. Processor time of the thread, not the clock. Four runs of each program in turns against the live pages, averages; the consent dialog is hidden by a local script and nothing is accepted. "Before" is f356c41. "After" also holds what others merged since then. The pages and their ads differ from run to run, so the spread is large: on gazeta.pl the fourth run after was slower than the one before (9,543 against 8,604 ms).
+`--profile pomiar`, on a busy computer. Processor time of the thread, not the clock. Four runs of each program in turns against the live pages, averages; the consent dialog is hidden by a local script and nothing is accepted. "Before" is d3cd0e3. "After" also holds what others merged since then. The pages and their ads differ from run to run, so the spread is large: on gazeta.pl the fourth run after was slower than the one before (9,543 against 8,604 ms).
 
 | CPU, ms | gazeta.pl before | after | wp.pl before | after |
 |---|---:|---:|---:|---:|
@@ -2021,7 +2021,7 @@ Matching takes about 3 µs an element. Building the style took 60 to 70 µs, so 
 | gazeta.pl | 1871 → 857 | 258 → 142 | 100 → 26 |
 | Wikipedia ("Polska") | 2672 → 1702 | none | none |
 
-Styles alone, `pomiar` with counters, one run each: wp.pl 883 → 141 ms until `load` and 807 → 109 ms after it, gazeta.pl 570 → 236 ms and 56 → 14 ms. "Before" there is 3361f33, so it lacks the shared sets of variables that came from `main` in the meantime.
+Styles alone, `pomiar` with counters, one run each: wp.pl 883 → 141 ms until `load` and 807 → 109 ms after it, gazeta.pl 570 → 236 ms and 56 → 14 ms. "Before" there is 0424855, so it lacks the shared sets of variables that came from `main` in the meantime.
 
 **The aim, no restyle over 8 ms after a small change:** 1 of 62 on wp.pl was longer (58 ms, a sheet that registers new `@property` names) and 0 of 21 on gazeta.pl. The others took at most 5 ms.
 
@@ -2281,7 +2281,7 @@ What was still open here, hidden pages that don't know it and the old picture af
 
 ## 110. JavaScript: no single thing makes the collector stop scripts for long, and cheaper promises
 
-`--profile pomiar` on the shared computer, load 10 to 22, so stops are in the processor time of the thread. "Before" is `main` at 7b775d3.
+`--profile pomiar` on the shared computer, load 10 to 22, so stops are in the processor time of the thread. "Before" is `main` at 8012877.
 
 **The question.** Section 94 cut the collector's work into steps, but a step could not end inside one object. An array of millions of elements was read whole, and read again after every `push`.
 
@@ -2499,7 +2499,7 @@ The goal was no task over 500 ms on these three pages. **gazeta.pl misses it**: 
 
 `--profile pomiar`, a shared computer with a load of 6 to 10, processor time of the page's thread, the sampler switched on. Both builds ran in turns, three rounds. A load of more programs than cores makes these times longer than on a computer at rest. The release build was not measured. Consent dialogs were only hidden by a local script.
 
-| Two longest tasks, ms | before (7f127ee) | after |
+| Two longest tasks, ms | before (c80f240) | after |
 |---|---|---|
 | gazeta.pl | 2544 + 1102, 1743 + 806, 2562 + 1117 | 963 + 852, 700 + 675, 1052 + 913 |
 | wp.pl | 637 + 523, 469 + 455, 310 + 272 | 505 + 316, 392 + 260, 462 + 425 |
