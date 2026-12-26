@@ -724,15 +724,17 @@ impl Fonts {
             let end = spans.get(i + 1).map_or(text.len(), |s| s.0);
             let script = if *script == Script::Common { Script::Latin } else { *script };
             let size = advance_size(spec.size * face.tune.size);
-            let mut glyphs = Vec::with_capacity(end - start);
+            let mut glyphs = Vec::new();
             // Znak na boku ma środek na środku kolumny, więc jego linia bazowa leży obok.
             let aside = spec.stance != Stance::Along && !face.upright;
             let beside = if aside { face.metrics(spec.size).map_or(0.0, |m| (m.ascent - m.descent) / 2.0) } else { 0.0 };
             let column: &[(Tag, u16)] = if face.upright { &[(tag(b"vert"), 1), (tag(b"kern"), 0)] } else { &[] };
             let own = face.features.iter().chain(if face.capitals { &[] } else { spec.caps }).chain(spec.features).chain(column).copied();
-            let done = face.guard(|| {
+            let from = x;
+            let mut attempt = |script, shape: &mut ShapeContext| {
+                (x, glyphs) = (from, Vec::with_capacity(end - start));
                 let choice = own.clone().next().and_then(|_| Choice::new(face, own.clone()));
-                let mut shaper = sys.shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(ALWAYS.into_iter().chain(own.clone()).chain(choice.iter().flat_map(Choice::done))).build();
+                let mut shaper = shape.builder(face.font()).script(script).direction(if spec.rtl { Direction::RightToLeft } else { Direction::LeftToRight }).size(size).variations(face.variations(size)).features(ALWAYS.into_iter().chain(own.clone()).chain(choice.iter().flat_map(Choice::done))).build();
                 let map = face.font().charmap();
                 // Krój jest już wybrany, a selektor emoji tylko psułby ligatury, np. w `1️⃣`.
                 let chars = text[*start..end].char_indices().filter(|c| c.1 != '\u{FE0F}');
@@ -788,9 +790,13 @@ impl Fonts {
                         x += advance;
                     }
                 });
-            });
-            if done.is_none() {
-                sys.shape = ShapeContext::new();
+            };
+            // The library loses count in some words of Hindi and its relatives, with sound fonts too. Without the rules of
+            // the script such a word can still be read.
+            if ![script, Script::Latin].into_iter().any(|script| {
+                catch_unwind(AssertUnwindSafe(|| attempt(script, &mut sys.shape))).inspect_err(|_| sys.shape = ShapeContext::new()).is_ok()
+            }) {
+                face.broken.set(true);
                 return None;
             }
             if spec.rtl {

@@ -189,7 +189,10 @@ impl Page {
     /// Wykonuje `f` na środowisku skryptów. `None`, gdy strona go nie ma, wyłączyła je albo właśnie trwa zadanie.
     pub(crate) fn script<T>(&mut self, f: impl FnOnce(&Runtime) -> T) -> Option<T> {
         let run = self.runtime().filter(|r| !r.is_dead() && !r.is_busy())?;
-        self.motion.borrow_mut().catch_up(run.clock());
+        let late = self.motion.borrow_mut().catch_up(run.clock());
+        if late {
+            self.advance();
+        }
         Some(self.lend(|| f(&run)))
     }
 
@@ -1350,6 +1353,7 @@ impl Host for Stage {
             "marker" => Some(Pseudo::Marker),
             "placeholder" => Some(Pseudo::Placeholder),
             "backdrop" => Some(Pseudo::Backdrop),
+            "details-content" => Some(Pseudo::DetailsContent),
             "first-letter" => Some(Pseudo::FirstLetter),
             "first-line" => Some(Pseudo::FirstLine),
             "selection" => Some(Pseudo::Selection),
@@ -1671,6 +1675,9 @@ impl Host for Stage {
             let loader = l.loader.clone();
             p.push(&loader, Job::Image(url, consent));
         }
+    }
+    fn on_label(&self, n: NodeId) -> bool {
+        self.0.on_label(n)
     }
 
     fn follow(&mut self, link: NodeId) -> Option<Url> {

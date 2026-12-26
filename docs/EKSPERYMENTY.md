@@ -3581,6 +3581,43 @@ Time in scripts that Chromium itself reports, mean of two runs on a busy compute
 
 Two runs of the same page differed by up to 1.9 times, so the gains are rough. The costs from section 91 stand: 10 to 17 MB more in V8, `unsafe` that can't be avoided, a second way to get memory on Windows. The size of the program was not measured. Reading and compiling scripts takes 6 to 20% of the same pages, and a part of it could be saved on a second visit without any of those costs, so that comes first.
 
+## 141. Pages in other scripts, motion nobody sees, `<details>` and `white-space-trim`
+
+**Every Hindi news page crashed.** `swash`, the library that turns letters into glyphs, loses count when a syllable has a sign that goes above it from the front (reph), as in पार्टी (party) or शर्मा (Sharma). System fonts weren't guarded, so the whole page went down. Web fonts were, but one such word switched the font off for the whole page. Now such a word is shaped again without the rules of its script, and the page stays.
+
+How often the library is wrong without crashing was measured with a separate program: words from the front pages of the BBC in eleven languages, shaped by `swash` 0.2.11 and by HarfRust 0.3.2, a port of the HarfBuzz that Chrome uses.
+
+| language, font | words | look different | of them other glyphs | panics | ns a word: `swash` | HarfRust |
+|---|---|---|---|---|---|---|
+| Hindi, FreeSerif | 1359 | 1177 | 103 | 3 | 7619 | 9650 |
+| Bengali, Noto Serif | 1205 | 286 | 255 | 3 | 7323 | 8411 |
+| Gujarati, Noto Sans | 1527 | 77 | 64 | 2 | 10321 | 12228 |
+| Telugu, Noto Sans | 1617 | 545 | 390 | 0 | 9782 | 14928 |
+| Sinhala, Noto Serif | 1368 | 110 | 110 | 0 | 7520 | 10409 |
+| Burmese, Padauk | 924 | 872 | 614 | 0 | 5843 | 145687 |
+| Punjabi, FreeSerif | 1346 | 46 | 39 | 0 | 2867 | 3018 |
+| Thai, FreeSerif | 614 | 6 | 0 | 0 | 11277 | 8369 |
+| Tamil, Noto Sans | 1742 | 0 | 0 | 0 | 8171 | 8267 |
+| Amharic, FreeSerif | 1936 | 0 | 0 | 0 | 2105 | 1343 |
+| Arabic, the site's own | 1816 | 4 | 4 | 0 | 6183 | 3716 |
+| Arabic, FreeSerif | 1816 | 177 | 1 | 0 | 3730 | 2959 |
+
+Other glyphs mean a misspelled word: the front page of the BBC in Hindi opens now, but रिकॉर्ड (record) in its headline reads रिकॉडड. Where the glyphs are the same, they stand in other places: Hindi comes out about 4% too tight. The times are one run on a busy computer, with HarfRust's plan kept between words, as a browser would. Changing the shaper is the next step. It isn't clear yet why Burmese takes it so long.
+
+**Al Jazeera's front page was blank.** It fades its articles in and out with `animation-timeline: view()`. We don't have animations driven by scrolling: such an animation stands at its end, which was fine for fading in and hid everything as soon as a page faded out too. But `@supports` said that we have them. Now it says no, and pages show what they keep for such browsers.
+
+**A picture kept the width from its attributes.** `<img width=1470 height=1131 style="width:100%;height:auto">` holds a place before the file comes. When the file had the same proportions, the layout wasn't done again. But in a column that is as wide as its content the file's own width counts, so a story on haaretz.co.il had 78 pixels for its text and Chrome gave it 390. The layout already remembers which boxes were asked for the width of their content, and now only a picture in such a box has it done again, so the hundreds of others still cost nothing.
+
+**Motion that nobody can see doesn't wake the page.** The Guardian has two endless animations on a play button 4,250 pixels down the page. With the window at the top they cost 59 frames a second and 18 to 20% of a core, and now the page draws 6 to 7 frames and takes 2.2 to 2.4% (three pairs, old and new in turns, on a busy computer). An animation rests when none of the places it passes through, with a margin of 100 pixels, is in the window. It has to change only colours or the transform, it mustn't be a transition, and its events still come on time. Scripts that ask get the state of this moment. Firefox slows such animations down instead of stopping them.
+
+**`<details>`** has `::details-content`, one box for everything but the summary, which `content-visibility` hides. Without a `<summary>` there is a "Details" label that can be clicked. **`white-space-trim`** has all its values, with `discard-inner` of a block taking away whole lines only. One test stopped passing on the way, because it uses `white-space-collapse`, which we didn't have, and it had passed only since nothing was trimmed. That property works now, and so do `grid-row`, `grid-column` and `grid-area` in `getComputedStyle`, which used to be empty. In the ten folders of WPT that all this touches 24 more reference tests pass and none is lost. In the script tests of parsing for text and grid 73 more parts pass.
+
+**The zoom test** failed under load because the driver moved the clock before it handed over the movement of the fingers, and the window does it the other way round. With the order of the window it passed 24 times out of 24 with eight copies at once.
+
+**The plain dev build checks for overflow and is slow, and both showed something.** A flex container without items but with a line in its gaps counted to minus one. And a test of scrolling during a layout assumed how fast the layout is: without optimisation the reader got 1,313 pixels down and out of sight of what the test looks at.
+
+**gov.pl doesn't open, and it isn't us.** `curl`, `openssl` and Chrome get the same: the server takes the connection, says nothing for about 12 seconds and hangs up. The error page used to say that the site couldn't prove who it is. Now it says that the site closed the connection.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

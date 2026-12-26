@@ -717,19 +717,7 @@ impl Builder<'_> {
             }
         } else {
             let doc = self.doc;
-            for c in doc.flat_children(n).filter(|&c| !doc.is_folded(c)) {
-                if self.elements >= self.most {
-                    break;
-                }
-                match self.doc.data(c) {
-                    NodeData::Text(_) => {
-                        let id = self.text(Some(c), style, self.doc.text(c).unwrap());
-                        out.push(id);
-                    }
-                    NodeData::Element { .. } => self.child(c, Some(style), &mut out),
-                    _ => {}
-                }
-            }
+            if doc.is_html(n, "details") { self.folding(n, style, &mut out) } else { self.flow(doc.flat_children(n), style, style, &mut out) }
         }
         self.pseudo(n, Pseudo::After, style, &mut out);
         // Licznik działa u rodzeństwa i potomków, więc kończy się razem z listą dzieci.
@@ -742,6 +730,47 @@ impl Builder<'_> {
         }
         (self.item, self.grafts) = (item, grafts);
         out
+    }
+
+    /// The boxes of nodes inside an element with this style. `text` is the style of its bare text.
+    fn flow(&mut self, nodes: impl Iterator<Item = NodeId>, style: &Rc<Style>, text: &Rc<Style>, out: &mut Vec<Id>) {
+        for c in nodes {
+            if self.elements >= self.most {
+                break;
+            }
+            match self.doc.data(c) {
+                NodeData::Text(_) => {
+                    let id = self.text(Some(c), text, self.doc.text(c).unwrap());
+                    out.push(id);
+                }
+                NodeData::Element { .. } => self.child(c, Some(style), out),
+                _ => {}
+            }
+        }
+    }
+
+    /// `<details>`: its `<summary>`, or a label in its place, and one box with everything else, which `content-visibility` hides.
+    fn folding(&mut self, n: NodeId, style: &Rc<Style>, out: &mut Vec<Id>) {
+        let doc = self.doc;
+        if let Some(s) = doc.summary(n) {
+            self.child(s, Some(style), out);
+        } else {
+            let kind = if doc.attr(n, "open").is_some() { ListStyle::Open } else { ListStyle::Closed };
+            let label = Rc::new(Style { list_style_type: kind, list_inside: true, content: Some([].into()), ..Style::anonymous(style, Display::ListItem) });
+            let (marker, text, first) = (self.marker(n, &label, Pseudo::BeforeMarker), self.text(None, &label, "Details"), out.len());
+            self.container(None, self.placed(&label), vec![text], out);
+            self.mark(out[first], marker, &label);
+        }
+        let Some(inner) = self.cascade.pseudo(doc, n, Pseudo::DetailsContent, style, self.state).filter(|s| s.display != Display::None) else { return };
+        let inner = self.placed(&inner);
+        let mut kids = Vec::new();
+        if !inner.rare.contain.skip {
+            let item = self.item;
+            self.item = if inner.display == Display::Contents { item } else { lays_items(&inner) };
+            self.flow(doc.children(n).filter(|&c| doc.folder(c) == Some(n)), style, &inner, &mut kids);
+            self.item = item;
+        }
+        if inner.display == Display::Contents { out.extend(kids) } else { self.container(None, inner, kids, out) }
     }
 
     /// The boxes of an element inside another one.

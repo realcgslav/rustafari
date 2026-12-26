@@ -182,6 +182,8 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
 - scroll-driven animations
+- correct spelling of every word in Hindi, Bengali, Gujarati, Telugu, Sinhala and Burmese: the library that shapes the letters picks wrong glyphs in some words, from about 4% in Gujarati to two thirds in Burmese
+- dates and numbers of scripts in Korean, Japanese, Chinese, Hindi, Arabic, Hebrew, Thai and Portuguese come out in English form
 - filters, animations and `foreignObject` in SVG
 - HTTP/3
 - `palette-mix()` for colour fonts
