@@ -11,7 +11,7 @@ use crate::{
     values::Cur,
 };
 use rf_dom::{Document, FastMap, NodeId};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 /// Ruch strony, wspólny dla kaskady, silnika i skryptów.
 pub type Handle = Rc<RefCell<Motion>>;
@@ -178,6 +178,22 @@ impl Effect {
         Some(start + end / self.clock.rate).filter(|t| t.is_finite() && *t > now)
     }
 
+    /// When the page has to hear next about a motion that it doesn't show: at its start, its next repetition or its end.
+    fn turn(&self, now: f64) -> Option<f64> {
+        let start = self.clock.start.filter(|_| self.clock.hold.is_none())?;
+        if self.clock.rate <= 0.0 {
+            return self.next(now);
+        }
+        let m = self.moment(now);
+        let at = match m.phase {
+            Phase::Before => self.timing.delay,
+            Phase::Active => self.timing.end().min(self.timing.delay + (m.iteration + 1.0 - self.timing.start) * self.timing.duration),
+            _ => return None,
+        };
+        // As in `step`, rounding must not leave us just before that moment.
+        Some((start + at / self.clock.rate).max(now) + 0.01).filter(|t| t.is_finite())
+    }
+
     /// When the picture changes next, or `None` when it changes all the time. Between two equal keyframes nothing moves, and an
     /// easing made of steps only jumps, so a blinking caret wakes the processor a few times a second and not sixty.
     fn step(&self, t: f64) -> Option<f64> {
@@ -311,6 +327,8 @@ pub struct Motion {
     ended: Vec<(u32, Clock)>,
     /// Rośnie po każdej zmianie ze skryptu.
     pub version: u64,
+    /// What runs where nobody can see it. It stands still until its next event, a question of a script, or until it comes into view.
+    pub away: HashSet<Place>,
 }
 
 /// Sekundy ze stylu w milisekundach, bez szumu z zaokrągleń `f32`.
@@ -322,7 +340,15 @@ fn same(name: &str, a: &Style, b: &Style) -> bool {
     if name.starts_with("--") { a.var(name) == b.var(name) } else { a.same_value(name, b) }
 }
 
-/// Właściwości, których stan pośredni musi przejść przez kaskadę, bo zależą od nich inne wartości elementu.
+/// Properties that change only what is painted, in the place where it was.
+const INK: [&str; 16] = [
+    "opacity", "color", "background-color", "background-position", "background-position-x", "background-position-y", "background-size", "border-top-color", "border-right-color",
+    "border-bottom-color", "border-left-color", "outline-color", "text-decoration-color", "backdrop-filter", "clip-path", "visibility",
+];
+/// And those with which it gets elsewhere.
+const SHIFTS: [&str; 8] = ["transform", "translate", "rotate", "scale", "offset-distance", "filter", "box-shadow", "text-shadow"];
+
+/// Properties whose state in between has to go through the cascade, because other values of the element depend on them.
 fn textual(name: &str) -> bool {
     name.starts_with("--") || name == "font-size"
 }
@@ -357,12 +383,63 @@ impl Motion {
     }
 
     /// Między klatkami czas strony stoi, ale gdy nic się nie rusza, klatek nie ma i zadanie musi zastać czas bieżący.
-    pub fn catch_up(&mut self, clock: f64) {
+    /// Whether it has to be worked out what the motion that stands still looks like by now.
+    pub fn catch_up(&mut self, clock: f64) -> bool {
         const FRAME: f64 = 1000.0 / 60.0;
         let frames = ((clock - self.now) / FRAME).floor();
         if frames >= 1.0 && self.next().is_none_or(|t| t > clock) {
             self.now += frames * FRAME;
+            return !self.away.is_empty();
         }
+        false
+    }
+
+    /// Changes with every new style and every change made by a script.
+    pub fn era(&self) -> (u64, u32) {
+        (self.version, self.pass)
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = &Place> {
+        self.entries.iter().filter(|e| e.1.run.is_some() && e.1.base.is_some()).map(|e| e.0)
+    }
+
+    /// The looks that an element goes through while it moves, dense enough to tell where it gets to. `None`, when more than its
+    /// paint moves, or when too much moves at once.
+    pub fn looks(&mut self, place: &Place) -> Option<Vec<Rc<Style>>> {
+        let now = self.now;
+        let e = self.entries.get_mut(place)?;
+        let (base, run) = (e.base.clone()?, e.run.as_mut()?);
+        let mut movers = Vec::new();
+        for (i, f) in run.effects.iter().enumerate() {
+            let t = f.track.as_ref().filter(|_| !matches!(f.kind, Kind::Transition { .. }))?;
+            let has = |l: &[&str]| t.names.iter().filter(|n| l.contains(&&*n.0)).count();
+            if has(&INK) + has(&SHIFTS) < t.names.len() {
+                return None;
+            }
+            if has(&SHIFTS) > 0 {
+                movers.push(i);
+            }
+        }
+        // Each of two motions can be anywhere while the other one is at any point.
+        let steps = [0, 20, 10].get(movers.len()).copied()?;
+        let points = |f: &Effect| -> Vec<f64> {
+            let keys = f.track.iter().flat_map(|t| t.frames.iter().map(|f| f.offset));
+            // The very end of a repetition already belongs to the next one.
+            (0..=steps).map(|i| i as f64 / steps as f64).chain(keys).map(|p| f.timing.delay + f.timing.duration * p.min(1.0 - 1e-6)).collect()
+        };
+        let times: Vec<Vec<f64>> = movers.iter().map(|&i| points(&run.effects[i])).collect();
+        let kept: Vec<_> = run.effects.iter().map(|f| (f.clock, f.drawn)).collect();
+        let mut out = Vec::new();
+        for n in 0..times.iter().map(Vec::len).product() {
+            let mut n = n;
+            for (&i, t) in movers.iter().zip(&times) {
+                run.effects[i].clock = Clock { start: None, hold: Some(t[n % t.len()]), rate: 1.0, next: None, wait: Wait::No };
+                n /= t.len();
+            }
+            out.push(sample(&mut run.effects, &base, now));
+        }
+        run.effects.iter_mut().zip(kept).for_each(|(f, k)| (f.clock, f.drawn) = k);
+        Some(out)
     }
 
     /// Zaczyna przeliczanie stylów. Przy całej stronie mogły się zmienić także jednostki i arkusze, od których zależą klatki.
@@ -755,8 +832,12 @@ impl Motion {
 
     /// Kiedy obraz strony najwcześniej zmieni się od samego upływu czasu.
     pub fn next(&self) -> Option<f64> {
-        let all = self.entries.values().filter_map(|e| Some((e.base.is_some(), e.run.as_ref()?)));
-        let one = |(seen, f): (bool, &Effect)| if seen || f.clock.wait != Wait::No { f.next(self.now) } else { f.over(self.now) };
+        let all = self.entries.iter().filter_map(|(p, e)| Some(((e.base.is_some(), self.away.contains(p)), e.run.as_ref()?)));
+        let one = |((shown, away), f): ((bool, bool), &Effect)| match f.clock.wait {
+            Wait::No if away && self.listen => f.turn(self.now),
+            Wait::No if away || !shown => f.over(self.now),
+            _ => f.next(self.now),
+        };
         all.flat_map(|(seen, r)| r.effects.iter().map(move |f| (seen, f))).filter_map(one).min_by(f64::total_cmp)
     }
 
