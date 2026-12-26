@@ -3272,6 +3272,18 @@ Wall time wasn't fit for judging this: under the same load the medians of one pr
 
 **Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
 
+## NN. Menus under the right button
+
+A page now hears the right button: `pointerdown`, `mousedown` and `contextmenu`, and when it stops the last one, our menu stays away and the page gets `mouseup` and `auxclick` as well. While the button is down, `buttons` is 2, which maps that turn under the right button need. The middle button used to be reported as the left one there.
+
+- **Shift and the right button** always open our menu, as in Firefox. In Chrome a page can take the menu away for good.
+- Chrome opens the menu on the press and then doesn't tell the page about the release. We do the same, so a page doesn't get events that no other browser sends.
+- The menu is about what lies under the mouse in the page or in a frame of another site. The old code asked for the link that was lit up, so it knew nothing when the keyboard asked.
+- A picture that a script made (`blob:`) can be saved: its bytes come from the page the moment the menu opens. A picture from the network is asked for again, with the page as its sender.
+- What is selected stays only when the button was pressed on it. Before, "Copy" and "Search for" about words elsewhere on the page came up under a link.
+
+**Order.** [Split menus (Sears and Shneiderman, 1994)](https://drum.lib.umd.edu/handle/1903/386) cut the time in the field by 17 to 58 %, because the frequent items stood on top. [A later comparison (Findlater and McGrenere, 2004)](https://www.cs.ubc.ca/labs/edapt/papers/findlater2004.pdf) found that a menu which rearranges itself by use is slower than one that stays put. So what was pointed at comes first, and nothing ever moves by itself.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

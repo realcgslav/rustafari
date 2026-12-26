@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod daily;
+
 const PAGE: &str = include_str!("../testy/formularz.html");
 const SCRIPTS: &str = include_str!("../testy/skrypty.html");
 

@@ -77,6 +77,11 @@ impl Order {
         Order { at, texts }
     }
 
+    /// Whether the place `a` stands before `b`.
+    pub fn comes_first(&self, a: Spot, b: Spot) -> bool {
+        (self.at.get(&a.0), a.1) <= (self.at.get(&b.0), b.1)
+    }
+
     pub fn pieces(&self, page: &Page, tree: &Tree, [a, b]: [Spot; 2]) -> Vec<(NodeId, Piece)> {
         // The first node behind a place between the children of an element.
         let behind = |(n, i): Spot| {
