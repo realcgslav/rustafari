@@ -3296,7 +3296,7 @@ On a computer that is busier still, so that the window itself gets only 45 to 55
 
 **A decoder that fell behind showed 5 pictures a second.** It decoded nearly all of them and threw them away unpainted, although painting is a fifth of the work. Now everything up to 45 ms late is painted, and after that 30 pictures a second.
 
-**The first picture.** After `play()` a film that is ready shows its next picture in 9 to 18 ms, and that picture is due after 17. The 52 ms of the last comparison were a film whose decoder was not running. Two such cases:
+**The first picture.** After `play()` a film that is ready shows its next picture in 7 to 18 ms, and that picture is due after 17. The 52 ms of the last comparison were a film whose decoder was not running. Two such cases:
 
 | ms, busy computer | Rustafari | Chrome | Firefox |
 |---|---|---|---|
