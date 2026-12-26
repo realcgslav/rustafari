@@ -1344,6 +1344,7 @@ impl Host for Stage {
             "marker" => Some(Pseudo::Marker),
             "placeholder" => Some(Pseudo::Placeholder),
             "backdrop" => Some(Pseudo::Backdrop),
+            "details-content" => Some(Pseudo::DetailsContent),
             "first-letter" => Some(Pseudo::FirstLetter),
             "first-line" => Some(Pseudo::FirstLine),
             "selection" => Some(Pseudo::Selection),
@@ -1665,6 +1666,9 @@ impl Host for Stage {
             let loader = l.loader.clone();
             p.push(&loader, Job::Image(url, consent));
         }
+    }
+    fn on_label(&self, n: NodeId) -> bool {
+        self.0.on_label(n)
     }
 
     fn follow(&mut self, link: NodeId) -> Option<Url> {

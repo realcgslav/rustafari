@@ -330,6 +330,7 @@ impl Layout<'_> {
             Piece(Piece, (bool, Gap), &'static str),
         }
         let mut text = String::new();
+        let spared = self.spared(id);
         let mut events: Vec<Ev> = Vec::new();
         // Czy trzeba szukać fragmentów o różnych kierunkach.
         let container = &self.tree.boxes[id].style;
@@ -368,6 +369,7 @@ impl Layout<'_> {
             match &b.kind {
                 Kind::Text(t) => {
                     let start = text.len();
+                    let t = spared.get(&c).map_or(&**t, |&(from, to)| t.get(from..to.max(from)).unwrap_or_default());
                     self.collect_text(t, &b.style, &mut text, &mut after_space);
                     if text.len() > start {
                         noted |= b.style.rare.emphasis != Emphasis::None;

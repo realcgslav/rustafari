@@ -126,7 +126,7 @@ pub struct Known {
     parent: Rc<Style>,
     style: Rc<Style>,
     /// Pseudoelementy bez reguł albo bez treści, czyli takie, których nie widać.
-    without: u16,
+    without: u32,
     needs: Needs,
     /// The rules that fit the element. They hold until something about the element or the sheets changes, so a new colour
     /// of `<body>` doesn't match all selectors again. `None` when they depend on the parent's style as well.
@@ -974,7 +974,9 @@ impl Cascade {
 
     /// Styl elementu. Rodzic korzenia dokumentu to `None`.
     pub fn style(&mut self, doc: &Document, n: NodeId, parent: Option<&Rc<Style>>, state: &State) -> Rc<Style> {
-        let style = self.compute(doc, n, None, parent, state).unwrap_or_else(|| self.root.clone());
+        // The content of `<details>` inherits through its `::details-content`.
+        let inner = parent.and_then(|p| self.pseudo(doc, doc.folder(n)?, Pseudo::DetailsContent, p, state));
+        let style = self.compute(doc, n, None, inner.as_ref().or(parent), state).unwrap_or_else(|| self.root.clone());
         if parent.is_none() {
             self.top = style.clone();
         }
@@ -1075,7 +1077,7 @@ impl Cascade {
     }
 
     /// Pseudoelement nie ma reguł albo treści, więc nie powstanie z niego pudełko.
-    fn lacks(&mut self, n: NodeId, own: &Style, bit: u16) {
+    fn lacks(&mut self, n: NodeId, own: &Style, bit: u32) {
         if let Some(k) = self.known.as_mut().and_then(|k| k.get_mut(&n)).filter(|k| Rc::ptr_eq(&k.style.vars, &own.vars)) {
             k.without |= bit;
         }

@@ -576,6 +576,10 @@ pub fn supports(src: &str) -> bool {
 
 /// Czy silnik rozumie właściwość z taką wartością. Tej z `var()` nie da się sprawdzić przed użyciem.
 pub fn accepts(name: &str, value: &str) -> bool {
+    // Animations driven by scrolling stand still, and a page that hears "yes" hides what they should show.
+    if name.eq_ignore_ascii_case("animation-timeline") && value.contains('(') {
+        return false;
+    }
     let cx = Context { units: UNITS, parent: &Style::default(), step: None };
     name.starts_with("--") && name.len() > 2 || has_var(value) || style::apply(&mut Style::default(), name, value, &cx).is_some()
 }

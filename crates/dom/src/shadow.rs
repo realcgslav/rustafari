@@ -76,11 +76,19 @@ impl Document {
         self.attr(slot, "name").unwrap_or_default()
     }
 
-    /// Whether a closed `<details>` hides `n`, which is its child other than the first `<summary>`. Not a matter of style:
-    /// it hides bare text too, and no `display` of the page can bring the content back.
+    /// The `<summary>` that opens and closes a `<details>`.
+    pub fn summary(&self, details: NodeId) -> Option<NodeId> {
+        self.children(details).find(|&c| self.is_html(c, "summary"))
+    }
+
+    /// The `<details>` that shows `n` in its `::details-content`: all its children are there but the first `<summary>`.
+    pub fn folder(&self, n: NodeId) -> Option<NodeId> {
+        self.parent(n).filter(|&p| self.is_html(p, "details") && self.summary(p) != Some(n))
+    }
+
+    /// Whether `n` is in a closed `<details>`. The page can still show it with `content-visibility`.
     pub fn is_folded(&self, n: NodeId) -> bool {
-        self.parent(n).filter(|&p| self.is_html(p, "details") && self.attr(p, "open").is_none())
-            .is_some_and(|p| self.children(p).find(|&c| self.is_html(c, "summary")) != Some(n))
+        self.folder(n).is_some_and(|d| self.attr(d, "open").is_none())
     }
 
     /// Dzieci w spłaszczonym drzewie: gospodarz pokazuje swój cień, a slot treść, którą dostał.
