@@ -9,6 +9,7 @@
 //! the stack, that value moves to its own register first. At every place where paths meet, values are in their own registers.
 
 use crate::code::{Catch, Code, FuncCode, Op, slow};
+use crate::exec::Instr;
 use crate::module::Module;
 use crate::simd;
 use crate::types::*;
@@ -79,7 +80,7 @@ enum Test {
 #[derive(Clone, Copy)]
 enum Operand {
     Reg(u16),
-    Imm(i16),
+    Imm(i32),
 }
 const EQ: u8 = 0;
 const NE: u8 = 1;
@@ -128,10 +129,10 @@ impl Test {
         match self {
             Test::Int { wide, kind, b, c } => {
                 let (table, c) = match (c, wide) {
-                    (Operand::Reg(c), false) => ([Eq32, Ne32, LtS32, LtU32, LeS32, LeU32], c),
-                    (Operand::Reg(c), true) => ([Eq64, Ne64, LtS64, LtU64, LeS64, LeU64], c),
-                    (Operand::Imm(c), false) => ([EqI32, NeI32, LtSI32, LtUI32, GtSI32, GtUI32], c as u16),
-                    (Operand::Imm(c), true) => ([EqI64, NeI64, LtSI64, LtUI64, GtSI64, GtUI64], c as u16),
+                    (Operand::Reg(c), false) => ([Eq32, Ne32, LtS32, LtU32, LeS32, LeU32], c as u32),
+                    (Operand::Reg(c), true) => ([Eq64, Ne64, LtS64, LtU64, LeS64, LeU64], c as u32),
+                    (Operand::Imm(c), false) => ([EqI32, NeI32, LtSI32, LtUI32, GtSI32, GtUI32], c as u32),
+                    (Operand::Imm(c), true) => ([EqI64, NeI64, LtSI64, LtUI64, GtSI64, GtUI64], c as u32),
                 };
                 Op::new(table[kind as usize], dst, b, c)
             }
@@ -152,11 +153,16 @@ impl Test {
                     (Operand::Imm(c), false) => ([BrEqI32, BrNeI32, BrLtSI32, BrLtUI32, BrGtSI32, BrGtUI32], c as u16),
                     (Operand::Imm(c), true) => ([BrEqI64, BrNeI64, BrLtSI64, BrLtUI64, BrGtSI64, BrGtUI64], c as u16),
                 };
-                Op::new(table[kind as usize], b, c, 0)
+                Op::new(table[kind as usize], b, c, 0u32)
             }
             Test::Float { wide, kind, not, b, c } => {
-                let table = if wide { [BrEqF64, BrLtF64, BrLeF64] } else { [BrEqF32, BrLtF32, BrLeF32] };
-                Op::new(table[kind as usize], b, c, 0).with(not as u8)
+                let table = match (wide, not) {
+                    (false, false) => [BrEqF32, BrLtF32, BrLeF32],
+                    (false, true) => [BrNotEqF32, BrNotLtF32, BrNotLeF32],
+                    (true, false) => [BrEqF64, BrLtF64, BrLeF64],
+                    (true, true) => [BrNotEqF64, BrNotLtF64, BrNotLeF64],
+                };
+                Op::new(table[kind as usize], b, c, 0u32)
             }
         }
     }
@@ -191,11 +197,9 @@ struct Walk<'m, const WRITE: bool> {
     last: Option<Last>,
     /// No value below this height is a local variable.
     settled: usize,
-    /// Jumps lead further than 16 bits can say.
-    far: bool,
     /// The highest register used.
     highest: u32,
-    /// Something didn't fit: the function has too many registers, or `far` was needed.
+    /// The function has more registers than 16 bits can name.
     too_big: bool,
 }
 
@@ -209,16 +213,9 @@ pub(crate) fn check(m: &Module, f: u32, room: &mut Room) -> Res<()> {
 
 /// The code of a function that has been checked. `None`: it needs more registers than an operation can name.
 pub(crate) fn translate(m: &Module, f: u32) -> Option<FuncCode> {
-    let long = m.funcs[f as usize].body().len() > 100_000;
-    for far in [long, true] {
-        let mut w = Walk::<true>::new(m, f, &mut Room::default());
-        w.far = far;
-        w.run(f).ok()?;
-        if !w.too_big {
-            return Some(FuncCode { ops: w.ops.into(), regs: w.highest + 2, catches: w.catches.into() });
-        }
-    }
-    None
+    let mut w = Walk::<true>::new(m, f, &mut Room::default());
+    w.run(f).ok()?;
+    (!w.too_big).then(|| FuncCode { ops: w.ops.iter().map(Instr::new).collect(), regs: w.highest + 2, catches: w.catches.into() })
 }
 
 const I32: ValType = ValType::I32;
@@ -290,26 +287,18 @@ fn access(op: u8) -> (ValType, u32, Code) {
     }
 }
 
-/// The same access with an offset of 32 bits.
-fn far(code: Code) -> Code {
-    use Code::*;
+/// The same store of a constant.
+fn constant_store(code: Code) -> Code {
     match code {
-        Load8S => FarLoad8S,
-        Load8U => FarLoad8U,
-        Load16S => FarLoad16S,
-        Load16U => FarLoad16U,
-        Load32S => FarLoad32S,
-        Load32U => FarLoad32U,
-        Load64 => FarLoad64,
-        Store8 => FarStore8,
-        Store16 => FarStore16,
-        Store32 => FarStore32,
-        _ => FarStore64,
+        Code::Store8 => Code::Store8I,
+        Code::Store16 => Code::Store16I,
+        Code::Store32 => Code::Store32I,
+        _ => Code::Store64I,
     }
 }
 
-/// A constant of 16 bits in place of the register, if the value fits.
-fn small(wide: bool, c: u64) -> Option<i16> {
+/// A constant of 32 bits with the same value, if there is one.
+fn small(wide: bool, c: u64) -> Option<i32> {
     let v = if wide { c as i64 } else { c as i32 as i64 };
     v.try_into().ok()
 }
@@ -329,7 +318,6 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             catches: Vec::new(),
             last: None,
             settled: 0,
-            far: false,
             highest: 0,
             too_big: false,
         }
@@ -366,13 +354,15 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 self.too_big = true;
                 return Ok(());
             }
-            if slot > params {
-                self.op(Op::new(Code::Zero, params as u16, (slot - params) as u16, 0));
+            match slot - params {
+                0 => {}
+                1 => self.op(Op::new(Code::Const, params as u16, 0, 0u32)),
+                n => self.op(Op::new(Code::Zero, params as u16, n as u16, 0u32)),
             }
             // References begin as null, which isn't zero.
             for (i, t) in self.locals.iter().enumerate().skip(ty.params.len()) {
                 if t.is_ref() {
-                    self.ops.push(Op::wide(Code::Const, self.places[i], u32::MAX));
+                    self.ops.push(Op::new(Code::Const, self.places[i], 0, u32::MAX));
                 }
             }
         }
@@ -424,7 +414,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         slot as u16
     }
     fn write_const(&mut self, dst: u16, c: u64) {
-        self.op(if c as i64 == c as i32 as i64 { Op::wide(Code::Const, dst, c as u32) } else { Op::wide(Code::Const64, dst, c as u32) });
+        self.op(if c as i64 == c as i32 as i64 { Op::new(Code::Const, dst, 0, c as u32) } else { Op::new(Code::Const64, dst, 0, c as u32) });
         if c as i64 != c as i32 as i64 {
             self.op(Op::data((c >> 32) as u32));
         }
@@ -455,10 +445,10 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             Loc::Own if v.slot == dst as u32 => {}
             Loc::Own => {
                 let src = self.name(v.slot);
-                self.op(Op::new(code, dst, src, 0));
+                self.op(Op::new(code, dst, src, 0u32));
             }
             Loc::Local(l) if l == dst => {}
-            Loc::Local(l) => self.op(Op::new(code, dst, l, 0)),
+            Loc::Local(l) => self.op(Op::new(code, dst, l, 0u32)),
             Loc::Const(c) => self.write_const(dst, c),
         }
     }
@@ -527,28 +517,29 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         self.last = None;
     }
     fn aim(&mut self, jump: u32, target: u32) {
-        let op = &mut self.ops[jump as usize];
-        if matches!(op.code, Code::Br | Code::BrIf | Code::BrUnless) {
-            *op = Op::wide(op.code, op.a, target);
-        } else {
-            op.c = target as u16;
-            self.too_big |= target > u16::MAX as u32;
-        }
+        self.ops[jump as usize].c = target;
     }
     /// A jump taken when the value is (`yes`) or isn't something else than zero. The caller gives it a target.
     fn jump_if(&mut self, v: Val, yes: bool) -> u32 {
         if !WRITE || !self.live {
             return 0;
         }
-        if self.far {
-            // Two operations, because a jump that compares has room only for near targets.
-            let a = self.reg(v);
-            self.op(Op::wide(if yes { Code::BrIf } else { Code::BrUnless }, a, 0));
-            return self.here() - 1;
-        }
         let test = match self.last {
             Some(Last { at, test: Some(t) }) if self.is_fresh(v) => (if yes { Some(t) } else { t.negated() }).inspect(|_| self.ops.truncate(at)),
             _ => None,
+        };
+        let test = match test {
+            // A jump has room for only 16 bits of the constant. Registers above the condition are free.
+            Some(Test::Int { wide, kind, b, c: Operand::Imm(c) }) if i16::try_from(c).is_err() => {
+                let r = self.name(v.slot + 1);
+                self.write_const(r, c as i64 as u64);
+                match kind {
+                    GTS => Some(Test::Int { wide, kind: LTS, b: r, c: Operand::Reg(b) }),
+                    GTU => Some(Test::Int { wide, kind: LTU, b: r, c: Operand::Reg(b) }),
+                    _ => Some(Test::Int { wide, kind, b, c: Operand::Reg(r) }),
+                }
+            }
+            t => t,
         };
         let test = test.unwrap_or_else(|| {
             let b = self.reg(v);
@@ -592,7 +583,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             at += v.slots();
         }
         let jump = self.here();
-        self.op(Op::wide(Code::Br, 0, 0));
+        self.op(Op::new(Code::Br, 0, 0, 0u32));
         self.connect(i, jump);
     }
     /// Gives a jump its target, now or when the block ends.
@@ -615,14 +606,14 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         }
         let from = self.vals.len() - n;
         match self.vals[from..] {
-            [] => self.op(Op::new(Code::Ret, 0, 0, 0)),
+            [] => self.op(Op::new(Code::Ret, 0, 0, 0u32)),
             [v] if v.slots() == 1 => {
                 let r = self.reg(v);
-                self.op(Op::new(Code::Ret1, r, 0, 0));
+                self.op(Op::new(Code::Ret1, r, 0, 0u32));
             }
             _ => {
                 let (a, b) = self.gather(from);
-                self.op(Op::new(Code::RetN, a, b, 0));
+                self.op(Op::new(Code::RetN, a, b, 0u32));
             }
         }
     }
@@ -838,7 +829,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         let end = self.here();
         self.live = falls;
         let over = self.here();
-        self.op(Op::wide(Code::Br, 0, 0));
+        self.op(Op::new(Code::Br, 0, 0, 0u32));
         self.live = true;
         let height = self.vals.len();
         for &(tag, depth, with_ref) in &f.catches {
@@ -869,7 +860,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
     fn step(&mut self, op: u8) -> Res<()> {
         match op {
             0x00 => {
-                self.op(Op::new(Code::Unreachable, 0, 0, 0));
+                self.op(Op::new(Code::Unreachable, 0, 0, 0u32));
                 self.unreachable();
             }
             0x01 => {}
@@ -926,7 +917,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 self.top(p)?;
                 self.prepare(p.len());
                 // A place that belongs to the outer block only, for `delegate`.
-                self.op(Op::wide(Code::Br, 0, self.here() + 1));
+                self.op(Op::new(Code::Br, 0, 0, self.here() + 1));
                 self.enter(Kind::Try, p, r)?;
             }
             0x07 | 0x19 => {
@@ -992,7 +983,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 let from = self.vals.len() - ty.params.len();
                 let (a, _) = self.gather(from);
                 self.pop_all(&ty.params)?;
-                self.op(Op::wide(if (f as usize) < self.m.func_imports { Code::CallImport } else { Code::Call }, a, f));
+                self.op(Op::new(if (f as usize) < self.m.func_imports { Code::CallImport } else { Code::Call }, a, 0, f));
                 self.push_all(&ty.results);
             }
             0x11 | 0x13 => {
@@ -1013,8 +1004,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                     return Ok(self.unreachable());
                 }
                 if table == 0 {
-                    self.op(Op::new(Code::CallIndirect, a, b, 0));
-                    self.op(Op::data(t));
+                    self.op(Op::new(Code::CallIndirect, a, b, t));
                 } else {
                     self.slow(slow::CALL_INDIRECT, [a, b, 0], t, table);
                 }
@@ -1031,8 +1021,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 if (f as usize) < self.m.func_imports {
                     self.slow(slow::TAIL_IMPORT, [a, 0, n], f, 0);
                 } else {
-                    self.op(Op::new(Code::TailCall, a, n, 0));
-                    self.op(Op::data(f));
+                    self.op(Op::new(Code::TailCall, a, n, f));
                 }
                 self.unreachable();
             }
@@ -1069,7 +1058,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                     self.slow(slow::GLOBAL_GET2, [a, 0, 0], i, 0);
                     self.push(V128);
                 } else {
-                    self.result(g.ty, Op::wide(Code::GlobalGet, 0, i));
+                    self.result(g.ty, Op::new(Code::GlobalGet, 0, 0, i));
                 }
             }
             0x24 => {
@@ -1082,7 +1071,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 if g.ty == V128 {
                     self.slow(slow::GLOBAL_SET2, [a, 0, 0], i, 0);
                 } else {
-                    self.op(Op::wide(Code::GlobalSet, a, i));
+                    self.op(Op::new(Code::GlobalSet, a, 0, i));
                 }
             }
             0x25 => {
@@ -1104,27 +1093,25 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 if op < 0x36 {
                     let addr = self.pop(I32)?;
                     let b = self.reg(addr);
-                    if let Ok(c) = u16::try_from(offset) {
-                        self.result(ty, Op::new(code, 0, b, c));
-                    } else {
-                        self.result(ty, Op::new(far(code), 0, b, 0));
-                        self.trail(offset);
-                    }
+                    self.result(ty, Op::new(code, 0, b, offset));
                 } else {
                     let v = self.pop(ty)?;
                     let addr = self.pop(I32)?;
-                    let (b, a) = (self.reg(addr), self.reg(v));
-                    if let Ok(c) = u16::try_from(offset) {
-                        self.op(Op::new(code, a, b, c));
+                    let b = self.reg(addr);
+                    let wide = matches!(ty, I64 | F64);
+                    if let Loc::Const(c) = v.loc
+                        && let Some(c) = small(wide, c).and_then(|c| i16::try_from(c).ok())
+                    {
+                        self.op(Op::new(constant_store(code), c as u16, b, offset));
                     } else {
-                        self.op(Op::new(far(code), a, b, 0));
-                        self.op(Op::data(offset));
+                        let a = self.reg(v);
+                        self.op(Op::new(code, a, b, offset));
                     }
                 }
             }
             0x3F => {
                 self.memory()?;
-                self.result(I32, Op::new(Code::MemSize, 0, 0, 0));
+                self.result(I32, Op::new(Code::MemSize, 0, 0, 0u32));
             }
             0x40 => {
                 self.memory()?;
@@ -1312,7 +1299,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             0xC1 | 0xC3 => Ext16S,
             _ => Num1,
         };
-        self.result(to, Op::new(code, 0, b, 0).with(if code == Num1 { op } else { 0 }));
+        self.result(to, Op::new(code, 0, b, 0u32).with(if code == Num1 { op } else { 0 }));
     }
 
     fn binary(&mut self, op: u8, to: ValType, mut l: Val, mut r: Val) {
@@ -1342,20 +1329,20 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         }
         if let Loc::Const(c) = r.loc {
             let bits = if wide { 63 } else { 31 };
-            let shift = (c & bits) as u16;
+            let shift = (c & bits) as u32;
             let fits = small(wide, c);
             let with = match num {
-                0x6A => fits.map(|c| (AddI, c as u16)),
-                0x6B => fits.and_then(i16::checked_neg).map(|c| (AddI, c as u16)),
-                0x6C => fits.map(|c| (MulI, c as u16)),
-                0x71 => fits.map(|c| (AndI, c as u16)),
-                0x72 => fits.map(|c| (OrI, c as u16)),
-                0x73 => fits.map(|c| (XorI, c as u16)),
+                0x6A => fits.map(|c| (AddI, c as u32)),
+                0x6B => fits.and_then(i32::checked_neg).map(|c| (AddI, c as u32)),
+                0x6C => fits.map(|c| (MulI, c as u32)),
+                0x71 => fits.map(|c| (AndI, c as u32)),
+                0x72 => fits.map(|c| (OrI, c as u32)),
+                0x73 => fits.map(|c| (XorI, c as u32)),
                 0x74 => Some((if wide { Shl64I } else { Shl32I }, shift)),
                 0x75 => Some((if wide { ShrS64I } else { ShrS32I }, shift)),
                 0x76 => Some((if wide { ShrU64I } else { ShrU32I }, shift)),
                 0x77 => Some((if wide { Rotl64I } else { Rotl32I }, shift)),
-                0x78 => Some((if wide { Rotl64I } else { Rotl32I }, shift.wrapping_neg() & bits as u16)),
+                0x78 => Some((if wide { Rotl64I } else { Rotl32I }, shift.wrapping_neg() & bits as u32)),
                 _ => None,
             };
             if let Some((code, c)) = with {
@@ -1440,8 +1427,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         let (b, c, d) = (self.reg(l), self.reg(r), self.reg(cond));
         match ty {
             Some(t) => {
-                self.result(t, Op::new(if t == V128 { Code::Select2 } else { Code::Select }, 0, b, c));
-                self.trail(d as u32);
+                self.result(t, Op::new(if t == V128 { Code::Select2 } else { Code::Select }, 0, b, c as u32 | (d as u32) << 16));
             }
             None => {
                 self.push_loc(None, Loc::Own);
@@ -1492,10 +1478,10 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         if WRITE && self.live {
             let a = self.reg(index);
             // The table comes after the values have been moved, and the ways that need more than a jump behind it.
-            self.op(Op::wide(Code::BrTable, a, n));
+            self.op(Op::new(Code::BrTable, a, 0, n));
             let table = self.here();
             for _ in &targets {
-                self.op(Op::wide(Code::Br, 0, 0));
+                self.op(Op::new(Code::Br, 0, 0, 0u32));
             }
             let mut done: Vec<(u32, u32)> = Vec::new();
             for (k, &t) in targets.iter().enumerate() {
@@ -1555,7 +1541,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         if WRITE && self.live {
             self.place_results(results.len());
             let jump = self.here();
-            self.op(Op::wide(Code::Br, 0, 0));
+            self.op(Op::new(Code::Br, 0, 0, 0u32));
             self.frame().exits.push(jump);
         }
         self.vals.truncate(height);
@@ -1640,7 +1626,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 let of = if sub & 2 == 0 { F32 } else { F64 };
                 let v = self.pop(of)?;
                 let b = self.reg(v);
-                self.result(if sub < 4 { I32 } else { I64 }, Op::new(Code::Num1, 0, b, 0).with(sub as u8));
+                self.result(if sub < 4 { I32 } else { I64 }, Op::new(Code::Num1, 0, b, 0u32).with(sub as u8));
             }
             8 => {
                 let seg = self.data_segment()?;

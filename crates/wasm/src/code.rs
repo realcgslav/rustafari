@@ -1,40 +1,32 @@
-//! The code that the interpreter runs: operations of 8 bytes on registers.
+//! The operations of the interpreter, as the translator writes them. They work on registers.
 //!
 //! Every function sees its own window of registers: first the parameters, then the other local variables, then the
 //! places of the operand stack. A register has 64 bits. **The upper half of a register with an `i32` or `f32` is
 //! undefined**, so `i32.wrap_i64` and the reinterpreting operations cost nothing, and many operations serve both widths.
 
+use crate::exec::Instr;
+
 /// One operation. What the fields mean depends on the code; usually `a` is the register of the result.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(C, align(8))]
 pub(crate) struct Op {
     pub code: Code,
-    /// The number of an operation in a group of rare ones.
+    /// The number of an operation in a group of rare ones. It lies in the upper half of `c`.
     pub x: u8,
     pub a: u16,
     pub b: u16,
-    pub c: u16,
+    pub c: u32,
 }
-const _: () = assert!(size_of::<Op>() == 8);
 
 impl Op {
-    pub const fn new(code: Code, a: u16, b: u16, c: u16) -> Op {
-        Op { code, x: 0, a, b, c }
-    }
-    /// An operation with a register and 32 bits.
-    pub const fn wide(code: Code, a: u16, imm: u32) -> Op {
-        Op { code, x: 0, a, b: imm as u16, c: (imm >> 16) as u16 }
+    pub fn new(code: Code, a: u16, b: u16, c: impl Into<u32>) -> Op {
+        Op { code, x: 0, a, b, c: c.into() }
     }
     /// A word that only carries 32 bits for the operation before it.
-    pub const fn data(imm: u32) -> Op {
-        Op::wide(Code::Data, 0, imm)
+    pub fn data(imm: u32) -> Op {
+        Op::new(Code::Data, 0, 0, imm)
     }
-    pub const fn with(self, x: u8) -> Op {
+    pub fn with(self, x: u8) -> Op {
         Op { x, ..self }
-    }
-    #[inline(always)]
-    pub fn imm(self) -> u32 {
-        self.b as u32 | (self.c as u32) << 16
     }
 }
 
@@ -44,24 +36,21 @@ pub(crate) enum Code {
     /// Never run: the bits belong to the operation before.
     Data,
     Unreachable,
-    /// Jumps to the operation `imm`.
+    /// Jumps to the operation `c`.
     Br,
-    /// The same when the register `a` isn't zero, or is.
-    BrIf,
-    BrUnless,
-    /// Takes the jump number `a` (a register) of the `imm` + 1 that follow, the last one for all greater numbers.
+    /// Takes the jump number `a` (a register) of the `c` + 1 that follow, the last one for all greater numbers.
     BrTable,
     /// Returns nothing, one value from the register `a`, or `b` registers from `a` on.
     Ret,
     Ret1,
     RetN,
-    /// Calls the function `imm`. Its window begins at the register `a`, where its arguments are.
+    /// Calls the function `c`. Its window begins at the register `a`, where its arguments are.
     Call,
     /// The same for a function from outside.
     CallImport,
-    /// Calls the function in the register `b` of the table 0; the next word holds the number of its type.
+    /// Calls the function in the register `b` of the table 0, which has to have the type `c`.
     CallIndirect,
-    /// Copies `b` registers from `a` to the beginning of the window and goes on in the function from the next word.
+    /// Copies `b` registers from `a` to the beginning of the window and goes on in the function `c`.
     TailCall,
     /// Clears `b` registers from `a` on.
     Zero,
@@ -71,7 +60,7 @@ pub(crate) enum Code {
     Const,
     /// The lower half here, the upper one in the next word.
     Const64,
-    /// `a` becomes `b` or `c`, as the register in the next word says.
+    /// `a` becomes `b` or `c`, as the register in the upper half of `c` says.
     Select,
     Select2,
     GlobalGet,
@@ -80,7 +69,7 @@ pub(crate) enum Code {
     /// Everything that needs more than registers and memory. The number `x` is one of [`slow`].
     Slow,
 
-    // Loads: `a` from the address in `b` plus `c`. Stores: `a` to there.
+    // Loads: `a` from the address in `b` plus `c`. Stores: `a` to there, or `a` itself as a constant.
     Load8S,
     Load8U,
     Load16S,
@@ -92,18 +81,10 @@ pub(crate) enum Code {
     Store16,
     Store32,
     Store64,
-    // The same with an offset that doesn't fit; the next word has it.
-    FarLoad8S,
-    FarLoad8U,
-    FarLoad16S,
-    FarLoad16U,
-    FarLoad32S,
-    FarLoad32U,
-    FarLoad64,
-    FarStore8,
-    FarStore16,
-    FarStore32,
-    FarStore64,
+    Store8I,
+    Store16I,
+    Store32I,
+    Store64I,
 
     // Integers of both widths.
     Add,
@@ -112,7 +93,7 @@ pub(crate) enum Code {
     And,
     Or,
     Xor,
-    // With a constant of 16 bits in `c`.
+    // With a constant in `c`.
     AddI,
     MulI,
     AndI,
@@ -180,7 +161,7 @@ pub(crate) enum Code {
     LtUI64,
     GtSI64,
     GtUI64,
-    // The same comparisons of `a` with `b`; when they hold, a jump to the operation `c`.
+    // The same comparisons of `a` with `b`, or with `b` as a constant; when they hold, a jump to the operation `c`.
     BrEq32,
     BrNe32,
     BrLtS32,
@@ -206,7 +187,7 @@ pub(crate) enum Code {
     BrGtSI64,
     BrGtUI64,
 
-    // Comparisons of floating-point numbers. `x` = 1 turns the result around, which is not the opposite comparison.
+    // Comparisons of floating-point numbers. `x` = 1 and `Not` turn the result around, which is not the opposite comparison.
     EqF32,
     LtF32,
     LeF32,
@@ -219,6 +200,12 @@ pub(crate) enum Code {
     BrEqF64,
     BrLtF64,
     BrLeF64,
+    BrNotEqF32,
+    BrNotLtF32,
+    BrNotLeF32,
+    BrNotEqF64,
+    BrNotLtF64,
+    BrNotLeF64,
     AddF32,
     SubF32,
     MulF32,
@@ -290,7 +277,7 @@ impl Catch {
 /// A translated function.
 #[derive(Debug)]
 pub(crate) struct FuncCode {
-    pub ops: Box<[Op]>,
+    pub ops: Box<[Instr]>,
     /// How many registers it has.
     pub regs: u32,
     /// The inner ones come first.

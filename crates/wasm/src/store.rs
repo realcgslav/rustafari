@@ -619,6 +619,12 @@ impl Store {
                     self.top = self.at.base + regs;
                     return Outcome::Pause;
                 }
+                // Only a call from outside leads here: an import has no code of its own.
+                Exit::Write(f) if (f as usize) < inst.module.func_imports => {
+                    let (func, base) = (self.func(self.at.inst, f), self.at.base);
+                    self.leave();
+                    self.invoke(func, base)
+                }
                 Exit::Write(f) => {
                     if inst.module.write_code(f) { Ok(None) } else { Err(Trap::TooLarge) }
                 }
@@ -626,14 +632,12 @@ impl Store {
                     let func = self.func(self.at.inst, f);
                     self.invoke(func, self.at.base + a as u32)
                 }
-                Exit::Invoke(a, func) => {
-                    // The type wanted is in the last word read.
-                    let want = self.word(1);
+                Exit::Invoke(a, func, want) => {
                     self.checked(func, want).and_then(|_| self.invoke(func, self.at.base + a as u32))
                 }
                 Exit::Slow(op) => {
                     let words = [self.word(2), self.word(1)];
-                    self.slow(op.x, [op.a, op.b, op.c], words)
+                    self.slow(op.x(), [op.a, op.b, op.c()], words)
                 }
                 Exit::Trap(t) => Err(t),
             };
@@ -647,7 +651,7 @@ impl Store {
     /// The word `back` places before the one that runs next.
     fn word(&self, back: usize) -> u32 {
         let code = self.inst(self.at.inst).module.code(self.at.func);
-        code.map_or(0, |c| c.ops[self.at.pc as usize - back].imm())
+        code.map_or(0, |c| c.ops[self.at.pc as usize - back].imm)
     }
     /// Checks a reference before a call through a table; `want` is the number of a type in the running module.
     fn checked(&self, func: u64, want: u32) -> Result<(), Trap> {
