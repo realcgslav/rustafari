@@ -486,6 +486,15 @@
       return r;
     }
   }
+
+  /** The bytes of a module of WebAssembly, for `compileStreaming`. */
+  const moduleBytes = async (answer) => {
+    answer = await answer;
+    if (!(answer instanceof Response)) throw new TypeError("Failed to execute 'compile' on 'WebAssembly': An argument must be provided, which must be a Response or Promise<Response> object");
+    if (answer.headers.get('content-type')?.trim().toLowerCase() !== 'application/wasm') throw new TypeError("Failed to execute 'compile' on 'WebAssembly': Incorrect response MIME type. Expected 'application/wasm'.");
+    if (!answer.ok) throw new TypeError("Failed to execute 'compile' on 'WebAssembly': HTTP status code is not ok");
+    return take(answer);
+  };
   const { build, read: readResponse } = Response;
   delete Response.build; delete Response.read;
   for (const k of ['status', 'statusText', 'headers', 'type', 'url', 'redirected']) {
@@ -684,5 +693,5 @@
     Object.setPrototypeOf(C.prototype, Object.prototype);
   }
   $.brand(TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, XMLHttpRequestEventTarget, XMLHttpRequestUpload, XMLHttpRequest);
-  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles, filesOf, fileList: (l) => new FileList($, l), formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobData, blobType, blobOf, base64 };
+  return { TextEncoder, TextDecoder, Blob, File, FileList, FileReader, FormData, Headers, Request, Response, fetch, XMLHttpRequest, XMLHttpRequestEventTarget, XMLHttpRequestUpload, inputFiles, filesOf, fileList: (l) => new FileList($, l), formData: (f, s) => new FormData(f, s), blobBytes, blobPage, blobData, blobType, blobOf, base64, moduleBytes };
 })

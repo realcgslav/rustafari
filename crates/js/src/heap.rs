@@ -1552,6 +1552,20 @@ impl Heap {
         Collected { registries, realms }
     }
 
+    /// Whether the value stands for something in the heap, dead or alive. Numbers that were never values may be asked about.
+    pub fn holds(&self, v: Value) -> bool {
+        match (v.as_obj(), v.as_str(), v.as_sym(), v.as_big()) {
+            (Some(o), ..) => has(&self.objs.used, o.0),
+            (_, Some(s), ..) => has(&self.strs.used, s.0),
+            (_, _, Some(s), _) => has(&self.strs.used, s),
+            (_, _, _, Some(b)) => has(&self.bigs.used, b),
+            _ => false,
+        }
+    }
+    /// How much more memory there may be before scripts are stopped for it.
+    pub fn room(&self) -> usize {
+        (self.limit - self.limit / 16).saturating_sub(self.live_bytes + self.debt + self.outside.load(Relaxed))
+    }
     pub fn is_marked(&self, v: Value) -> bool {
         match (v.as_obj(), v.as_sym()) {
             (Some(o), _) => self.objs.is_marked(o.0),

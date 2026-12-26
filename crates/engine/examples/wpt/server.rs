@@ -72,6 +72,7 @@ fn talk(s: TcpStream, root: &Path, report: &str, ports: [u16; 2]) {
             Some("gif") => "image/gif",
             Some("webp") => "image/webp",
             Some("txt") => "text/plain",
+            Some("wasm") => "application/wasm",
             _ => "application/octet-stream",
         };
         // Nagłówki testu leżą obok niego w pliku `.headers`.
@@ -83,6 +84,11 @@ fn talk(s: TcpStream, root: &Path, report: &str, ports: [u16; 2]) {
                 None if l.contains(':') => head += &format!("{l}\r\n"),
                 None => {}
             }
+        }
+        // `?pipe=header(Name,value)` asks for a header, and an empty value for none of the kind.
+        let asked = query.split('&').find_map(|p| p.strip_prefix("pipe=header(")?.strip_suffix(')')?.split_once(','));
+        if let Some((name, value)) = asked {
+            head += &format!("{name}: {}\r\n", String::from_utf8_lossy(&rf_net::percent_decode(value)));
         }
         if !head.to_ascii_lowercase().contains("content-type:") {
             head += &format!("Content-Type: {kind}\r\n");

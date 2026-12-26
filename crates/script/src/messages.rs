@@ -270,6 +270,9 @@ fn transfer(vm: &mut Vm, v: Value, options: bool) -> R<Vec<Value>> {
         if !v.is_object() {
             return Err(vm.type_error("The transfer list contains a value that is not an object."));
         }
+        if v.as_obj().is_some_and(|o| vm.is_wasm_buffer(o)) {
+            return Err(vm.type_error("The buffer of a WebAssembly.Memory cannot be transferred."));
+        }
         let fits = canvas::loose(vm, v) || stream(vm, v).is_some() && call_export(vm, "streamFree", &[v])? == Value::from(true) || v.as_obj().is_some_and(|o| vm.is_buffer(o) || number(vm, o).is_some_and(|n| agent.ports.borrow().get(&n).is_some_and(|p| p.moves)));
         if !fits || list[..i].contains(&v) {
             return Err(clone_error(vm));
@@ -280,6 +283,10 @@ fn transfer(vm: &mut Vm, v: Value, options: bool) -> R<Vec<Value>> {
 
 /// Takes a value apart in the realm of the sender.
 fn pack(vm: &mut Vm, data: Value, list: Vec<Value>) -> R<Load> {
+    pack_for(vm, data, list, false)
+}
+/// `kept` is for what outlives the page, where a module of WebAssembly can't go.
+fn pack_for(vm: &mut Vm, data: Value, list: Vec<Value>, kept: bool) -> R<Load> {
     // Messages nobody takes count as the sender's memory. Without this, a page that floods a worker would stay over its limit, and
     // every later script of it, also one that stops the worker, would be interrupted at once.
     if vm.outside().load(Ordering::Relaxed) > crate::MEMORY / 2 {
@@ -288,7 +295,8 @@ fn pack(vm: &mut Vm, data: Value, list: Vec<Value>) -> R<Load> {
     let (buffers, moved): (Vec<Value>, Vec<Value>) = list.into_iter().partition(|v| v.as_obj().is_some_and(|o| vm.is_buffer(o)));
     let buffers: Vec<ObjId> = buffers.into_iter().filter_map(Value::as_obj).collect();
     let mut things = Vec::new();
-    let data = vm.pack(data, &buffers, &mut |vm, o| thing(vm, o, &moved, &mut things))?;
+    let mut thing = |vm: &mut Vm, o| if kept && vm.is_wasm_module(o) { Err(clone_error(vm)) } else { thing(vm, o, &moved, &mut things) };
+    let data = vm.pack(data, &buffers, &mut thing)?;
     let agent = world(vm).agent.upgrade().expect("the engine runs");
     // Nothing can fail any more, so ports leave their page now.
     let (streams, moved): (Vec<Value>, Vec<Value>) = moved.into_iter().partition(|&v| stream(vm, v).is_some());
@@ -316,13 +324,14 @@ const KEY: &[u8] = b"key";
 
 /// The bytes of a value for `IndexedDB`. Besides plain data only files and keys can be kept.
 pub(crate) fn freeze(vm: &mut Vm, v: Value) -> R<Vec<u8>> {
-    let load = pack(vm, v, vec![])?;
+    let load = pack_for(vm, v, vec![], true)?;
     let mut out = Vec::new();
     let mut put = |b: &[u8]| {
         out.extend((b.len() as u32).to_le_bytes());
         out.extend(b);
     };
-    put(&load.data.written());
+    let Some(data) = load.data.written() else { return Err(clone_error(vm)) };
+    put(&data);
     for t in load.things.iter().flatten() {
         // Four fields each. The last one is the time of a file, nothing for other data, `KEY` for a key.
         let four: [&[u8]; 4] = match t {
@@ -355,6 +364,11 @@ pub(crate) fn thaw(vm: &mut Vm, bytes: &[u8]) -> R {
     vm.unpack(data, &mut |vm, i| things.get_mut(i).and_then(Option::take).map_or(Ok(Value::NULL), |t| build(vm, t, &[], 0)))
 }
 
+/// `$.cloneKept(value)`: a copy as it would come back from a database or from the history.
+pub(crate) fn clone_kept(vm: &mut Vm, a: Args) -> R {
+    let load = pack_for(vm, a.at(vm, 0), vec![], true)?;
+    unpack(vm, load).map(|x| x.0)
+}
 /// `structuredClone(value, { transfer })`.
 pub(crate) fn structured_clone(vm: &mut Vm, a: Args) -> R {
     vm.need_args(&a, 1, "structuredClone' on 'Window")?;

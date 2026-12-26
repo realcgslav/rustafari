@@ -82,6 +82,7 @@ impl Bench {
                     break End::Values(out);
                 }
                 Outcome::Pause => {}
+                Outcome::Memory(_) => unreachable!("nobody took a memory out of the store"),
                 Outcome::Host(h) => self.store.give(&h, &[]),
                 Outcome::Trap(t) => break End::Trap(t.message().into()),
                 Outcome::Throw(_) => break End::Throw,

@@ -843,6 +843,9 @@ pub(crate) fn error_proto(kind: ErrKind) -> I {
         ErrKind::Uri => I::URIErrorProto,
         ErrKind::Aggregate => I::AggregateErrorProto,
         ErrKind::Suppressed => I::SuppressedErrorProto,
+        ErrKind::WasmCompile => I::WasmCompileErrorProto,
+        ErrKind::WasmLink => I::WasmLinkErrorProto,
+        ErrKind::WasmRuntime => I::WasmRuntimeErrorProto,
     }
 }
 

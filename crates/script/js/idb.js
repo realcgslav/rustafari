@@ -430,7 +430,7 @@
     if (meta.keyPath !== null && key !== undefined) throw err('DataError', 'The object store uses in-line keys and the key parameter was provided.');
     if (meta.keyPath === null && key === undefined && !meta.autoIncrement) throw err('DataError', 'The object store uses out-of-line keys and has no key generator and the key parameter was not provided.');
     let k = key === undefined ? null : valid(key);
-    value = $.clone(value);
+    value = $.cloneKept(value);
     if (meta.keyPath !== null) {
       const found = follow(value, meta.keyPath);
       if (found !== undefined) k = valid(found);

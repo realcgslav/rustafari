@@ -1,7 +1,7 @@
 //! Everything that lives: instances, memories, tables, global variables, and the stack of calls.
 
 use crate::code::{Catch, slow};
-use crate::exec::{Context, Exit, NOBODY, Place, WINDOW};
+use crate::exec::{Context, Exit, NOBODY, Packed, Place, WINDOW};
 use crate::module::{Init, Item, Items, Mode, Module, Step};
 use crate::types::*;
 use crate::{NULL, Trap};
@@ -15,10 +15,12 @@ use std::sync::Arc;
 pub(crate) struct Slab<T> {
     pub items: Vec<T>,
     free: Vec<u32>,
+    /// Which places are taken.
+    used: Vec<bool>,
 }
 impl<T> Default for Slab<T> {
     fn default() -> Self {
-        Slab { items: Vec::new(), free: Vec::new() }
+        Slab { items: Vec::new(), free: Vec::new(), used: Vec::new() }
     }
 }
 impl<T> Slab<T> {
@@ -26,11 +28,28 @@ impl<T> Slab<T> {
         match self.free.pop() {
             Some(i) => {
                 self.items[i as usize] = v;
+                self.used[i as usize] = true;
                 i
             }
             None => {
                 self.items.push(v);
+                self.used.push(true);
                 self.items.len() as u32 - 1
+            }
+        }
+    }
+}
+impl<T> Slab<T> {
+    fn has(&self, i: u32) -> bool {
+        self.used.get(i as usize) == Some(&true)
+    }
+    /// Frees what isn't marked. `end` turns it into something that takes no memory.
+    fn sweep(&mut self, marks: &[bool], mut end: impl FnMut(&mut T)) {
+        for (i, v) in self.items.iter_mut().enumerate() {
+            if self.used[i] && marks.get(i) != Some(&true) {
+                end(v);
+                self.used[i] = false;
+                self.free.push(i as u32);
             }
         }
     }
@@ -74,6 +93,9 @@ enum Function {
 struct Memory {
     /// Empty while the embedder has the bytes.
     data: Vec<u8>,
+    away: bool,
+    /// The pages added since the embedder had the bytes. Adding none is something else than not adding.
+    grown: Option<u32>,
     pages: u32,
     /// The most pages it may have.
     most: Option<u32>,
@@ -105,6 +127,49 @@ pub enum Extern {
     Memory(u32),
     Global(u32),
     Tag(u32),
+}
+
+/// Something in a store that lives as long as somebody needs it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Thing {
+    Instance(u32),
+    Table(u32),
+    Memory(u32),
+    Global(u32),
+    Tag(u32),
+    Exn(u32),
+}
+/// What is needed, as far as it is known. The embedder adds what it needs, and [`Store::trace`] what follows from that.
+#[derive(Default)]
+pub struct Marks {
+    marked: [Vec<bool>; 6],
+    todo: Vec<Thing>,
+}
+impl Marks {
+    fn place(t: Thing) -> (usize, usize) {
+        match t {
+            Thing::Instance(i) => (0, i as usize),
+            Thing::Table(i) => (1, i as usize),
+            Thing::Memory(i) => (2, i as usize),
+            Thing::Global(i) => (3, i as usize),
+            Thing::Tag(i) => (4, i as usize),
+            Thing::Exn(i) => (5, i as usize),
+        }
+    }
+    pub fn has(&self, t: Thing) -> bool {
+        let (kind, i) = Marks::place(t);
+        self.marked[kind].get(i) == Some(&true)
+    }
+    pub fn add(&mut self, t: Thing) {
+        let (kind, i) = Marks::place(t);
+        let list = &mut self.marked[kind];
+        if i >= list.len() {
+            list.resize(i + 1, false);
+        }
+        if !std::mem::replace(&mut list[i], true) {
+            self.todo.push(t);
+        }
+    }
 }
 
 /// An import that doesn't fit: which one, and why.
@@ -141,6 +206,8 @@ pub enum Outcome {
     Done,
     /// The fuel is used up. Calling again goes on.
     Pause,
+    /// The bytes of this memory are needed, which the embedder has. After [`Store::put_memory`], calling again goes on.
+    Memory(u32),
     /// A function of the embedder is called. Then [`Store::give`] or [`Store::throw`], and `resume`.
     Host(HostCall),
     Trap(Trap),
@@ -172,7 +239,7 @@ pub struct Store {
     types: Vec<FuncType>,
     type_numbers: HashMap<FuncType, u32>,
     stack: Vec<u64>,
-    frames: Vec<Place>,
+    frames: Vec<Packed>,
     depth: usize,
     at: Place,
     /// The first register free for a call from outside.
@@ -180,6 +247,12 @@ pub struct Store {
     /// The most bytes that all memories and tables may take together.
     pub memory_limit: usize,
     used: usize,
+    /// How much of it is in tables.
+    in_tables: usize,
+    /// Whether something was refused because of the limit.
+    short: bool,
+    /// Bytes of exceptions made since [`Store::take_debt`].
+    debt: usize,
 }
 
 impl Default for Store {
@@ -200,6 +273,9 @@ impl Default for Store {
             top: 0,
             memory_limit: 1 << 32,
             used: 0,
+            in_tables: 0,
+            short: false,
+            debt: 0,
         }
     }
 }
@@ -211,6 +287,14 @@ const EXN: u64 = 0x7FF6 << 48;
 
 fn func_ref(inst: u32, f: u32) -> u64 {
     FUNC | (inst as u64) << 20 | f as u64
+}
+/// The instance that a function belongs to.
+pub fn instance_of(func: u64) -> u32 {
+    func_of(func).0
+}
+/// The number of a function in its module.
+pub fn number_of(func: u64) -> u32 {
+    func_of(func).1
 }
 /// The instance and the number of a function. For anything else an instance that doesn't exist.
 #[inline(always)]
@@ -277,7 +361,19 @@ impl Store {
     /// Notes that `n` more bytes are used, if there is room for them.
     fn charge(&mut self, n: usize) -> Option<()> {
         let used = self.used.checked_add(n)?;
-        (used <= self.memory_limit).then(|| self.used = used)
+        if used > self.memory_limit {
+            self.short = true;
+            return None;
+        }
+        self.used = used;
+        Some(())
+    }
+    /// Whether anything was refused because of [`Store::memory_limit`] since the last question.
+    pub fn was_short(&mut self) -> bool {
+        std::mem::take(&mut self.short)
+    }
+    pub fn tables_used(&self) -> usize {
+        self.in_tables
     }
     /// The bytes of all memories and tables.
     pub fn memory_used(&self) -> usize {
@@ -287,11 +383,22 @@ impl Store {
     pub fn new_memory(&mut self, limits: Limits) -> Option<u32> {
         let n = limits.min as usize * PAGE;
         self.charge(n)?;
-        Some(self.memories.add(Memory { data: zeros(n)?, pages: limits.min, most: limits.max }))
+        Some(self.memories.add(Memory { data: zeros(n)?, pages: limits.min, most: limits.max, away: false, grown: Some(limits.min) }))
     }
-    /// The bytes of a memory. The embedder may take them away while nothing runs, and has to bring them back.
-    pub fn memory(&mut self, m: u32) -> &mut Vec<u8> {
-        &mut self.memories[m].data
+    /// Gives the bytes of a memory to the embedder, and by how many pages it has grown since it had them. Whoever needs
+    /// them, as a call or a new instance, needs them back: see [`Outcome::Memory`].
+    pub fn take_memory(&mut self, m: u32) -> (Vec<u8>, Option<u32>) {
+        let m = &mut self.memories[m];
+        m.away = true;
+        (std::mem::take(&mut m.data), std::mem::take(&mut m.grown))
+    }
+    pub fn put_memory(&mut self, m: u32, data: Vec<u8>) {
+        let m = &mut self.memories[m];
+        (m.data, m.away) = (data, false);
+    }
+    /// The memory of an instance, its own or an imported one.
+    pub fn memory_of(&self, inst: u32) -> Option<u32> {
+        self.inst(inst).memory
     }
     pub fn memory_limits(&self, m: u32) -> Limits {
         let m = &self.memories[m];
@@ -310,6 +417,8 @@ impl Store {
             enlarge(&mut mem.data, new as usize * PAGE)?;
             mem.pages = new;
         }
+        let m = &mut self.memories[m];
+        m.grown = Some(m.grown.unwrap_or(0) + by);
         Some(pages)
     }
 
@@ -318,6 +427,7 @@ impl Store {
             return None;
         }
         self.charge(ty.limits.min as usize * 8)?;
+        self.in_tables += ty.limits.min as usize * 8;
         Some(self.tables.add(Table { items: vec![init; ty.limits.min as usize], ty }))
     }
     pub fn table(&self, t: u32) -> &[u64] {
@@ -338,8 +448,8 @@ impl Store {
             return None;
         }
         self.charge(by as usize * 8)?;
+        self.in_tables += by as usize * 8;
         let t = &mut self.tables[t];
-        t.items.try_reserve(by as usize).ok()?;
         t.items.resize(new as usize, v);
         Some(old)
     }
@@ -363,12 +473,102 @@ impl Store {
     }
     /// A reference to a new exception.
     pub fn new_exn(&mut self, tag: u32, values: Box<[u64]>) -> u64 {
+        self.debt += size_of::<Exn>() + values.len() * 8;
         EXN | self.exns.add(Exn { tag, values }) as u64
+    }
+    /// How much new exceptions take. Only [`Store::sweep`] frees them, so whoever calls it has to know.
+    pub fn take_debt(&mut self) -> usize {
+        std::mem::take(&mut self.debt)
+    }
+    /// The reference to an exception with this number.
+    pub fn exn_ref(e: u32) -> u64 {
+        EXN | e as u64
     }
     /// The tag of an exception and its values.
     pub fn exn(&self, exn: u64) -> (u32, &[u64]) {
         let e = &self.exns[exn as u32];
         (e.tag, &e.values)
+    }
+
+    // ----- what is still needed -----
+
+    /// Marks what a reference to a function or an exception needs. Other numbers may look like one by accident, so it is
+    /// checked first. `false`: this is neither.
+    pub fn trace_ref(&self, r: u64, marks: &mut Marks) -> bool {
+        match r & 0xFFFF << 48 {
+            FUNC if self.instances.has(func_of(r).0) => marks.add(Thing::Instance(func_of(r).0)),
+            EXN if self.exns.has(r as u32) => marks.add(Thing::Exn(r as u32)),
+            FUNC | EXN => {}
+            _ => return false,
+        }
+        true
+    }
+    /// Marks what the calls going on need. `see` gets every number in their registers, dead ones too.
+    pub fn trace_calls(&self, marks: &mut Marks, see: &mut dyn FnMut(u64)) {
+        self.trace().for_each(|(i, _)| marks.add(Thing::Instance(i)));
+        for &v in self.stack.iter().take(self.top as usize) {
+            if !self.trace_ref(v, marks) {
+                see(v);
+            }
+        }
+    }
+    /// Marks everything that marked things need. `see` gets the values of the embedder in them: what it gave as
+    /// functions and as references.
+    pub fn trace_marked(&self, marks: &mut Marks, see: &mut dyn FnMut(u64)) {
+        while let Some(t) = marks.todo.pop() {
+            match t {
+                Thing::Instance(i) => {
+                    let i = self.inst(i);
+                    for f in &i.funcs {
+                        match *f {
+                            Function::Wasm(r) => marks.add(Thing::Instance(func_of(r).0)),
+                            Function::Host(h) => see(h),
+                        }
+                    }
+                    i.tables.iter().for_each(|&t| marks.add(Thing::Table(t)));
+                    i.memory.iter().for_each(|&m| marks.add(Thing::Memory(m)));
+                    i.globals.iter().for_each(|&g| marks.add(Thing::Global(g)));
+                    i.tags.iter().for_each(|&t| marks.add(Thing::Tag(t)));
+                }
+                Thing::Table(t) => {
+                    for &v in &self.tables[t].items {
+                        if !self.trace_ref(v, marks) {
+                            see(v);
+                        }
+                    }
+                }
+                Thing::Global(g) => {
+                    let g = &self.globals[g];
+                    if g.ty.ty.is_ref() && !self.trace_ref(g.value[0], marks) {
+                        see(g.value[0]);
+                    }
+                }
+                Thing::Exn(e) => {
+                    let e = &self.exns[e];
+                    marks.add(Thing::Tag(e.tag));
+                    // Its types say which are references, but numbers do no harm.
+                    for &v in &e.values {
+                        if !self.trace_ref(v, marks) {
+                            see(v);
+                        }
+                    }
+                }
+                Thing::Memory(_) | Thing::Tag(_) => {}
+            }
+        }
+    }
+    /// Frees everything that isn't marked.
+    pub fn sweep(&mut self, marks: &Marks) {
+        let m = &marks.marked;
+        let mut freed = 0;
+        self.instances.sweep(&m[0], |i| *i = None);
+        self.tables.sweep(&m[1], |t| freed += std::mem::take(&mut t.items).len() * 8);
+        self.memories.sweep(&m[2], |t| freed += std::mem::take(t).pages as usize * PAGE);
+        self.globals.sweep(&m[3], |_| {});
+        self.tags.sweep(&m[4], |_| {});
+        self.exns.sweep(&m[5], |e| e.values = Box::default());
+        self.used -= freed;
+        self.in_tables = self.tables.items.iter().map(|t| t.items.len() * 8).sum();
     }
 
     // ----- instances -----
@@ -550,14 +750,18 @@ impl Store {
         }
         Ok(())
     }
+    /// Room for so many registers and calls.
+    pub(crate) fn make_stack(&mut self, registers: usize, calls: usize) {
+        self.stack = vec![0; registers + WINDOW];
+        self.frames = vec![[0; 4]; calls];
+    }
 
     // ----- calls -----
 
     /// Begins a call of a function of an instance. The arguments take as many registers as their types say.
     pub fn begin(&mut self, func: u64, args: &[u64]) -> Result<Call, Trap> {
         if self.stack.is_empty() {
-            self.stack = vec![0; STACK + WINDOW];
-            self.frames = vec![NOWHERE; DEPTH];
+            self.make_stack(STACK, DEPTH);
         }
         let call = Call { base: self.top, before: self.at, depth: self.depth, top: self.top, results: slots(&self.types[self.type_of(func) as usize].results) };
         if self.depth >= DEPTH || self.top as usize >= STACK {
@@ -578,12 +782,12 @@ impl Store {
     }
     /// The functions running now, the innermost first: their instances and numbers.
     pub fn trace(&self) -> impl Iterator<Item = (u32, u32)> {
-        [self.at].into_iter().chain(self.frames[..self.depth].iter().rev().copied()).filter(|p| p.inst != NOBODY).map(|p| (p.inst, p.func))
+        [self.at].into_iter().chain(self.frames[..self.depth].iter().rev().map(|p| Place::unpack(*p))).filter(|p| p.inst != NOBODY).map(|p| (p.inst, p.func))
     }
 
     /// Goes on in the function `func`, whose window begins at `base`. The caller is noted.
     fn enter(&mut self, func: u64, base: u32) {
-        self.frames[self.depth] = self.at;
+        self.frames[self.depth] = self.at.pack();
         self.depth += 1;
         let (inst, f) = func_of(func);
         self.at = Place { inst, func: f, pc: 0, base };
@@ -591,7 +795,7 @@ impl Store {
     /// Returns to the caller.
     fn leave(&mut self) {
         self.depth -= 1;
-        self.at = self.frames[self.depth];
+        self.at = Place::unpack(self.frames[self.depth]);
     }
     /// Calls the function behind a reference with the arguments from the register `at` on. `None`: it goes on here.
     fn invoke(&mut self, func: u64, at: u32) -> Result<Option<Outcome>, Trap> {
@@ -607,37 +811,47 @@ impl Store {
         self.enter(func, at);
         Ok(None)
     }
+    /// Runs functions of one instance until something else has to be done.
+    pub(crate) fn step(&mut self, fuel: &mut i32) -> Exit {
+        let inst = self.instances[self.at.inst].as_deref().expect("a living instance");
+        let mem = match inst.memory {
+            Some(m) => &mut self.memories[m].data[..],
+            None => &mut [],
+        };
+        let table = inst.tables.first().map_or(&[][..], |&t| &self.tables[t].items);
+        let stack = Cell::from_mut(&mut self.stack[..]).as_slice_of_cells();
+        let mut c = Context::new(self.at, *fuel, self.depth, stack, &mut self.frames, &inst.module, inst, table, &mut self.globals.items);
+        let exit = c.run(mem);
+        (self.at, *fuel, self.depth) = (c.at, c.fuel, c.depth);
+        exit
+    }
     /// Runs until something is needed from outside. `fuel` is the number of jumps and calls until the next pause.
     pub fn resume(&mut self, mut fuel: i32) -> Outcome {
         loop {
             if self.at.inst == NOBODY {
                 return Outcome::Done;
             }
-            let inst = self.instances[self.at.inst].as_deref().expect("a living instance");
-            let mem = match inst.memory {
-                Some(m) => &mut self.memories[m].data[..],
-                None => &mut [],
-            };
-            let table = inst.tables.first().map_or(&[][..], |&t| &self.tables[t].items);
-            let stack = Cell::from_mut(&mut self.stack[..]).as_slice_of_cells();
-            let mut c = Context::new(self.at, fuel, self.depth, stack, &mut self.frames, &inst.module, inst, table, &mut self.globals.items);
-            let exit = c.run(mem);
-            (self.at, fuel, self.depth) = (c.at, c.fuel, c.depth);
+            if let Some(m) = self.memory_of(self.at.inst).filter(|&m| self.memories[m].away) {
+                return Outcome::Memory(m);
+            }
+            if fuel < 0 {
+                let module = &self.inst(self.at.inst).module;
+                let args = module.func_type(self.at.func).map_or(0, |t| slots(&t.params));
+                self.top = self.at.base + module.code(self.at.func).map_or(args, |c| c.regs.max(args));
+                return Outcome::Pause;
+            }
+            let exit = self.step(&mut fuel);
             let step = match exit {
-                Exit::Return => Ok(None),
-                Exit::Fuel => {
-                    let regs = self.inst(self.at.inst).module.code(self.at.func).map_or(0, |c| c.regs);
-                    self.top = self.at.base + regs;
-                    return Outcome::Pause;
-                }
+                Exit::Return | Exit::Mark(_) => Ok(None),
+                Exit::Fuel => Ok(None),
                 // Only a call from outside leads here: an import has no code of its own.
-                Exit::Write(f) if (f as usize) < inst.module.func_imports => {
+                Exit::Write(f) if (f as usize) < self.inst(self.at.inst).module.func_imports => {
                     let (func, base) = (self.func(self.at.inst, f), self.at.base);
                     self.leave();
                     self.invoke(func, base)
                 }
                 Exit::Write(f) => {
-                    if inst.module.write_code(f) { Ok(None) } else { Err(Trap::TooLarge) }
+                    if self.inst(self.at.inst).module.write_code(f) { Ok(None) } else { Err(Trap::TooLarge) }
                 }
                 Exit::Import(a, f) => {
                     let func = self.func(self.at.inst, f);
@@ -647,6 +861,10 @@ impl Store {
                     self.checked(func, want).and_then(|_| self.invoke(func, self.at.base + a as u32))
                 }
                 Exit::Slow(op) => {
+                    // Work on long ranges takes as much time as many jumps.
+                    if matches!(op.x(), slow::MEM_FILL | slow::MEM_COPY | slow::MEM_INIT | slow::TABLE_FILL | slow::TABLE_COPY | slow::TABLE_INIT) {
+                        fuel -= (*self.reg(op.c()) as u32 >> 8) as i32;
+                    }
                     let words = [self.word(2), self.word(1)];
                     self.slow(op.x(), [op.a, op.b, op.c()], words)
                 }
@@ -716,7 +934,7 @@ impl Store {
                 return true;
             }
             self.depth -= 1;
-            self.at = self.frames[self.depth];
+            self.at = Place::unpack(self.frames[self.depth]);
         }
         false
     }
@@ -852,11 +1070,12 @@ fn zeros(n: usize) -> Option<Vec<u8>> {
     Vec::<u8>::new().try_reserve_exact(n).ok()?;
     Some(vec![0; n])
 }
-/// Makes a memory larger. A small part is added in place. A large one that nobody has used yet should not take memory, and only
-/// new vectors come from the system empty, so then the old content moves there, without its empty pages.
+/// Makes a memory larger. A small part is added in place, which copies nothing where the system can move pages. A large one that
+/// nobody has used yet should not take memory, and only new vectors come from the system empty, so then the old content moves
+/// there, without its empty pages.
 fn enlarge(data: &mut Vec<u8>, n: usize) -> Option<()> {
     const PART: usize = 4096;
-    if n - data.len() <= 1 << 20 {
+    if n - data.len() <= (data.len() / 4).max(1 << 20) {
         data.try_reserve_exact(n - data.len()).ok()?;
         data.resize(n, 0);
         return Some(());

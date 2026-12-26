@@ -20,6 +20,7 @@ pub(crate) mod regexp;
 pub(crate) mod string;
 pub(crate) mod symbol;
 pub(crate) mod typed;
+pub(crate) mod wasm;
 
 use crate::atoms;
 use crate::heap::{ACC, C, W, WC};
@@ -51,6 +52,8 @@ intrinsics! {
     SegmenterProto SegmentsProto SegmentIteratorProto LocaleProto DisplayNamesProto
     FnCall FnHasInstance Eval ThrowTypeError RegistryCleanup RegExpExec ObjectToString
     DisposableStackProto AsyncDisposableStackProto
+    WebAssembly WasmModuleProto WasmInstanceProto WasmMemoryProto WasmTableProto WasmGlobalProto WasmTagProto WasmExceptionProto
+    WasmCompileErrorProto WasmLinkErrorProto WasmRuntimeErrorProto
 }
 
 pub(crate) type Def = (&'static str, u8, NativeFn);

@@ -93,6 +93,17 @@ fn make(vm: &mut Vm, key: PropKey, name: &str) -> R<bool> {
         let k = vm.key(alias.1);
         let v = vm.get(g, k)?;
         vm.add_value(g, key, v, false);
+    } else if name == "WebAssembly" {
+        let answer = |vm: &mut Vm, answer| {
+            let f = chunks::export(vm, "moduleBytes")?;
+            vm.call(f, Value::UNDEFINED, &[answer])
+        };
+        let apart = |vm: &mut Vm, work: Job, done| apart(vm, done, move || {
+            work();
+            Some(vec![])
+        });
+        let o = vm.web_assembly(rf_js::WasmHost { answer, apart });
+        vm.add_value(g, key, o.into(), false);
     } else if chunks::is_global(name) && (!SECURE.contains(&name) || world(vm).host.borrow().secure()) {
         let v = chunks::export(vm, name)?;
         vm.add_value(g, key, v, false);
@@ -626,9 +637,14 @@ fn later(vm: &mut Vm, a: Args) -> R {
     let (key, data) = (bytes(vm, v[2]), bytes(vm, v[3]));
     // The script has checked the range.
     let (rounds, length) = (vm.to_number(v[4])? as u32, (vm.to_number(v[5])? as usize).min(1 << 20));
+    apart(vm, v[6], move || if sign { rf_net::crypto::rsa_sign(&name, &key, &data) } else { rf_net::crypto::pbkdf2(&name, &key, &data, rounds, length) });
+    Ok(Value::UNDEFINED)
+}
+/// Does work away from the thread of the page, and then calls `done` with the bytes it gave.
+fn apart(vm: &mut Vm, done: Value, work: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) {
     let w = world(vm);
     let id = w.new_id();
-    w.waiting.borrow_mut().insert(id, net::Waiting::Work(v[6]));
+    w.waiting.borrow_mut().insert(id, net::Waiting::Work(done));
     let inbox = Arc::downgrade(&w.inbox());
     let bench = w.bench.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
@@ -641,7 +657,7 @@ fn later(vm: &mut Vm, a: Args) -> R {
         if inbox.strong_count() == 0 {
             return;
         }
-        let out = if sign { rf_net::crypto::rsa_sign(&name, &key, &data) } else { rf_net::crypto::pbkdf2(&name, &key, &data, rounds, length) };
+        let out = work();
         if let Some(inbox) = inbox.upgrade() {
             let reply = out.map(|b| rf_net::Response { url: Url::parse("about:blank").unwrap(), status: 200, headers: vec![], body: b.into() });
             inbox.put(Mail::Reply(id, reply.ok_or_else(String::new)));
@@ -650,7 +666,6 @@ fn later(vm: &mut Vm, a: Args) -> R {
     if let Err(lost) = bench.send(job) {
         lost.0();
     }
-    Ok(Value::UNDEFINED)
 }
 /// `$.files(pole)`: numer, nazwa, typ, rozmiar i czas zmiany każdego wybranego pliku, jeden za drugim.
 fn files(vm: &mut Vm, a: Args) -> R {
@@ -908,6 +923,6 @@ pub(crate) const PRIMITIVES: &[Method] = &[
     ("unobserve", 0, mutate::unobserve), ("takeRecords", 0, mutate::take_records), ("define", 0, mutate::define), ("upgrade", 0, mutate::upgrade_all), ("parseHTML", 0, document::parse_html), ("xml", 0, serialize::to_xml),
     ("joinPorts", 0, messages::join_ports), ("portPost", 0, messages::port_post), ("portStart", 0, messages::port_start), ("portClose", 0, messages::port_close), ("channel", 0, messages::channel), ("broadcast", 0, messages::broadcast),
     ("worker", 0, worker::begin), ("workerStop", 0, worker::terminate), ("workerReady", 0, worker::ready), ("wait", 0, net::wait), ("shareBlob", 0, worker::share_blob), ("sharedBlob", 0, worker::shared_blob),
-    ("clone", 0, messages::structured_clone), ("live", 0, live), ("unsaved", 0, unsaved), ("version", 0, version), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
+    ("clone", 0, messages::structured_clone), ("cloneKept", 0, messages::clone_kept), ("live", 0, live), ("unsaved", 0, unsaved), ("version", 0, version), ("context2d", 0, canvas::context), ("contextShow", 0, canvas::context_show), ("contextSize", 0, canvas::context_size),
     ("contextTake", 0, canvas::context_take), ("canvasBytes", 0, canvas::encode), ("openImage", 0, canvas::open), ("fontsReady", 0, canvas::fonts_ready), ("rule", 0, style::of_rule), ("supports", 0, style::supports), ("selector", 0, style::selector), ("registered", 0, style::registered), ("word", 0, style::word), ("registrable", 0, style::registrable),
 ];

@@ -25,13 +25,14 @@ mod code;
 mod exec;
 mod module;
 mod num;
+mod probe;
 mod simd;
 mod store;
 mod translate;
 mod types;
 
 pub use module::{Export, Import, Item, Module};
-pub use store::{Call, Extern, HostCall, LinkError, NewError, Outcome, Store};
+pub use store::{Call, Extern, HostCall, LinkError, Marks, NewError, Outcome, Store, Thing, instance_of, number_of};
 pub use types::{Error, ExternKind, FuncType, GlobalType, Limits, MAX_PAGES, MAX_TABLE, PAGE, TableType, ValType, slots};
 
 /// The null reference. No value of the embedder may look like this.

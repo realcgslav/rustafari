@@ -192,7 +192,8 @@ impl Module {
         const SHARE: usize = 128 << 10;
         let all = self.func_imports..self.funcs.len();
         let size: usize = self.funcs[all.clone()].iter().map(|f| f.body().len()).sum();
-        let threads = (size / SHARE).clamp(1, std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
+        // Asking the system takes longer than checking a small module.
+        let threads = if size < 2 * SHARE { 1 } else { (size / SHARE).min(std::thread::available_parallelism().map_or(1, |n| n.get())).min(8) };
         let next = AtomicUsize::new(all.start);
         let failed = Mutex::new((usize::MAX, None));
         let work = || {

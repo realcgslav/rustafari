@@ -85,6 +85,13 @@ fn install(vm: &mut Vm, start: Instant, timers: &Timers) {
             Ok(Value::UNDEFINED)
         });
     }
+    let answer = |_: &mut Vm, v| Ok(v);
+    let apart = |vm: &mut Vm, work: Box<dyn FnOnce() + Send>, done| {
+        work();
+        vm.queue_microtask(done, &[]);
+    };
+    let wasm = vm.web_assembly(rf_js::WasmHost { answer, apart });
+    vm.define_value(g, "WebAssembly", wasm.into(), false);
     let perf = vm.object();
     vm.define_value(g, "performance", perf.into(), true);
     vm.define_fn(perf, "now", 0, move |_, _| Ok(Value::num(start.elapsed().as_secs_f64() * 1000.0)));

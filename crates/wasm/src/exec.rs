@@ -2,8 +2,8 @@
 //!
 //! The compiler turns such a last call into a jump, so there is no loop, and the state of the machine stays in the
 //! processor's registers: the arguments of these functions are just as many as a call passes there. The language doesn't
-//! promise that jump. Builds without optimisation return to a loop after every operation instead (see `TAIL`), and a
-//! test runs every operation many times on a small stack.
+//! promise that jump, so `probe.rs` looks before the first function runs. Where it doesn't happen, as in builds without
+//! optimisation, every operation is followed by one that returns to a loop.
 //!
 //! It holds only what needs registers, one memory, one table and the global variables of one instance. For everything
 //! else it stops with an [`Exit`], and the [`Store`](crate::Store) does the rest and comes back. So nothing is borrowed
@@ -31,6 +31,18 @@ pub(crate) struct Place {
     /// The first register of the function.
     pub base: u32,
 }
+/// A [`Place`] in the stack of calls. An array of zeroes takes no memory until it is written, and one of structures would.
+pub(crate) type Packed = [u32; 4];
+impl Place {
+    #[inline(always)]
+    pub fn pack(self) -> Packed {
+        [self.inst, self.func, self.pc, self.base]
+    }
+    #[inline(always)]
+    pub fn unpack([inst, func, pc, base]: Packed) -> Place {
+        Place { inst, func, pc, base }
+    }
+}
 /// In place of an instance: here ends what was called from outside.
 pub(crate) const NOBODY: u32 = u32::MAX;
 
@@ -50,6 +62,8 @@ pub(crate) enum Exit {
     /// An operation of the group [`Code::Slow`], whose further words are right before the place where it stopped.
     Slow(Instr),
     Trap(Trap),
+    /// How deep the stack was at [`Code::Mark`].
+    Mark(usize),
 }
 
 /// An operation: the function that does it, and what it works on. See [`Op`].
@@ -103,13 +117,13 @@ pub(crate) struct Context<'a> {
     pub fuel: i32,
     pub depth: usize,
     pub stack: &'a [Cell<u64>],
-    pub frames: &'a mut [Place],
+    pub frames: &'a mut [Packed],
     pub module: &'a Module,
     pub inst: &'a Instance,
     pub table: &'a [u64],
     pub globals: &'a mut [Global],
     pub exit: Exit,
-    /// The next operation, for builds that return after each.
+    /// The next operation, after [`Code::Yield`].
     pub ip: &'a [Instr],
 }
 
@@ -131,8 +145,13 @@ pub(crate) type Handler = for<'a, 'c> fn(&'a [Instr], &'a Regs, &'c mut [u8], &'
 
 pub(crate) use handler;
 
-/// Whether the last call of a function becomes a jump.
-pub(crate) const TAIL: bool = !cfg!(debug_assertions);
+/// An address on the stack of this thread, near its end.
+#[inline(never)]
+pub(crate) fn here() -> usize {
+    // A variable of its own: `&0` would be a constant in the program, at the same address for every caller.
+    let on_the_stack = std::hint::black_box(0u8);
+    std::hint::black_box(&raw const on_the_stack) as usize
+}
 
 #[inline(always)]
 fn window(stack: &[Cell<u64>], base: usize) -> Option<&Regs> {
@@ -141,7 +160,7 @@ fn window(stack: &[Cell<u64>], base: usize) -> Option<&Regs> {
 
 impl<'a> Context<'a> {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(at: Place, fuel: i32, depth: usize, stack: &'a [Cell<u64>], frames: &'a mut [Place], module: &'a Module, inst: &'a Instance, table: &'a [u64], globals: &'a mut [Global]) -> Self {
+    pub fn new(at: Place, fuel: i32, depth: usize, stack: &'a [Cell<u64>], frames: &'a mut [Packed], module: &'a Module, inst: &'a Instance, table: &'a [u64], globals: &'a mut [Global]) -> Self {
         Context { code: &[], at, fuel, depth, stack, frames, module, inst, table, globals, exit: Exit::Return, ip: &[] }
     }
     /// Runs until something stops it. Where it is then stands in `at`.
@@ -174,10 +193,10 @@ impl<'a> Context<'a> {
 macro_rules! next {
     ($rest:expr, $regs:expr, $mem:expr, $ctx:expr) => {{
         let rest = $rest;
-        if $crate::exec::TAIL && let Some(op) = rest.first() {
+        if let Some(op) = rest.first() {
             return (op.run)(rest, $regs, $mem, $ctx);
         }
-        // The code always ends with something that leaves it, so this happens only without jumps.
+        // The code always ends with something that leaves it.
         $ctx.ip = rest;
         return;
     }};
@@ -202,6 +221,7 @@ macro_rules! operations {
                 }
             })*
         }
+        pub(crate) static CODES: &[Code] = &[$(Code::$name),*];
         static HANDLERS: [Handler; Code::Simd as usize + 1] = {
             let mut t = [handlers::Unreachable as Handler; Code::Simd as usize + 1];
             $(t[Code::$name as usize] = handlers::$name;)*
@@ -302,7 +322,7 @@ macro_rules! call {
             return;
         };
         let Some(caller) = $ctx.frames.get_mut($ctx.depth) else { return $ctx.trap($rest, Trap::StackOverflow) };
-        *caller = Place { pc, ..$ctx.at };
+        *caller = Place { pc, ..$ctx.at }.pack();
         $ctx.depth += 1;
         enter!(callee, f, $shift, $rest, $regs, $ctx);
     }};
@@ -311,6 +331,7 @@ macro_rules! ret {
     ($rest:ident, $regs:ident, $ctx:ident) => {{
         $ctx.depth -= 1;
         let Some(&caller) = $ctx.frames.get($ctx.depth) else { return };
+        let caller = Place::unpack(caller);
         let me = $ctx.at.inst;
         $ctx.at = caller;
         if caller.inst != me {
@@ -328,6 +349,13 @@ macro_rules! ret {
 operations! {
     Unreachable |op, rest, regs, mem, ctx| {
         return ctx.trap(rest, Trap::Unreachable);
+    }
+    Yield |op, rest, regs, mem, ctx| {
+        ctx.ip = rest;
+        return;
+    }
+    Mark |op, rest, regs, mem, ctx| {
+        return ctx.stop(rest, Exit::Mark(here()));
     }
     Br |op, rest, regs, mem, ctx| {
         jump!(op.imm, rest, ctx);
@@ -1170,55 +1198,5 @@ operations! {
     }
     Num2 |op, rest, regs, mem, ctx| {
         set!(regs[op.a] = num2(op.x(), r!(regs[op.b]), r!(regs[op.c()])));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::code::FuncCode;
-    use crate::{Module, Outcome, Store, Trap};
-    use std::sync::Arc;
-
-    /// Every operation, tens of thousands of times one after another. If its last call were no jump, every time would
-    /// leave something on the stack, which is much too small for that.
-    #[test]
-    fn every_operation_ends_with_a_jump() {
-        const TIMES: usize = 40_000;
-        if !TAIL {
-            return;
-        }
-        // A memory, a global variable and a function that does nothing.
-        const BYTES: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x05\x03\x01\0\x10\x06\x06\x01\x7E\x01\x42\0\x0B\x0A\x04\x01\x02\0\x0B";
-        use Code::*;
-        // These leave the function, stop, or can't come one after another.
-        let not = [Data, Unreachable, BrTable, Ret, Ret1, RetN, Call, CallImport, CallIndirect, TailCall, Slow, Simd].map(|c| c as usize);
-        let plain = (0..HANDLERS.len()).filter(|c| !not.contains(c)).map(|c| {
-            // The numbers of registers, of the global variable, or of the next operation.
-            let imm: fn(usize) -> u32 = if [GlobalGet as usize, GlobalSet as usize].contains(&c) { |_| 0 } else { |_| 2 | 4 << 16 };
-            let jump = (Br as usize..BrTable as usize).contains(&c) || (BrEq32 as usize..=BrNotLeF64 as usize).contains(&c) && !(EqF32 as usize..=LeF64 as usize).contains(&c);
-            (format!("operation {c}"), HANDLERS[c], (c == Const64 as usize || c == Atomic as usize) as usize, if jump { |next| next as u32 } else { imm })
-        });
-        let wide = simd::ALL.map(|n| (format!("operation 0x{n:x} on 128 bits"), simd::handler(n), simd::words(n), (|_| 2 | 4 << 16) as fn(usize) -> u32));
-        for (name, run, words, imm) in plain.chain(wide) {
-            let mut ops = Vec::new();
-            for _ in 0..TIMES {
-                ops.push(Instr { run, a: 8, b: 0, imm: imm(ops.len() + 1) });
-                ops.extend(std::iter::repeat_n(Instr { run: HANDLERS[0], a: 0, b: 0, imm: 0 }, words));
-            }
-            ops.push(Instr { run: HANDLERS[Unreachable as usize], a: 0, b: 0, imm: 0 });
-            let done = std::thread::Builder::new().stack_size(128 << 10).spawn(move || {
-                let module = Arc::new(Module::new(BYTES).unwrap());
-                let code = FuncCode { ops: ops.into(), regs: 16, catches: Box::default() };
-                assert!(module.funcs[0].code.set(Some(Box::new(code))).is_ok());
-                let mut store = Store::default();
-                let inst = store.instantiate(module, &[]).unwrap();
-                let call = store.begin(store.func(inst, 0), &[0, 1, 1, 1, 1]).unwrap();
-                let end = store.resume(i32::MAX);
-                store.finish(call);
-                matches!(end, Outcome::Trap(Trap::Unreachable))
-            });
-            assert!(done.unwrap().join().unwrap(), "{name}");
-        }
     }
 }

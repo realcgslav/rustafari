@@ -3842,6 +3842,60 @@ The first content does not come sooner: the differences are as large as those be
 
 **Smaller tables.** Functions next to each other often use the same outer names. A name is now written once for all of them, unless a block around them declares it again. Finding that out costs 1% more instructions on the first reading (1,230 to 1,243 M). Deflate, already in the program for other uses, takes off another third.
 
+## 148. WebAssembly on pages
+
+Pages can use WebAssembly now: modules, instances, memories, tables, global variables, tags and exceptions, compiling while a file arrives, 64-bit numbers as `BigInt`, and modules sent to workers. The engine is the one from section 138.
+
+**What if a last call isn't a jump?** That engine relies on the compiler turning the last call of every operation into a jump, and nothing in the language promises it. If one build didn't, a loop on a page would overflow the stack and end the browser. Now the program checks itself. Before the first function gets its code, each of the about 470 operations runs twice, and an operation behind it says how deep the stack is. If the depth ever differs, all code gets a return to the main loop before every operation. That is 2.1 to 2.8 times as many instructions, but the stack can't grow. The check takes about 0.5 ms, once, and only when a page uses WebAssembly. A bounded depth, counted in every operation, was the other choice; it would have cost something in each of them, in all builds.
+
+*The check was wrong twice, and each error hid the other.*
+
+- It asked for the address of `&0u8`. Rust makes a constant of that, at the same place for every caller, so the check compared a number with itself and measured nothing.
+- Its own sample of one operation was a word too short, so it stopped early and called every build bad. All builds took the slow way, and all tests passed. Only the measured speed showed it.
+- With the second error repaired, a build without optimisation was called good, and a test overflowed its stack: the one that says a page can't do that.
+
+Now four tests hold the check. It has to get to its end in every build, to see that a deeper call has another address, and to say "jumps" in optimised builds and "no" in others. The fourth runs every operation 40,000 times on a small stack. I also spoiled one operation in an optimised build on purpose, and the check noticed. It took 4.8 ms at first. Most of that was the stack of a new store, and asking the system for the number of processors for a module of 60 bytes, which every small module of a page would have paid too.
+
+**Who owns the bytes of a memory.** Scripts see a memory as an `ArrayBuffer`, and the interpreter wants it as plain bytes, without `unsafe` and without copying. So the bytes always live in the buffer. When an operation needs them, the interpreter stops, takes them, and goes on; before any script, pause or garbage collection they go back. Both moves are a swap of a vector.
+
+**A page can't freeze or fill the tab.**
+
+- Loops count their jumps, and after 65,536 of them the page's clock is checked: the same 30 seconds as for scripts, the same stop button. Copying and filling memory count by their length.
+- Memories, tables and exceptions count to the memory of the tab. `memory.grow` gives −1 when there is no room, after a garbage collection.
+- Modules over 100 kB are checked on another thread.
+
+**What pages without it pay.** The same commit without and with WebAssembly, on the same computer:
+
+| | before | after |
+|---|---:|---:|
+| page without scripts, million instructions | 26.9 | 26.9 |
+| page with scripts, million instructions | 142.7 | 142.8 |
+| page without scripts, memory, median of 5 | 25.1 MB | 24.5 MB |
+| page with scripts, memory, median of 5 | 30.5 MB | 30.4 MB |
+| program, `pomiar` profile | 39.18 MB | 39.80 MB |
+
+The differences in instructions and memory are noise. The name `WebAssembly` is made when a script first mentions it.
+
+**Real pages.**
+
+- *A game.* [Doom](https://diekmann.github.io/wasm-fizzbuzz/doom/) can be played, at 32 to 36 pictures a second of the 35 it aims at. It takes about 41% of a processor core, painting the page included, and took about 60% in the slow mode.
+- *A photo tool.* [Squoosh](https://squoosh.app/) compresses its sample photo from 2.79 MB to 862 kB with MozJPEG. It takes 18 to 29 s, depending on what else the computer does, which is slow (61 s in the slow mode), though the page stays smooth meanwhile, since the work is in a worker. The tab takes up to 650 MB then.
+- *A map.* The [GeoPackage viewer](https://ngageoint.github.io/geopackage-viewer-js/) opens a database of rivers with SQLite and draws it, 27 to 82 ms for each tile. The map under the rivers stays empty, because its server didn't accept a secure connection, from `curl` either.
+- *Video.* ffmpeg (32 MB) on a page of our own, in a worker: ready in 3.0 s, a frame of a WebM film as PNG in 2.2 s, and one second of it to H.264 in 2.0 s, at 320×180. Its own demo page asks for consent, which we don't give.
+- [Graphviz](https://viz-js.com/), [SQLite](https://sql.js.org/examples/GUI/), [OpenCV](https://docs.opencv.org/4.x/js_canny.html) and [wat2wasm](https://webassembly.github.io/wabt/demo/wat2wasm/) work.
+
+**Tests of web-platform-tests.**
+
+| | passed | of |
+|---|---:|---:|
+| `wasm/webapi` | 572 | 572 |
+| `wasm/jsapi` | 2,088 | 2,213 |
+| `wasm/serialization` | 24 | 34 |
+
+Tests marked as tentative are left out, as everywhere here. In `jsapi` 108 of the 125 failures are two proposals we don't have: strings of JavaScript as imports (68), and suspending a call on a promise (40). Another 10 need memory shared between threads, 5 need windows opened by a frame, and in 2 the property `stack` of an exception doesn't throw on the prototype. In `serialization` some tests lack files we didn't download. Others need `Notification` in workers or windows opened by scripts, and one expects a `SharedWorker` to refuse a module, which ours takes.
+
+**Not yet:** shared memory and threads, those two proposals, types with a garbage collector, several memories and 64-bit addresses. Pages that ask first are told no. Many games also need WebGL.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.
