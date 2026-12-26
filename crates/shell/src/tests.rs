@@ -3406,7 +3406,7 @@ fn a_server_empties_what_its_site_keeps() {
     assert_eq!(count(&mut d), "0,0");
     // It stays empty after the program, and nobody else lost anything. A new thread has only what is on the disk.
     d.browser.finish();
-    let mut later = |base: &str| {
+    let later = |base: &str| {
         std::thread::scope(|s| {
             let run_again = || {
                 let mut d = place.driver();
