@@ -19,6 +19,8 @@ use std::{
 const DELAY: Duration = Duration::from_secs(5);
 /// How many pages the history remembers. Older ones are dropped.
 const MOST: usize = 10_000;
+/// How many of them may be of one server, so that a page that keeps changing its address doesn't push out all the others.
+const OF_ONE: usize = MOST / 4;
 
 const COOKIES: &str = "cookies";
 /// Exists only when the reader wants the tabs from the last time.
@@ -102,6 +104,20 @@ fn merged(all: Vec<Site>) -> Vec<Site> {
         }
     }
     list.sort_by_key(|s| std::cmp::Reverse(s.time));
+    list
+}
+
+/// The newest pages that the history keeps, from a list that begins with them.
+fn kept(mut list: Vec<Site>) -> Vec<Site> {
+    let mut hosts: HashMap<String, usize> = HashMap::new();
+    if list.len() > OF_ONE {
+        list.retain(|s| {
+            let n = hosts.entry(Url::parse(&s.url).map(|u| u.host).unwrap_or_default()).or_default();
+            *n += 1;
+            *n <= OF_ONE
+        });
+    }
+    list.truncate(MOST);
     list
 }
 
@@ -215,7 +231,7 @@ impl Todo {
         } else if self.compact || !self.gone.is_empty() {
             update(&history, |old| {
                 let all = merged(old.lines().filter_map(Site::from_line).filter(|s| !self.gone.contains(&s.url)).collect());
-                all.iter().take(MOST).rev().map(Site::line).collect()
+                kept(all).iter().rev().map(Site::line).collect()
             })?;
         }
         if !self.visits.is_empty() {
@@ -354,12 +370,11 @@ impl Store {
             all.retain(|s| !t.wiped && !t.gone.contains(&s.url));
             all.extend(t.visits.iter().cloned());
             drop(t);
-            let mut list = merged(all);
+            let list = merged(all);
             if self.dir.is_some() && (list.len() > MOST + MOST / 10 || lines > 2 * list.len() + MOST / 2) {
                 self.change(|t| t.compact = true);
             }
-            list.truncate(MOST);
-            self.past = Some(list);
+            self.past = Some(kept(list));
         }
         self.past.as_deref().unwrap_or_default()
     }
@@ -725,6 +740,17 @@ mod tests {
         assert_eq!((s.past().len(), &*s.past()[0].url), (MOST, "https://serwer499.pl/strona/11999"));
         s.finish(&client);
         assert_eq!(read(&d.join(HISTORY)).unwrap().lines().count(), MOST);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn one_server_does_not_fill_the_history() {
+        let (d, client) = (dir("flood"), Client::default());
+        let mut s = Store::new(Some(d.clone()), &client);
+        s.visit(&at("https://a.example/"), "A");
+        (0..MOST + 5).for_each(|i| s.visit(&at(&format!("https://b.example/{i}")), "B"));
+        s.finish(&client);
+        assert_eq!((s.past().len(), s.past().iter().any(|s| s.url == "https://a.example/")), (OF_ONE + 1, true));
         std::fs::remove_dir_all(d).unwrap();
     }
 

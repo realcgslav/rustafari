@@ -16,6 +16,8 @@ mod system;
 #[cfg(test)]
 mod film_tests;
 #[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
 mod pdf_tests;
 #[cfg(test)]
 mod tests;
