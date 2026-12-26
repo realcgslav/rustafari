@@ -357,3 +357,16 @@ fn marks_that_are_not_seen_leave_no_box() {
         assert!((fonts.width(text, &spec(&fam)) - plain).abs() < 0.01, "{text:?}");
     }
 }
+
+/// Everyday words of Hindi, Bengali and Gujarati that made the shaping library panic, and the page with it.
+#[test]
+fn words_that_break_the_shaper_are_still_shown() {
+    let fonts = Fonts::system();
+    for word in ["पार्टी", "शर्मा", "कार्यकर्ताओं", "কর্মজীবন", "কার্যক্রম", "કર્યો", "વર્ષ"] {
+        let runs = fonts.shape(word, &spec(&[]));
+        let glyphs = || runs.iter().flat_map(|r| &r.glyphs);
+        assert!(glyphs().count() >= 2 && glyphs().any(|g| g.advance > 0.0), "{word}");
+        // What comes later isn't touched by it.
+        assert!(fonts.width("abc", &spec(&[])) > 0.0);
+    }
+}
