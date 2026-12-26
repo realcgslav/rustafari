@@ -3284,7 +3284,22 @@ GitHub, the BBC and gazeta.pl send 10.2 MB of scripts in 112 files (saved once, 
 
 V8's column is node with `--jitless --single-threaded`, less what an empty program costs it.
 
+On live pages, processor time of a screenshot in samples, two runs each in turns. "Before" is an earlier build of main, which also lacks other changes, so only the columns for reading are a comparison of this work:
+
+| | all, before | all, after | reading, before | reading, after |
+|---|---:|---:|---:|---:|
+| YouTube | 674 | 532 | 216 | 68 |
+| GitHub | 404 | 399 | 43 | 29 |
+| Naver | 341 | 347 | 59 | 53 |
+| BBC | 453 | 410 | 23 | 15 |
+| Al Jazeera | 976 | 960 | 43 | 36 |
+| Flipkart | 720 | 716 | 97 | 77 |
+
+Only on YouTube is the difference big enough to feel; elsewhere reading was between a twentieth and a sixth of the work. The table was measured before "Two more of the same kind in the compiler" below.
+
 **A quadratic walk.** Closing a function removed the uses of `this` by going through the uses of all functions around it too, from the first one. In a script where everything sits in one big function, that is every function times every name. It took a sixth of the processor time of YouTube's start page. Now one pass over the function's own uses answers all five questions at once.
+
+**Two more of the same kind in the compiler.** Before every array, object and condition it asked whether a register belongs to a variable, by going through all variables of the function. And a function that looks for a name in the scopes around it went through all their variables one by one. In a bundle wrapped in one function both are thousands. The registers of a scope follow one another, so the first is now a comparison with two numbers. For the second a big scope keeps its places sorted by name, 2 bytes each, from the first time somebody looks. A bundle of 6,000 variables and 6,000 functions that each run once: 2,302 M instructions before, 378 M after, about 540 M in V8 without its JIT. On YouTube these walks were two thirds of the time of compiling, which itself was a fifth of the whole.
 
 **Results that fit in registers.** Every small function of the parser returned a result with room for an error message in it, through memory. The error is in a box now, and the next token is written over the old one instead of being carried up through four functions.
 

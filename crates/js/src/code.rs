@@ -339,6 +339,30 @@ pub struct ScopeInfo {
     pub is_fn: bool,
     /// The last collection that saw it. Thousands of functions can share one scope with thousands of names.
     pub marked: Cell<u32>,
+    /// Places of the variables in the order of names, made when somebody first looks for a name in a big scope.
+    order: OnceCell<Box<[u16]>>,
+}
+
+impl ScopeInfo {
+    pub fn new(parent: Option<Rc<ScopeInfo>>, kind: EnvKind, vars: Vec<VarInfo>, is_fn: bool) -> Rc<ScopeInfo> {
+        Rc::new(ScopeInfo { parent, kind, vars, is_fn, marked: Cell::new(0), order: OnceCell::new() })
+    }
+    /// The place of a variable; of several with the same name, the last one. A bundle keeps thousands of names in one
+    /// scope, and each of its thousands of functions looks for some of them.
+    pub fn find(&self, name: PropKey) -> Option<usize> {
+        if self.vars.len() <= 16 {
+            return self.vars.iter().rposition(|v| v.name == name);
+        }
+        let order = self.order.get_or_init(|| {
+            let mut o: Box<[u16]> = (0..self.vars.len() as u16).collect();
+            // Stable, so equal names stay in their order.
+            o.sort_by_key(|&i| self.vars[i as usize].name.0);
+            o
+        });
+        let after = order.partition_point(|&i| self.vars[i as usize].name.0 <= name.0);
+        let i = order[after.checked_sub(1)?] as usize;
+        (self.vars[i].name == name).then_some(i)
+    }
 }
 
 pub struct EvalSite {

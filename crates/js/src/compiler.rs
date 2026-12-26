@@ -36,7 +36,9 @@ struct CScope {
     /// The environment created for this scope.
     info: Option<Rc<ScopeInfo>>,
     is_fn: bool,
+    /// Registers of the variables: from this one up to `end_reg`.
     next_reg: u32,
+    end_reg: u32,
 }
 
 impl CScope {
@@ -451,9 +453,9 @@ impl Compiler<'_> {
         self.fs.scopes.iter().rev().find_map(|s| s.info.clone()).or_else(|| self.fs.outer.clone())
     }
     fn push_dynamic(&mut self, kind: EnvKind) {
-        let info = Rc::new(ScopeInfo { parent: self.cur_info(), kind, vars: Vec::new(), is_fn: false, marked: Cell::new(0) });
+        let info = ScopeInfo::new(self.cur_info(), kind, Vec::new(), false);
         let next_reg = self.fs.next;
-        self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: Some(info), is_fn: false, next_reg });
+        self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: Some(info), is_fn: false, next_reg, end_reg: next_reg });
         self.fs.envs += 1;
     }
     /// Opens the scopes `ids` as one: assigns registers and an environment.
@@ -495,9 +497,9 @@ impl Compiler<'_> {
             param += is_param(d) as u16;
             binds.push(Bind { name: d.name, loc, kind: d.kind, tdz: d.tdz && d.kind != DeclKind::Var });
         }
+        let end_reg = self.fs.next;
         let index = (binds.len() > 8).then(|| binds.iter().enumerate().map(|(i, b)| (b.name, i as u32)).collect());
-        let info =
-            (total > 0).then(|| Rc::new(ScopeInfo { parent: self.cur_info(), kind: EnvKind::Vars, vars, is_fn, marked: Cell::new(0) }));
+        let info = (total > 0).then(|| ScopeInfo::new(self.cur_info(), EnvKind::Vars, vars, is_fn));
         if total > 0 {
             self.emit(Op::PushEnv { n: total as u16, undef: undef as u16 });
             self.fs.envs += 1;
@@ -510,13 +512,13 @@ impl Compiler<'_> {
                 self.load(r, Lit::Empty);
             }
         }
-        self.fs.scopes.push(CScope { binds, index, info, is_fn, next_reg });
+        self.fs.scopes.push(CScope { binds, index, info, is_fn, next_reg, end_reg });
         Ok(())
     }
     fn open_block(&mut self, id: u32) -> CResult {
         if id == NONE {
             let next_reg = self.fs.next;
-            self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: None, is_fn: false, next_reg });
+            self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: None, is_fn: false, next_reg, end_reg: next_reg });
             return Ok(());
         }
         self.open(&[id], false, false)
@@ -570,7 +572,7 @@ impl Compiler<'_> {
                 }
             } else {
                 skip &= !i.is_fn;
-                if !skip && let Some(k) = i.vars.iter().rposition(|v| v.name == name) {
+                if !skip && let Some(k) = i.find(name) {
                     return (Res::Env(depth, k as u16, i.vars[k].kind), dynamic);
                 }
             }
@@ -806,7 +808,7 @@ impl Compiler<'_> {
     fn eval_conflict(&self, name: PropKey) -> (bool, bool) {
         let mut info = self.fs.outer.as_ref();
         while let Some(i) = info {
-            if self.in_params && i.is_fn && i.vars.iter().any(|v| v.name == name) {
+            if self.in_params && i.is_fn && i.find(name).is_some() {
                 return (true, false);
             }
             if i.kind == EnvKind::EvalVars {
@@ -2421,7 +2423,7 @@ impl Compiler<'_> {
     }
     /// Whether the register belongs to a variable: then intermediate results must not be written there.
     fn is_local(&self, r: R) -> bool {
-        self.fs.scopes.iter().any(|s| s.binds.iter().any(|b| matches!(b.loc, Loc::Reg(x) if x == r)))
+        r < self.fs.nparams || self.fs.scopes.iter().any(|s| (s.next_reg..s.end_reg).contains(&r.into()))
     }
     fn opt_check(&mut self, opt: bool, c: R) {
         if opt && let Some(&l) = self.fs.chain.last() {
