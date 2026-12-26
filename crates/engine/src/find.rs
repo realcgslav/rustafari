@@ -38,7 +38,7 @@ pub(crate) type Letter = (char, Id, usize, usize);
 /// A character to compare: small letters, and a plain space for a hard one. Vowel signs of Hebrew and Arabic and lines that only
 /// stretch a word don't count: a text may have them, and whoever searches doesn't type them.
 pub(crate) fn fold(c: char) -> impl Iterator<Item = char> {
-    let sign = matches!(c, '\u{591}'..='\u{5BD}' | '\u{5BF}'..='\u{5C7}' | '\u{610}'..='\u{61A}' | '\u{640}' | '\u{64B}'..='\u{65F}' | '\u{670}' | '\u{6D6}'..='\u{6DC}' | '\u{6DF}'..='\u{6E8}' | '\u{6EA}'..='\u{6ED}');
+    let sign = c >= '\u{591}' && matches!(c, '\u{591}'..='\u{5BD}' | '\u{5BF}'..='\u{5C7}' | '\u{610}'..='\u{61A}' | '\u{640}' | '\u{64B}'..='\u{65F}' | '\u{670}' | '\u{6D6}'..='\u{6DC}' | '\u{6DF}'..='\u{6E8}' | '\u{6EA}'..='\u{6ED}');
     if c == '\u{A0}' { ' ' } else { c }.to_lowercase().filter(move |_| !sign)
 }
 

@@ -85,7 +85,8 @@ struct Row {
     cells: Vec<Cell>,
     from: f64,
     to: f64,
-    last: (Point, String),
+    /// Where the last letter was written.
+    last: Point,
     /// Has letters that are written from the right.
     left: bool,
     /// Runs leftward as a whole.
@@ -101,7 +102,7 @@ fn square(text: &str) -> bool {
 
 impl Row {
     fn new(text: String, spot: Spot, look: Look) -> Row {
-        let mut r = Row { spot, look, cells: vec![], from: 0.0, to: 0.0, last: (spot.at, String::new()), left: false, rtl: false, piece: None };
+        let mut r = Row { spot, look, cells: vec![], from: 0.0, to: 0.0, last: spot.at, left: false, rtl: false, piece: None };
         r.write(text, 0.0, spot);
         r
     }
@@ -110,7 +111,7 @@ impl Row {
         let to = from + spot.width;
         (self.from, self.to) = (self.from.min(from), self.to.max(to));
         self.left |= leftward(&text);
-        self.last = (spot.at, text.clone());
+        self.last = spot.at;
         self.cells.push(Cell { text, from, to });
     }
 
@@ -127,12 +128,13 @@ impl Row {
     /// Takes the next letter, if it belongs here.
     fn take(&mut self, text: &str, spot: Spot) -> bool {
         let old = self.spot.size();
-        if (spot.at - self.last.0).hypot() < old * 0.1 && self.last.1 == text {
+        let last = &self.cells[self.cells.len() - 1].text;
+        if last == text && (spot.at - self.last).hypot() < old * 0.1 {
             // The same once more, to look bold.
             return true;
         }
         let mut spot = spot;
-        if !spot.down && square(text) && square(&self.last.1) {
+        if !text.is_ascii() && !spot.down && square(text) && square(last) {
             let (a, b) = (self.spot.turned(), spot.turned());
             let by = b.at - a.at;
             if self.spot.down {
@@ -176,17 +178,19 @@ impl Row {
         for (c, _) in cells {
             let count = c.text.chars().count().max(1) as f64;
             let step = (c.to - c.from) / count;
-            if !along && c.from - end > 0.12 * size && !c.blank() && words.last().is_some_and(|w| !w.text.ends_with(' ')) {
+            // Several spaces in a row are only wide, and no line starts with one.
+            let spaced = |words: &[Word]| words.last().is_none_or(|w| w.text.ends_with(' '));
+            if !along && c.from - end > 0.12 * size && !c.blank() && !spaced(&words) {
                 words.last_mut().unwrap().text.push(' ');
             }
             for (i, l) in c.text.chars().enumerate() {
-                let at = i as f64 * step + if along { pen } else { c.from - self.from };
-                match words.last_mut() {
-                    // Several spaces in a row are only wide, and no line starts with one.
-                    Some(w) if l.is_whitespace() && w.text.ends_with(' ') => {}
-                    None if l.is_whitespace() => {}
-                    Some(w) if l.is_whitespace() || !w.text.ends_with(' ') => w.text.push(if l.is_whitespace() { ' ' } else { l }),
-                    _ => words.push(Word { text: l.into(), at: at as f32 }),
+                match (l.is_whitespace(), spaced(&words)) {
+                    (true, true) => {}
+                    (false, true) => {
+                        let at = i as f64 * step + if along { pen } else { c.from - self.from };
+                        words.push(Word { text: l.into(), at: at as f32 });
+                    }
+                    (blank, false) => words.last_mut().unwrap().text.push(if blank { ' ' } else { l }),
                 }
             }
             pen += c.to - c.from;
@@ -238,7 +242,9 @@ impl Scribe {
             r.rtl = last;
             turned.push(order::logical(cells, last));
         }
-        order::brackets(&mut turned);
+        if rows.iter().any(|r| r.left) {
+            order::brackets(&mut turned);
+        }
         let mut lines: Vec<Line> = vec![];
         for (r, cells) in rows.iter().zip(turned) {
             let line = r.line(cells, r.rtl);
@@ -298,6 +304,9 @@ impl Scribe {
 
 /// No-break spaces are spaces and joined letters are letters to whoever searches or copies.
 fn readable(text: &str) -> String {
+    if text.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        return text.into();
+    }
     text.chars().filter(|c| c.is_whitespace() || !c.is_control()).map(|c| if c.is_whitespace() { " ".into() } else { plain(c) }).collect()
 }
 

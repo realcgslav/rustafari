@@ -3515,6 +3515,9 @@ letters are mirrored, and its map says other words than the shapes.
 wide. A line with joined letters is stretched as a whole, and the space after each word takes up the rest. Placing every word by a margin
 was exact too, but left gaps and overlaps in the coloured band.
 
+**The price.** Reading the text of a book of 352 pages takes 13% more instructions (2517 to 2834 million) and 1.6 MB more in the reader's process. The first
+version took 18%: it copied every letter once more. Start-up memory is the same.
+
 **Not solved:** a font whose map is lost (Tamil through Ghostscript: 60). The shapes themselves could still be recognised. A Korean word split at the
 end of a line gets a space, in every viewer. A search for papers brought
 benchmarks of English articles (Bast and Korzen, 2017) and none on the order of letters in other scripts; the notes that exist are in issues of extraction tools.
