@@ -49,28 +49,35 @@ macro_rules! round {
 round!(round32, f32);
 round!(round64, f64);
 
-/// Conversions to integers that trap when the result doesn't fit. Numbers strictly between `lo` and `hi` do.
+/// Conversions to integers that give nothing when the result doesn't fit. Numbers strictly between `lo` and `hi` do.
 macro_rules! whole {
     ($x:expr, $t:ty, $lo:expr, $hi:expr) => {{
         let x = $x as f64;
-        if x.is_nan() {
-            return Err(Trap::NotANumber);
-        }
-        if x <= $lo || x >= $hi {
-            return Err(Trap::IntegerOverflow);
+        // Written so that NaN stops here too.
+        if !(x > $lo && x < $hi) {
+            return None;
         }
         x as $t as u64
     }};
 }
 
-pub fn num1(op: u8, v: u64) -> Result<u64, Trap> {
+/// Why a conversion of `v` gave nothing.
+#[cold]
+pub fn no_integer(op: u8, v: u64) -> Trap {
+    let nan = if matches!(op, 0xA8 | 0xA9 | 0xAE | 0xAF) { f32::from_bits(v as u32).is_nan() } else { f64::from_bits(v).is_nan() };
+    if nan { Trap::NotANumber } else { Trap::IntegerOverflow }
+}
+
+/// `None`: a conversion to an integer that can't be done. (An `Option` comes back in registers, and a `Result` with the
+/// reason would come on the stack, after which the interpreter couldn't jump to the next operation.)
+pub fn num1(op: u8, v: u64) -> Option<u64> {
     let f = f32::from_bits(v as u32);
     let d = f64::from_bits(v);
     // The nearest numbers of 64 bits below the ranges of 64-bit integers.
     const UNDER: f64 = -9223372036854777856.0;
     const TWO63: f64 = 9223372036854775808.0;
     const TWO64: f64 = 18446744073709551616.0;
-    Ok(match op {
+    Some(match op {
         // Saturating conversions: exactly what `as` does.
         0 => f as i32 as u64,
         1 => f as u32 as u64,

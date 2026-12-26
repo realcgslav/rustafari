@@ -12,7 +12,7 @@
 use crate::Trap;
 use crate::code::{Code, Op};
 use crate::module::Module;
-use crate::num::{num1, num2};
+use crate::num::{no_integer, num1, num2};
 use crate::simd;
 use crate::store::{Global, Instance, func_of};
 use std::cell::Cell;
@@ -1156,11 +1156,61 @@ operations! {
 
     Num1 |op, rest, regs, mem, ctx| {
         match num1(op.x(), r!(regs[op.b])) {
-            Ok(v) => set!(regs[op.a] = v),
-            Err(t) => return ctx.trap(rest, t),
+            Some(v) => set!(regs[op.a] = v),
+            None => return ctx.trap(rest, no_integer(op.x(), r!(regs[op.b]))),
         }
     }
     Num2 |op, rest, regs, mem, ctx| {
         set!(regs[op.a] = num2(op.x(), r!(regs[op.b]), r!(regs[op.c()])));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code::FuncCode;
+    use crate::{Module, Outcome, Store, Trap};
+    use std::sync::Arc;
+
+    /// Every operation, tens of thousands of times one after another. If its last call were no jump, every time would
+    /// leave something on the stack, which is much too small for that.
+    #[test]
+    fn every_operation_ends_with_a_jump() {
+        const TIMES: usize = 40_000;
+        if !TAIL {
+            return;
+        }
+        // A memory, a global variable and a function that does nothing.
+        const BYTES: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x02\x01\0\x05\x03\x01\0\x10\x06\x06\x01\x7E\x01\x42\0\x0B\x0A\x04\x01\x02\0\x0B";
+        use Code::*;
+        // These leave the function, stop, or can't come one after another.
+        let not = [Data, Unreachable, BrTable, Ret, Ret1, RetN, Call, CallImport, CallIndirect, TailCall, Slow, Simd].map(|c| c as usize);
+        let plain = (0..HANDLERS.len()).filter(|c| !not.contains(c)).map(|c| {
+            // The numbers of registers, of the global variable, or of the next operation.
+            let imm: fn(usize) -> u32 = if [GlobalGet as usize, GlobalSet as usize].contains(&c) { |_| 0 } else { |_| 2 | 4 << 16 };
+            let jump = (Br as usize..BrTable as usize).contains(&c) || (BrEq32 as usize..=BrNotLeF64 as usize).contains(&c) && !(EqF32 as usize..=LeF64 as usize).contains(&c);
+            (format!("operation {c}"), HANDLERS[c], (c == Const64 as usize) as usize, if jump { |next| next as u32 } else { imm })
+        });
+        let wide = simd::ALL.map(|n| (format!("operation 0x{n:x} on 128 bits"), simd::handler(n), simd::words(n), (|_| 2 | 4 << 16) as fn(usize) -> u32));
+        for (name, run, words, imm) in plain.chain(wide) {
+            let mut ops = Vec::new();
+            for _ in 0..TIMES {
+                ops.push(Instr { run, a: 8, b: 0, imm: imm(ops.len() + 1) });
+                ops.extend(std::iter::repeat_n(Instr { run: HANDLERS[0], a: 0, b: 0, imm: 0 }, words));
+            }
+            ops.push(Instr { run: HANDLERS[Unreachable as usize], a: 0, b: 0, imm: 0 });
+            let done = std::thread::Builder::new().stack_size(128 << 10).spawn(move || {
+                let module = Arc::new(Module::new(BYTES).unwrap());
+                let code = FuncCode { ops: ops.into(), regs: 16, catches: Box::default() };
+                assert!(module.funcs[0].code.set(Some(Box::new(code))).is_ok());
+                let mut store = Store::default();
+                let inst = store.instantiate(module, &[]).unwrap();
+                let call = store.begin(store.func(inst, 0), &[1; 8]).unwrap();
+                let end = store.resume(i32::MAX);
+                store.finish(call);
+                matches!(end, Outcome::Trap(Trap::Unreachable))
+            });
+            assert!(done.unwrap().join().unwrap(), "{name}");
+        }
     }
 }

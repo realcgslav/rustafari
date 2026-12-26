@@ -1,5 +1,5 @@
 //! Runs an exported function of a module: `run FILE NAME ARGUMENTS..`. Whole numbers are `i32` or `i64`, as the function
-//! wants, and others `f64`. The module may import `clock_ms`, and nothing else does anything.
+//! wants, and others `f64`. Without a name it only reads the module. The module may import `clock_ms`, and nothing else does anything.
 
 use rf_wasm::{Extern, ExternKind, Module, Outcome, Store, ValType};
 use std::sync::Arc;
@@ -11,6 +11,10 @@ fn main() {
     let start = Instant::now();
     let module = Arc::new(Module::new(bytes).unwrap_or_else(|e| panic!("{e}")));
     let read = start.elapsed();
+    let Some(name) = args.get(1) else {
+        println!("read in {read:?}, {} functions, {} KB", module.func_count(), module.memory_used() / 1024);
+        return;
+    };
     let mut store = Store::default();
     let mut imports = Vec::new();
     for (i, x) in module.imports.iter().enumerate() {
@@ -21,10 +25,6 @@ fn main() {
         });
     }
     let inst = store.instantiate(module.clone(), &imports).unwrap_or_else(|e| panic!("{e:?}"));
-    let Some(name) = args.get(1) else {
-        println!("read in {read:?}, {} functions, {} KB", module.func_count(), module.memory_used() / 1024);
-        return;
-    };
     let e = module.exports.iter().find(|e| *e.name == **name && e.kind == ExternKind::Func).expect("an exported function");
     let f = store.func(inst, e.index);
     let ty = store.func_type(store.type_of(f)).clone();

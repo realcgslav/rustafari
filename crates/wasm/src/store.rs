@@ -72,7 +72,9 @@ enum Function {
 
 #[derive(Default)]
 struct Memory {
+    /// Empty while the embedder has the bytes.
     data: Vec<u8>,
+    pages: u32,
     /// The most pages it may have.
     most: Option<u32>,
 }
@@ -175,8 +177,9 @@ pub struct Store {
     at: Place,
     /// The first register free for a call from outside.
     top: u32,
-    /// The most bytes that all memories may take together.
+    /// The most bytes that all memories and tables may take together.
     pub memory_limit: usize,
+    used: usize,
 }
 
 impl Default for Store {
@@ -196,6 +199,7 @@ impl Default for Store {
             at: NOWHERE,
             top: 0,
             memory_limit: 1 << 32,
+            used: 0,
         }
     }
 }
@@ -270,16 +274,20 @@ impl Store {
         }
     }
 
-    fn memory_used(&self) -> usize {
-        self.memories.items.iter().map(|m| m.data.len()).sum()
+    /// Notes that `n` more bytes are used, if there is room for them.
+    fn charge(&mut self, n: usize) -> Option<()> {
+        let used = self.used.checked_add(n)?;
+        (used <= self.memory_limit).then(|| self.used = used)
+    }
+    /// The bytes of all memories and tables.
+    pub fn memory_used(&self) -> usize {
+        self.used
     }
     /// `None` when there is no memory for it.
     pub fn new_memory(&mut self, limits: Limits) -> Option<u32> {
         let n = limits.min as usize * PAGE;
-        if n > self.memory_limit.saturating_sub(self.memory_used()) {
-            return None;
-        }
-        Some(self.memories.add(Memory { data: zeros(n)?, most: limits.max }))
+        self.charge(n)?;
+        Some(self.memories.add(Memory { data: zeros(n)?, pages: limits.min, most: limits.max }))
     }
     /// The bytes of a memory. The embedder may take them away while nothing runs, and has to bring them back.
     pub fn memory(&mut self, m: u32) -> &mut Vec<u8> {
@@ -287,20 +295,20 @@ impl Store {
     }
     pub fn memory_limits(&self, m: u32) -> Limits {
         let m = &self.memories[m];
-        Limits { min: (m.data.len() / PAGE) as u32, max: m.most }
+        Limits { min: m.pages, max: m.most }
     }
     /// Makes a memory `by` pages larger. Gives its size before, or `None` when that can't be.
     pub fn grow_memory(&mut self, m: u32, by: u32) -> Option<u32> {
-        let room = self.memory_limit.saturating_sub(self.memory_used());
-        let mem = &mut self.memories[m];
-        let old = mem.data.len();
-        let pages = (old / PAGE) as u32;
+        let (pages, most) = (self.memories[m].pages, self.memories[m].most);
         let new = pages.checked_add(by)?;
-        if new > mem.most.unwrap_or(MAX_PAGES).min(MAX_PAGES) || by as usize * PAGE > room {
+        if new > most.unwrap_or(MAX_PAGES).min(MAX_PAGES) {
             return None;
         }
         if by > 0 {
+            self.charge(by as usize * PAGE)?;
+            let mem = &mut self.memories[m];
             enlarge(&mut mem.data, new as usize * PAGE)?;
+            mem.pages = new;
         }
         Some(pages)
     }
@@ -309,6 +317,7 @@ impl Store {
         if ty.limits.min > MAX_TABLE {
             return None;
         }
+        self.charge(ty.limits.min as usize * 8)?;
         Some(self.tables.add(Table { items: vec![init; ty.limits.min as usize], ty }))
     }
     pub fn table(&self, t: u32) -> &[u64] {
@@ -323,12 +332,14 @@ impl Store {
         Some(())
     }
     pub fn grow_table(&mut self, t: u32, by: u32, v: u64) -> Option<u32> {
-        let t = &mut self.tables[t];
-        let old = t.items.len() as u32;
+        let old = self.tables[t].items.len() as u32;
         let new = old.checked_add(by)?;
-        if new > t.ty.limits.max.unwrap_or(MAX_TABLE).min(MAX_TABLE) || t.items.try_reserve(by as usize).is_err() {
+        if new > self.tables[t].ty.limits.max.unwrap_or(MAX_TABLE).min(MAX_TABLE) {
             return None;
         }
+        self.charge(by as usize * 8)?;
+        let t = &mut self.tables[t];
+        t.items.try_reserve(by as usize).ok()?;
         t.items.resize(new as usize, v);
         Some(old)
     }

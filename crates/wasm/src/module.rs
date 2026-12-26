@@ -70,7 +70,7 @@ pub(crate) struct Func {
     start: u32,
     end: u32,
     /// Written at the first call. An empty one stands for a function that can't be run.
-    code: OnceLock<Option<Box<FuncCode>>>,
+    pub(crate) code: OnceLock<Option<Box<FuncCode>>>,
 }
 impl Func {
     pub fn body(&self) -> Range<usize> {

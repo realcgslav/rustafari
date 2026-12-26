@@ -124,10 +124,13 @@ macro_rules! numeric {
             $(handler! {
                 pub fn $name<'a, 'c>(ip: &'a [Instr], regs: &'a Regs, mem: &'c mut [u8], ctx: &'c mut Context<'a>) {
                     let Some((op, rest)) = ip.split_first() else { return };
-                    let mut fields = [op.b, op.c(), op.d()].into_iter();
-                    $(let $x = <$t as Operand>::read(regs, fields.next().unwrap_or(0));)+
-                    let r: $r = $e;
-                    r.write(regs, op.a);
+                    // What lies on the stack has to be gone before the last call, or that isn't a jump.
+                    {
+                        let mut fields = [op.b, op.c(), op.d()].into_iter();
+                        $(let $x = <$t as Operand>::read(regs, fields.next().unwrap_or(0));)+
+                        let r: $r = $e;
+                        r.write(regs, op.a);
+                    }
                     next!(rest, regs, mem, ctx)
                 }
             })*
@@ -564,6 +567,17 @@ memory! {
 pub(crate) fn handler(n: u16) -> Handler {
     HANDLERS[n as usize]
 }
+/// How many words of data follow an operation.
+#[cfg(test)]
+pub(crate) fn words(n: u16) -> usize {
+    match n {
+        0x0C | 0x0D => 2,
+        0x54..=0x5B => 1,
+        _ => 0,
+    }
+}
+#[cfg(test)]
+pub(crate) const ALL: std::ops::Range<u16> = 0..COUNT as u16;
 /// The arguments and the result of an operation. `None`: there is no such operation, or it isn't one of numbers only.
 pub(crate) fn shape(n: u32) -> Option<&'static Shape> {
     SHAPES.get(n as usize)?.as_ref()
