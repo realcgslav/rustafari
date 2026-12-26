@@ -121,7 +121,12 @@ pub struct Parser<'a> {
     prev_end: u32,
     pub ast: Ast,
     refs: Vec<Ref>,
+    /// Names that the function being closed has used already, by their number, with the number of that closing.
+    seen: [(PropKey, u32); SEEN],
+    round: u32,
     stack: Vec<u32>,
+    /// See [`Parser::list`].
+    items: Vec<NodeId>,
     hoists: Vec<Hoist>,
     hoist_marks: Vec<usize>,
     big_scopes: FxMap<(u32, PropKey), u32>,
@@ -136,6 +141,9 @@ pub struct Parser<'a> {
     /// Miejsca `...x` w obiektach, po których stał przecinek: nie mogą stać się wzorcem.
     rest_commas: Vec<u32>,
     pife: u32,
+    /// How far literals of nothing but data were looked for, and the long ones found.
+    looked: u32,
+    long: Vec<(u32, u32)>,
     table: FnTable,
     /// Funkcje async i generatory w blokach: ich nazw nie wolno powtarzać.
     special_funcs: Vec<(u32, PropKey)>,
@@ -152,6 +160,27 @@ pub struct Parser<'a> {
 const BREATH: u32 = 64;
 
 const NO_POS: u32 = u32::MAX;
+
+const SEEN: usize = 128;
+
+/// `retain` that leaves everything before `from` alone.
+trait RetainFrom<T> {
+    fn retain_from(&mut self, from: usize, keep: impl FnMut(&T) -> bool);
+}
+impl<T: Copy> RetainFrom<T> for Vec<T> {
+    #[inline]
+    fn retain_from(&mut self, from: usize, mut keep: impl FnMut(&T) -> bool) {
+        let mut w = from;
+        for r in from..self.len() {
+            let x = self[r];
+            if keep(&x) {
+                self[w] = x;
+                w += 1;
+            }
+        }
+        self.truncate(w);
+    }
+}
 
 /// Adres bieżącej ramki stosu, tylko do porównań z limitem.
 #[inline(always)]
@@ -181,7 +210,10 @@ impl<'a> Parser<'a> {
             prev_end: pos as u32,
             ast: Ast::new(),
             refs: Vec::new(),
+            seen: [(PropKey::NONE, 0); SEEN],
+            round: 0,
             stack: Vec::new(),
+            items: Vec::new(),
             hoists: Vec::new(),
             hoist_marks: Vec::new(),
             big_scopes: FxMap::default(),
@@ -192,6 +224,8 @@ impl<'a> Parser<'a> {
             await_name: 0,
             rest_commas: Vec::new(),
             pife: NO_POS,
+            looked: 0,
+            long: Vec::new(),
             table: FnTable::default(),
             special_funcs: Vec::new(),
             known: None,
@@ -213,7 +247,7 @@ impl<'a> Parser<'a> {
             p.ctx.strict = true;
             p.ctx.is_async = true;
         }
-        p.advance()?;
+        p.skip()?;
         let scope = p.open(ScopeKind::Script);
         p.directives(None)?;
         let mut items = Vec::new();
@@ -291,7 +325,7 @@ impl<'a> Parser<'a> {
         p.known = Some(known);
         p.ctx = Ctx { strict: f.strict, super_prop: true, super_call: true, new_target: true, ..Ctx::default() };
         p.lx.pos = f.head as usize;
-        p.advance()?;
+        p.skip()?;
         let root = if f.kind == FnKind::Arrow { p.arrow_direct(f)? } else { p.function_rest(Func { eager: true, ..f })? };
         Ok(Parsed { ast: p.ast, root, table: p.table, module: None })
     }
@@ -300,40 +334,49 @@ impl<'a> Parser<'a> {
 
     fn advance(&mut self) -> PResult<Token> {
         let t = self.tok;
-        self.prev_end = t.end;
-        self.tok = self.lx.next(self.heap)?;
+        self.skip()?;
         Ok(t)
+    }
+    fn skip(&mut self) -> PResult<()> {
+        self.prev_end = self.tok.end;
+        self.lx.next(self.heap, &mut self.tok)
     }
     fn peek(&mut self) -> Token {
         let pos = self.lx.pos;
-        let t = self.lx.next(self.heap).unwrap_or(Token { kind: Tok::Eof, ..self.tok });
+        let mut t = self.tok;
+        if self.lx.next(self.heap, &mut t).is_err() {
+            t.kind = Tok::Eof;
+        }
         self.lx.pos = pos;
         t
     }
     /// Czy drugi token za bieżącym to `k` (`async of => ...` w nagłówku `for`).
     fn after_next(&mut self, k: Tok) -> bool {
         let pos = self.lx.pos;
-        let _ = self.lx.next(self.heap);
-        let t = self.lx.next(self.heap);
+        let mut t = self.tok;
+        _ = self.lx.next(self.heap, &mut t);
+        let ok = self.lx.next(self.heap, &mut t).is_ok();
         self.lx.pos = pos;
-        t.is_ok_and(|t| t.kind == k)
+        ok && t.kind == k
     }
     fn eat(&mut self, k: Tok) -> PResult<bool> {
         let ok = self.tok.kind == k;
         if ok {
-            self.advance()?;
+            self.skip()?;
         }
         Ok(ok)
     }
-    fn expect(&mut self, k: Tok) -> PResult<Token> {
-        if self.tok.kind == k { self.advance() } else { self.unexpected() }
+    fn expect(&mut self, k: Tok) -> PResult<()> {
+        if self.tok.kind == k { self.skip() } else { self.unexpected() }
     }
+    #[cold]
     fn error_at<T>(&self, msg: &str, pos: u32) -> PResult<T> {
-        Err(SyntaxError { msg: msg.into(), pos })
+        Err(Box::new(SyntaxError { msg: msg.into(), pos }))
     }
     fn error<T>(&self, msg: &str) -> PResult<T> {
         self.error_at(msg, self.tok.start)
     }
+    #[cold]
     fn unexpected<T>(&self) -> PResult<T> {
         if self.tok.kind == Tok::Eof {
             return self.error("Unexpected end of input");
@@ -350,7 +393,7 @@ impl<'a> Parser<'a> {
     }
     fn semicolon(&mut self) -> PResult<()> {
         match self.tok.kind {
-            Tok::Semi => self.advance().map(|_| ()),
+            Tok::Semi => self.skip(),
             Tok::RBrace | Tok::Eof => Ok(()),
             _ if self.tok.nl => Ok(()),
             _ => self.unexpected(),
@@ -361,6 +404,13 @@ impl<'a> Parser<'a> {
             return self.error("Maximum call stack size exceeded");
         }
         Ok(())
+    }
+    /// Turns what `items` got since `from` into a list of the tree. Unfinished lists of all constructions around lie in one
+    /// vector, so none of them needs an allocation.
+    fn list(&mut self, from: usize) -> List {
+        let l = self.ast.list(&self.items[from..]);
+        self.items.truncate(from);
+        l
     }
     fn add(&mut self, n: Node, pos: u32) -> NodeId {
         self.ast.add(n, pos)
@@ -399,37 +449,38 @@ impl<'a> Parser<'a> {
             self.big_scopes.entry((scope, name)).or_insert(n as u32 - 1);
         }
     }
-    /// Przypisuje użycia do deklaracji zakresu; nieznalezione zostają na liście.
+    /// Matches uses with the declarations of the scope; those not found stay on the list.
     fn resolve(&mut self, scope: u32) {
-        let s = &self.ast.scopes[scope as usize];
-        let (from, eval, switch, ndecl) = (s.refs as usize, s.eval, s.kind == ScopeKind::Switch, s.decls.len());
-        if ndecl > 0 {
-            let mut w = from;
-            for r in from..self.refs.len() {
-                let x = self.refs[r];
-                if let Some(i) = self.find_decl(scope, x.name) {
-                    let d = &mut self.ast.scopes[scope as usize].decls[i];
-                    d.captured |= x.crossed;
-                    d.tdz |= switch || x.pos < d.pos;
+        let s = &mut self.ast.scopes[scope as usize];
+        let (from, eval, switch) = (s.refs as usize, s.eval, s.kind == ScopeKind::Switch);
+        let mut decls = std::mem::take(&mut s.decls);
+        if !decls.is_empty() {
+            let big = &self.big_scopes;
+            let small = decls.len() <= 8;
+            self.refs.retain_from(from, |x| {
+                let found = if small {
+                    decls.iter_mut().find(|d| d.name == x.name)
                 } else {
-                    self.refs[w] = x;
-                    w += 1;
+                    big.get(&(scope, x.name)).map(|&i| &mut decls[i as usize])
+                };
+                let Some(d) = found else { return true };
+                d.captured |= x.crossed;
+                d.tdz |= switch || x.pos < d.pos;
+                false
+            });
+            if !small {
+                for d in &decls {
+                    self.big_scopes.remove(&(scope, d.name));
                 }
-            }
-            self.refs.truncate(w);
-        }
-        if ndecl > 8 {
-            for i in 0..ndecl {
-                let name = self.ast.scopes[scope as usize].decls[i].name;
-                self.big_scopes.remove(&(scope, name));
             }
         }
         if eval {
-            for d in &mut self.ast.scopes[scope as usize].decls {
+            for d in &mut decls {
                 d.captured = true;
                 d.tdz = true;
             }
         }
+        self.ast.scopes[scope as usize].decls = decls;
     }
     fn close(&mut self) {
         let Some(scope) = self.stack.pop() else { return };
@@ -624,39 +675,40 @@ impl<'a> Parser<'a> {
         };
         self.expect(Tok::LParen)?;
         f.param_scope = self.open(ScopeKind::Params);
-        let mut params = Vec::new();
+        let from = self.items.len();
         let mut open = true;
         while self.tok.kind != Tok::RParen {
             let pos = self.tok.start;
             if self.eat(Tok::Ellipsis)? {
                 let t = self.binding_target(DeclKind::Param)?;
-                params.push(self.add(Node::Rest(t), pos));
+                let n = self.add(Node::Rest(t), pos);
+                self.items.push(n);
                 break;
             }
             let p = self.binding_element(DeclKind::Param)?;
             open &= !matches!(self.ast.nodes[p as usize], Node::Default { .. });
             f.length += open as u32;
-            params.push(p);
+            self.items.push(p);
             if self.tok.kind != Tok::RParen {
                 self.expect(Tok::Comma)?;
             }
         }
         let ok = match f.kind {
-            FnKind::Getter => params.is_empty(),
-            FnKind::Setter => params.len() == 1 && !matches!(self.ast.nodes[params[0] as usize], Node::Rest(_)),
+            FnKind::Getter => self.items.len() == from,
+            FnKind::Setter => matches!(self.items[from..], [p] if !matches!(self.ast.nodes[p as usize], Node::Rest(_))),
             _ => true,
         };
         if !ok {
             return self.error("Getter must not have any formal parameters, and setter must have exactly one");
         }
         self.expect(Tok::RParen)?;
-        f.params = self.ast.list(&params);
+        f.params = self.list(from);
         self.body(f, mark, saved)
     }
 
     /// Ciało funkcji od `{` i wszystko, co trzeba zrobić na jej końcu.
     fn body(&mut self, mut f: Func, mark: Mark, saved: Ctx) -> PResult<u32> {
-        let params = self.ast.items(f.params).to_vec();
+        let params = self.ast.items(f.params);
         f.simple = params.iter().all(|&p| matches!(self.ast.nodes[p as usize], Node::Ident(_)));
         f.param_exprs = !params.iter().all(|&p| match self.ast.nodes[p as usize] {
             Node::Rest(r) => matches!(self.ast.nodes[r as usize], Node::Ident(_)),
@@ -676,12 +728,13 @@ impl<'a> Parser<'a> {
         } else {
             self.expect(Tok::LBrace)?;
             self.directives(Some(&f))?;
-            let mut items = Vec::new();
+            let from = self.items.len();
             while self.tok.kind != Tok::RBrace {
-                items.push(self.statement(true)?);
+                let n = self.statement(true)?;
+                self.items.push(n);
             }
             f.end = self.tok.end;
-            f.body = self.ast.list(&items);
+            f.body = self.list(from);
         }
         f.strict = self.ctx.strict;
         self.close();
@@ -692,7 +745,7 @@ impl<'a> Parser<'a> {
         (self.last_await, self.await_name) = awaits;
         // Kolejny token czytamy już w kontekście otaczającego kodu.
         if f.expr == 0 {
-            self.advance()?;
+            self.skip()?;
         }
         if self.known.is_none() {
             let free = self.table.free.len() as u32;
@@ -752,39 +805,37 @@ impl<'a> Parser<'a> {
         f.has_eval = eval;
         let from = self.ast.scopes[scope as usize].refs as usize;
         if f.kind != FnKind::Arrow {
-            let mut own = vec![atoms::this, atoms::new_target, atoms::active_fn];
-            if f.kind != FnKind::Fields {
-                own.push(atoms::arguments);
+            // Four names that every function has, and perhaps its own one.
+            let args = if f.kind == FnKind::Fields { PropKey::NONE } else { atoms::arguments };
+            let itself = if f.self_name { f.name } else { PropKey::NONE };
+            let own = [atoms::this, atoms::new_target, atoms::active_fn, args, itself];
+            let (mut used, mut crossed) = ([eval; 5], [eval; 5]);
+            for r in &self.refs[from..] {
+                if let Some(i) = own.iter().position(|&n| n == r.name) {
+                    used[i] = true;
+                    crossed[i] |= r.crossed;
+                }
             }
-            if f.self_name {
-                own.push(f.name);
-            }
-            for name in own {
-                if self.find_decl(scope, name).is_some() {
+            let mut direct = [PropKey::NONE; 3];
+            for (i, name) in own.into_iter().enumerate() {
+                if name == PropKey::NONE || !used[i] || self.find_decl(scope, name).is_some() {
                     continue;
                 }
-                let mut uses = self.refs[from..].iter().filter(|r| r.name == name).peekable();
-                if uses.peek().is_none() && !eval {
-                    continue;
-                }
-                let crossed = eval || uses.any(|r| r.crossed);
                 f.uses_this |= name == atoms::this;
                 f.uses_args |= name == atoms::arguments;
-                let kind = if f.self_name && name == f.name { DeclKind::FnName } else { DeclKind::Pseudo };
-                let direct = [atoms::this, atoms::new_target, atoms::active_fn].contains(&name);
-                if direct && !crossed {
-                    // Zwykłe `this` kod czyta wprost z ramki, bez zmiennej.
-                    let mut i = 0;
-                    self.refs.retain(|r| {
-                        i += 1;
-                        i <= from || r.name != name
-                    });
+                if i < 3 && !crossed[i] {
+                    // Code reads an ordinary `this` straight from the frame, with no variable.
+                    direct[i] = name;
                     continue;
                 }
-                self.push_decl(scope, name, kind, crossed);
+                let kind = if f.self_name && name == f.name { DeclKind::FnName } else { DeclKind::Pseudo };
+                self.push_decl(scope, name, kind, crossed[i]);
                 if let Some(d) = self.ast.scopes[scope as usize].decls.last_mut() {
                     d.pos = 0;
                 }
+            }
+            if direct != [PropKey::NONE; 3] {
+                self.refs.retain_from(from, |r| !direct.contains(&r.name));
             }
         }
         self.resolve(scope);
@@ -793,27 +844,30 @@ impl<'a> Parser<'a> {
         }
         self.cross(from);
     }
-    /// Pozostałe użycia wychodzą poza funkcję: oznaczamy je i usuwamy powtórki.
+    /// The remaining uses go beyond the function: marks them and removes repeated ones.
     fn cross(&mut self, from: usize) {
-        if self.refs.len() - from > 24 {
-            let mut seen = FxMap::default();
-            let mut i = 0;
-            self.refs.retain(|r| {
-                i += 1;
-                i <= from || seen.insert(r.name, ()).is_none()
-            });
-        } else {
-            let mut w = from;
-            for r in from..self.refs.len() {
-                let x = self.refs[r];
-                if !self.refs[from..w].iter().any(|y| y.name == x.name) {
-                    self.refs[w] = x;
-                    w += 1;
-                }
-            }
-            self.refs.truncate(w);
+        // So many names would keep taking each other's places in the small table.
+        if self.refs.len() - from > 16 * SEEN {
+            let mut all = FxMap::default();
+            self.refs.retain_from(from, |x| all.insert(x.name, ()).is_none());
+            self.refs[from..].iter_mut().for_each(|r| r.crossed = true);
+            return;
         }
-        self.refs[from..].iter_mut().for_each(|r| r.crossed = true);
+        self.round += 1;
+        let (round, seen) = (self.round, &mut self.seen);
+        let mut w = from;
+        for r in from..self.refs.len() {
+            let x = self.refs[r];
+            let place = &mut seen[x.name.0 as usize % SEEN];
+            // Another name in this place hides whether this one was here before.
+            let known = place.1 == round && (place.0 == x.name || self.refs[from..w].iter().any(|y| y.name == x.name));
+            if !known {
+                *place = (x.name, round);
+                self.refs[w] = Ref { crossed: true, ..x };
+                w += 1;
+            }
+        }
+        self.refs.truncate(w);
     }
 
     fn skip_function(&mut self, mut f: Func, i: FnInfo, known: &'a FnTable) -> PResult<u32> {
@@ -834,7 +888,7 @@ impl<'a> Parser<'a> {
         }
         self.lx.pos = i.end as usize;
         self.tok.end = i.end;
-        self.advance()?;
+        self.skip()?;
         self.ast.funcs.push(f);
         Ok(self.ast.funcs.len() as u32 - 1)
     }
@@ -871,7 +925,7 @@ impl<'a> Parser<'a> {
         let eager = self.pife == start && !decl;
         let is_async = self.tok.is(atoms::async_);
         if is_async {
-            self.advance()?;
+            self.skip()?;
         }
         self.expect(Tok::Function)?;
         let is_gen = self.eat(Tok::Star)?;
@@ -900,8 +954,8 @@ impl<'a> Parser<'a> {
         Ok((self.function_rest(f)?, name, name_pos))
     }
 
-    /// Strzałka, której parametry już sparsowano jako wyrażenia.
-    fn arrow(&mut self, params: Vec<NodeId>, start: u32, is_async: bool, mark: Mark, refs: usize) -> PResult<NodeId> {
+    /// An arrow function whose parameters, `items` from `from`, were already read as expressions.
+    fn arrow(&mut self, from: usize, start: u32, is_async: bool, mark: Mark, refs: usize) -> PResult<NodeId> {
         if self.tok.nl {
             return self.unexpected();
         }
@@ -920,13 +974,14 @@ impl<'a> Parser<'a> {
             self.ctx.is_async = true;
         }
         let mut open = true;
-        for &p in &params {
+        for i in from..self.items.len() {
+            let p = self.items[i];
             self.to_pattern(p, Some(DeclKind::Param))?;
             open &= !matches!(self.ast.nodes[p as usize], Node::Default { .. } | Node::Rest(_));
             f.length += open as u32;
         }
         self.cover_err = NO_POS;
-        f.params = self.ast.list(&params);
+        f.params = self.list(from);
         self.arrow_body(f, mark, saved)
     }
     fn arrow_body(&mut self, f: Func, mark: Mark, saved: Ctx) -> PResult<NodeId> {
@@ -953,28 +1008,31 @@ impl<'a> Parser<'a> {
         let start = self.tok.start;
         let mut f = Func { eager: true, start, length: 0, ..f };
         if f.is_async {
-            self.advance()?;
+            self.skip()?;
         }
         f.param_scope = self.open(ScopeKind::Params);
-        let mut params = Vec::new();
+        let from = self.items.len();
         if self.eat(Tok::LParen)? {
             while self.tok.kind != Tok::RParen {
                 let pos = self.tok.start;
                 if self.eat(Tok::Ellipsis)? {
                     let t = self.binding_target(DeclKind::Param)?;
-                    params.push(self.add(Node::Rest(t), pos));
+                    let n = self.add(Node::Rest(t), pos);
+                    self.items.push(n);
                 } else {
-                    params.push(self.binding_element(DeclKind::Param)?);
+                    let n = self.binding_element(DeclKind::Param)?;
+                    self.items.push(n);
                 }
                 if self.tok.kind != Tok::RParen {
                     self.expect(Tok::Comma)?;
                 }
             }
-            self.advance()?;
+            self.skip()?;
         } else {
-            params.push(self.binding_target(DeclKind::Param)?);
+            let n = self.binding_target(DeclKind::Param)?;
+            self.items.push(n);
         }
-        f.params = self.ast.list(&params);
+        f.params = self.list(from);
         let saved = self.ctx;
         let n = self.arrow_body(f, mark, saved)?;
         match self.ast.nodes[n as usize] {
@@ -1050,7 +1108,7 @@ impl<'a> Parser<'a> {
         if self.ctx.strict && (a == atoms::eval || a == atoms::arguments) {
             return self.error("Unexpected eval or arguments in strict mode");
         }
-        self.advance()?;
+        self.skip()?;
         Ok(a)
     }
     fn declare_binding(&mut self, name: PropKey, kind: DeclKind, pos: u32) -> PResult<()> {
@@ -1064,36 +1122,41 @@ impl<'a> Parser<'a> {
         let pos = self.tok.start;
         match self.tok.kind {
             Tok::LBracket => {
-                self.advance()?;
-                let mut items = Vec::new();
+                self.skip()?;
+                let from = self.items.len();
                 loop {
                     let pos = self.tok.start;
                     match self.tok.kind {
                         Tok::RBracket => break,
                         Tok::Comma => {
-                            self.advance()?;
-                            items.push(self.add(Node::Elision, pos));
+                            self.skip()?;
+                            let n = self.add(Node::Elision, pos);
+                            self.items.push(n);
                             continue;
                         }
                         Tok::Ellipsis => {
-                            self.advance()?;
+                            self.skip()?;
                             let t = self.binding_target(kind)?;
-                            items.push(self.add(Node::Rest(t), pos));
+                            let n = self.add(Node::Rest(t), pos);
+                            self.items.push(n);
                             break;
                         }
-                        _ => items.push(self.binding_element(kind)?),
+                        _ => {
+                            let n = self.binding_element(kind)?;
+                            self.items.push(n);
+                        }
                     }
                     if self.tok.kind != Tok::RBracket {
                         self.expect(Tok::Comma)?;
                     }
                 }
                 self.expect(Tok::RBracket)?;
-                let l = self.ast.list(&items);
+                let l = self.list(from);
                 Ok(self.add(Node::ArrayPat(l), pos))
             }
             Tok::LBrace => {
-                self.advance()?;
-                let mut items = Vec::new();
+                self.skip()?;
+                let from = self.items.len();
                 while self.tok.kind != Tok::RBrace {
                     let pos = self.tok.start;
                     if self.eat(Tok::Ellipsis)? {
@@ -1101,7 +1164,8 @@ impl<'a> Parser<'a> {
                         let name = self.binding_name()?;
                         self.declare_binding(name, kind, npos)?;
                         let t = self.add(Node::Ident(name), npos);
-                        items.push(self.add(Node::Rest(t), pos));
+                        let n = self.add(Node::Rest(t), pos);
+                        self.items.push(n);
                         break;
                     }
                     let first = self.tok;
@@ -1119,13 +1183,14 @@ impl<'a> Parser<'a> {
                         self.expect(Tok::Colon)?;
                         self.binding_element(kind)?
                     };
-                    items.push(self.add(Node::Prop { kind: PropKind::Init, computed, shorthand, key, value }, pos));
+                    let n = self.add(Node::Prop { kind: PropKind::Init, computed, shorthand, key, value }, pos);
+                    self.items.push(n);
                     if self.tok.kind != Tok::RBrace {
                         self.expect(Tok::Comma)?;
                     }
                 }
                 self.expect(Tok::RBrace)?;
-                let l = self.ast.list(&items);
+                let l = self.list(from);
                 Ok(self.add(Node::ObjectPat(l), pos))
             }
             _ => {
@@ -1297,11 +1362,13 @@ impl<'a> Parser<'a> {
         if self.tok.kind != Tok::Comma {
             return Ok(first);
         }
-        let mut items = vec![first];
+        let from = self.items.len();
+        self.items.push(first);
         while self.eat(Tok::Comma)? {
-            items.push(self.assign()?);
+            let n = self.assign()?;
+            self.items.push(n);
         }
-        let l = self.ast.list(&items);
+        let l = self.list(from);
         Ok(self.add(Node::Seq(l), pos))
     }
     /// Wyrażenie w nawiasach lub klamrach: `in` znów jest operatorem.
@@ -1350,7 +1417,9 @@ impl<'a> Parser<'a> {
         let lhs = self.conditional()?;
         let k = self.tok.kind;
         if k == Tok::Arrow && first.kind == Tok::Ident && self.prev_end == first.end {
-            return self.arrow(vec![lhs], start, false, mark, refs);
+            let from = self.items.len();
+            self.items.push(lhs);
+            return self.arrow(from, start, false, mark, refs);
         }
         let is_lit = matches!(self.ast.nodes[lhs as usize], Node::Array { .. } | Node::Object(_));
         if !is_lit && self.cover_err != NO_POS {
@@ -1366,7 +1435,7 @@ impl<'a> Parser<'a> {
             let logical = matches!(k, Tok::LogAndAssign | Tok::LogOrAssign | Tok::CoalesceAssign);
             self.simple_target(lhs, !logical)?;
         }
-        self.advance()?;
+        self.skip()?;
         let value = self.assign()?;
         Ok(self.add(Node::Assign { op: k, target: lhs, value }, start))
     }
@@ -1376,7 +1445,7 @@ impl<'a> Parser<'a> {
             return self.error("Yield expression not allowed in formal parameter");
         }
         self.last_await = pos + 1;
-        self.advance()?;
+        self.skip()?;
         let mut delegate = false;
         let mut arg = 0;
         if !self.tok.nl {
@@ -1397,7 +1466,7 @@ impl<'a> Parser<'a> {
         if self.tok.kind != Tok::Question {
             return Ok(test);
         }
-        self.advance()?;
+        self.skip()?;
         let yes = self.nested(|p| p.assign())?;
         self.expect(Tok::Colon)?;
         let no = self.assign()?;
@@ -1430,7 +1499,7 @@ impl<'a> Parser<'a> {
             if self.tok.kind != Tok::In || self.ctx.no_in || min >= 8 {
                 return self.unexpected();
             }
-            self.advance()?;
+            self.skip()?;
             self.use_name(name, pos);
             let rpos = self.tok.start;
             let right = self.binary(8)?;
@@ -1475,7 +1544,7 @@ impl<'a> Parser<'a> {
         let op = self.tok.kind;
         match op {
             Tok::Not | Tok::Tilde | Tok::Plus | Tok::Minus | Tok::Typeof | Tok::Void | Tok::Delete => {
-                self.advance()?;
+                self.skip()?;
                 if op == Tok::Not {
                     self.pife = self.tok.start;
                 }
@@ -1502,7 +1571,7 @@ impl<'a> Parser<'a> {
                 Ok(self.add(Node::Unary { op, arg }, pos))
             }
             Tok::Inc | Tok::Dec => {
-                self.advance()?;
+                self.skip()?;
                 let arg = self.unary()?;
                 self.simple_target(arg, true)?;
                 Ok(self.add(Node::Update { op, prefix: true, arg }, pos))
@@ -1517,7 +1586,7 @@ impl<'a> Parser<'a> {
                     m.has_await = true;
                 }
                 self.last_await = pos + 1;
-                self.advance()?;
+                self.skip()?;
                 let arg = self.unary()?;
                 if self.tok.kind == Tok::Exp {
                     return self.unexpected();
@@ -1541,15 +1610,17 @@ impl<'a> Parser<'a> {
 
     fn arguments(&mut self) -> PResult<List> {
         self.expect(Tok::LParen)?;
-        let mut args = Vec::new();
+        let from = self.items.len();
         self.nested(|p| {
             while p.tok.kind != Tok::RParen {
                 let pos = p.tok.start;
                 if p.eat(Tok::Ellipsis)? {
                     let a = p.assign()?;
-                    args.push(p.add(Node::Spread(a), pos));
+                    let n = p.add(Node::Spread(a), pos);
+                    p.items.push(n);
                 } else {
-                    args.push(p.assign()?);
+                    let n = p.assign()?;
+                    p.items.push(n);
                 }
                 if p.tok.kind != Tok::RParen {
                     p.expect(Tok::Comma)?;
@@ -1558,7 +1629,7 @@ impl<'a> Parser<'a> {
             Ok(())
         })?;
         self.expect(Tok::RParen)?;
-        Ok(self.ast.list(&args))
+        Ok(self.list(from))
     }
 
     fn left_hand_side(&mut self) -> PResult<NodeId> {
@@ -1574,20 +1645,22 @@ impl<'a> Parser<'a> {
                 if next.nl {
                     self.primary()?
                 } else if next.kind == Tok::Ident && !(next.is(atoms::of) && self.ctx.no_in && !self.after_next(Tok::Arrow)) {
-                    self.advance()?;
+                    self.skip()?;
                     let t = self.tok;
                     if t.is(atoms::await_) {
                         return self.unexpected();
                     }
                     let name = self.check_name(&t)?;
-                    self.advance()?;
+                    self.skip()?;
                     if self.tok.kind != Tok::Arrow {
                         return self.unexpected();
                     }
                     let id = self.add(Node::Ident(name), t.start);
-                    return self.arrow(vec![id], pos, true, mark, refs);
+                    let from = self.items.len();
+                    self.items.push(id);
+                    return self.arrow(from, pos, true, mark, refs);
                 } else if next.kind == Tok::LParen {
-                    self.advance()?;
+                    self.skip()?;
                     match self.async_call(pos, mark, refs)? {
                         (n, true) => return Ok(n),
                         (n, false) => n,
@@ -1608,16 +1681,16 @@ impl<'a> Parser<'a> {
         loop {
             let opt = self.tok.kind == Tok::OptDot;
             if opt {
-                self.advance()?;
+                self.skip()?;
                 chain = true;
             }
             n = match self.tok.kind {
                 Tok::Dot if !opt => {
-                    self.advance()?;
+                    self.skip()?;
                     self.member(n, false, pos)?
                 }
                 Tok::LBracket => {
-                    self.advance()?;
+                    self.skip()?;
                     let idx = self.nested(|p| p.expression())?;
                     self.expect(Tok::RBracket)?;
                     self.add(Node::Index { opt, obj: n, idx }, pos)
@@ -1657,14 +1730,14 @@ impl<'a> Parser<'a> {
     fn member(&mut self, obj: NodeId, opt: bool, pos: u32) -> PResult<NodeId> {
         let t = self.tok;
         if t.kind == Tok::PrivateName {
-            self.advance()?;
+            self.skip()?;
             self.use_name(t.atom, t.start);
             return Ok(self.add(Node::Private { opt, obj, name: t.atom }, pos));
         }
         if t.atom == PropKey::NONE {
             return self.unexpected();
         }
-        self.advance()?;
+        self.skip()?;
         // Pozycją dostępu jest nazwa: tak błędy wskazują właściwe miejsce łańcucha.
         Ok(self.add(Node::Member { opt, obj, name: t.atom }, t.start))
     }
@@ -1674,17 +1747,19 @@ impl<'a> Parser<'a> {
         let saved = std::mem::replace(&mut self.cover_err, NO_POS);
         // Gdyby to było wywołanie, `async` jest zwykłą nazwą.
         self.expect(Tok::LParen)?;
-        let mut args = Vec::new();
+        let from = self.items.len();
         let mut rest_last = true;
         self.nested(|p| {
             while p.tok.kind != Tok::RParen {
                 let pos = p.tok.start;
                 if p.eat(Tok::Ellipsis)? {
                     let a = p.assign_cover()?;
-                    args.push(p.add(Node::Spread(a), pos));
+                    let n = p.add(Node::Spread(a), pos);
+                    p.items.push(n);
                     rest_last = p.tok.kind == Tok::RParen;
                 } else {
-                    args.push(p.assign_cover()?);
+                    let n = p.assign_cover()?;
+                    p.items.push(n);
                 }
                 if p.tok.kind != Tok::RParen {
                     p.expect(Tok::Comma)?;
@@ -1698,7 +1773,7 @@ impl<'a> Parser<'a> {
                 return self.error("Rest parameter must be last formal parameter");
             }
             self.cover_err = saved;
-            return Ok((self.arrow(args, pos, true, mark, refs)?, true));
+            return Ok((self.arrow(from, pos, true, mark, refs)?, true));
         }
         if self.cover_err != NO_POS {
             return self.error_at("Invalid shorthand property initializer", self.cover_err);
@@ -1707,13 +1782,13 @@ impl<'a> Parser<'a> {
         self.use_name(atoms::async_, pos);
         // Rodzic musi powstać po dzieciach, ale nazwa nie ma skutków ubocznych.
         let callee = self.add(Node::Ident(atoms::async_), pos);
-        let args = self.ast.list(&args);
+        let args = self.list(from);
         Ok((self.add(Node::Call { opt: false, callee, args }, at), false))
     }
     fn new_expr(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
         self.guard()?;
-        self.advance()?;
+        self.skip()?;
         if self.eat(Tok::Dot)? {
             if !self.tok.is(atoms::target) {
                 return self.unexpected();
@@ -1721,7 +1796,7 @@ impl<'a> Parser<'a> {
             if !self.ctx.new_target {
                 return self.error("new.target expression is not allowed here");
             }
-            self.advance()?;
+            self.skip()?;
             self.use_name(atoms::new_target, pos);
             return Ok(self.add(Node::NewTarget, pos));
         }
@@ -1746,11 +1821,11 @@ impl<'a> Parser<'a> {
         loop {
             callee = match self.tok.kind {
                 Tok::Dot => {
-                    self.advance()?;
+                    self.skip()?;
                     self.member(callee, false, at)?
                 }
                 Tok::LBracket => {
-                    self.advance()?;
+                    self.skip()?;
                     let idx = self.nested(|p| p.expression())?;
                     self.expect(Tok::RBracket)?;
                     self.add(Node::Index { opt: false, obj: callee, idx }, at)
@@ -1769,7 +1844,7 @@ impl<'a> Parser<'a> {
     }
     fn super_expr(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
+        self.skip()?;
         match self.tok.kind {
             Tok::LParen if self.ctx.super_call => {
                 for a in [atoms::this, atoms::new_target, atoms::active_fn] {
@@ -1780,7 +1855,7 @@ impl<'a> Parser<'a> {
             }
             Tok::Dot if self.ctx.super_prop => {
                 self.use_name(atoms::this, pos);
-                self.advance()?;
+                self.skip()?;
                 if self.tok.atom == PropKey::NONE || self.tok.kind == Tok::PrivateName {
                     return self.unexpected();
                 }
@@ -1789,7 +1864,7 @@ impl<'a> Parser<'a> {
             }
             Tok::LBracket if self.ctx.super_prop => {
                 self.use_name(atoms::this, pos);
-                self.advance()?;
+                self.skip()?;
                 let i = self.nested(|p| p.expression())?;
                 self.expect(Tok::RBracket)?;
                 Ok(self.add(Node::SuperIndex(i), pos))
@@ -1799,12 +1874,12 @@ impl<'a> Parser<'a> {
     }
     fn import_expr(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
+        self.skip()?;
         if self.eat(Tok::Dot)? {
             if !self.tok.is(atoms::meta) || !self.is_module {
                 return self.error("Cannot use 'import.meta' outside a module");
             }
-            self.advance()?;
+            self.skip()?;
             return Ok(self.add(Node::ImportMeta, pos));
         }
         self.expect(Tok::LParen)?;
@@ -1824,7 +1899,7 @@ impl<'a> Parser<'a> {
     fn template(&mut self, tagged: bool) -> PResult<NodeId> {
         let pos = self.tok.start;
         let mut parts = Vec::new();
-        let mut exprs = Vec::new();
+        let first = self.items.len();
         let mut t = self.tok;
         let mut from = t.start + 1;
         loop {
@@ -1835,12 +1910,13 @@ impl<'a> Parser<'a> {
             parts.push(self.add(Node::TemplatePart { bad: t.bad_escape, start: from, end }, from));
             if t.tail {
                 self.tok = t;
-                self.advance()?;
+                self.skip()?;
                 break;
             }
             self.tok = t;
-            self.advance()?;
-            exprs.push(self.nested(|p| p.expression())?);
+            self.skip()?;
+            let n = self.nested(|p| p.expression())?;
+            self.items.push(n);
             if self.tok.kind != Tok::RBrace {
                 return self.unexpected();
             }
@@ -1850,8 +1926,8 @@ impl<'a> Parser<'a> {
             t = Token { bad_escape: false, escaped: false, tail: false, ..self.tok };
             self.lx.template(&mut t)?;
         }
-        let n = exprs.len() as u32;
-        parts.extend(exprs);
+        let n = (self.items.len() - first) as u32;
+        parts.extend(self.items.drain(first..));
         let l = self.ast.list(&parts);
         Ok(self.add(Node::Template { start: l.start, n }, pos))
     }
@@ -1914,12 +1990,34 @@ impl<'a> Parser<'a> {
                 return Ok(self.add(Node::Class(c), pos));
             }
             Tok::LParen => return self.paren(),
-            Tok::LBracket => return self.array(),
-            Tok::LBrace => return self.object(),
+            Tok::LBracket | Tok::LBrace => match self.data(pos) {
+                Some(end) => {
+                    self.lx.pos = end;
+                    self.tok.end = end as u32;
+                    Node::Data { start: pos, end: end as u32 }
+                }
+                None if t.kind == Tok::LBrace => return self.object(),
+                None => return self.array(),
+            },
             _ => return self.unexpected(),
         };
-        self.advance()?;
+        self.skip()?;
         Ok(self.add(node, pos))
+    }
+
+    /// The end of a literal of nothing but data that is worth keeping as text. Pages carry whole databases like that, and
+    /// making each of their numbers a node, then an instruction and only then a value costs many times more than reading them once.
+    fn data(&mut self, start: u32) -> Option<usize> {
+        if start >= self.looked {
+            // Code of a function may run many times, and then ready instructions win unless there would be very many.
+            let least = if self.known.is_some() { 4096 } else { 256 };
+            self.long.clear();
+            // What stopped this look would stop those that begin before it too, so nothing is looked at twice.
+            let (Ok(at) | Err(at)) = crate::builtins::json::data_end(self.lx.src, start as usize, least, &mut self.long);
+            self.looked = at as u32;
+        }
+        let i = self.long.binary_search_by_key(&start, |x| x.0).ok()?;
+        Some(self.long[i].1 as usize)
     }
 
     fn paren(&mut self) -> PResult<NodeId> {
@@ -1927,9 +2025,9 @@ impl<'a> Parser<'a> {
         let (mark, refs) = (self.ast.mark(), self.refs.len());
         let was_pife = self.pife == start;
         let saved = std::mem::replace(&mut self.cover_err, NO_POS);
-        self.advance()?;
+        self.skip()?;
         self.pife = self.tok.start;
-        let mut items = Vec::new();
+        let from = self.items.len();
         // Końcowy przecinek i reszta są dozwolone tylko w parametrach strzałki.
         let mut only_arrow = self.tok.kind == Tok::RParen;
         self.nested(|p| {
@@ -1937,14 +2035,16 @@ impl<'a> Parser<'a> {
                 let pos = p.tok.start;
                 if p.eat(Tok::Ellipsis)? {
                     let t = p.binding_target_expr()?;
-                    items.push(p.add(Node::Spread(t), pos));
+                    let n = p.add(Node::Spread(t), pos);
+                    p.items.push(n);
                     only_arrow = true;
                     if p.tok.kind != Tok::RParen {
                         return p.unexpected();
                     }
                     break;
                 }
-                items.push(p.assign_cover()?);
+                let n = p.assign_cover()?;
+                p.items.push(n);
                 if p.tok.kind != Tok::RParen {
                     p.expect(Tok::Comma)?;
                     only_arrow |= p.tok.kind == Tok::RParen;
@@ -1956,7 +2056,7 @@ impl<'a> Parser<'a> {
         if self.tok.kind == Tok::Arrow && !self.tok.nl {
             self.cover_err = saved;
             self.pife = if was_pife { start } else { NO_POS };
-            return self.arrow(items, start, false, mark, refs);
+            return self.arrow(from, start, false, mark, refs);
         }
         if only_arrow {
             return self.unexpected();
@@ -1965,10 +2065,11 @@ impl<'a> Parser<'a> {
             return self.error_at("Invalid shorthand property initializer", self.cover_err);
         }
         self.cover_err = saved;
-        let inner = if let [one] = items[..] {
+        let inner = if let [one] = self.items[from..] {
+            self.items.truncate(from);
             one
         } else {
-            let l = self.ast.list(&items);
+            let l = self.list(from);
             self.add(Node::Seq(l), start)
         };
         Ok(self.add(Node::Paren(inner), start))
@@ -1990,8 +2091,8 @@ impl<'a> Parser<'a> {
     }
     fn array(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
-        let mut items = Vec::new();
+        self.skip()?;
+        let from = self.items.len();
         let mut rest_comma = false;
         self.nested(|p| {
             loop {
@@ -1999,17 +2100,22 @@ impl<'a> Parser<'a> {
                 match p.tok.kind {
                     Tok::RBracket => return Ok(()),
                     Tok::Comma => {
-                        p.advance()?;
-                        items.push(p.add(Node::Elision, pos));
+                        p.skip()?;
+                        let n = p.add(Node::Elision, pos);
+                        p.items.push(n);
                         continue;
                     }
                     Tok::Ellipsis => {
-                        p.advance()?;
+                        p.skip()?;
                         let a = p.assign_cover()?;
-                        items.push(p.add(Node::Spread(a), pos));
+                        let n = p.add(Node::Spread(a), pos);
+                        p.items.push(n);
                         rest_comma |= p.tok.kind == Tok::Comma;
                     }
-                    _ => items.push(p.assign_cover()?),
+                    _ => {
+                        let n = p.assign_cover()?;
+                        p.items.push(n);
+                    }
                 }
                 if p.tok.kind != Tok::RBracket {
                     p.expect(Tok::Comma)?;
@@ -2017,7 +2123,7 @@ impl<'a> Parser<'a> {
             }
         })?;
         self.expect(Tok::RBracket)?;
-        let items = self.ast.list(&items);
+        let items = self.list(from);
         Ok(self.add(Node::Array { rest_comma, items }, pos))
     }
 
@@ -2026,7 +2132,7 @@ impl<'a> Parser<'a> {
         let t = self.tok;
         let node = match t.kind {
             Tok::LBracket => {
-                self.advance()?;
+                self.skip()?;
                 let n = self.nested(|p| p.assign())?;
                 self.expect(Tok::RBracket)?;
                 return Ok((n, true));
@@ -2057,26 +2163,28 @@ impl<'a> Parser<'a> {
             _ if t.atom != PropKey::NONE => Node::Ident(t.atom),
             _ => return self.unexpected(),
         };
-        self.advance()?;
+        self.skip()?;
         Ok((self.add(node, t.start), false))
     }
 
     fn object(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
-        let mut items = Vec::new();
+        self.skip()?;
+        let from = self.items.len();
         let mut has_proto = false;
         self.nested(|p| {
             while p.tok.kind != Tok::RBrace {
                 let pos = p.tok.start;
                 if p.eat(Tok::Ellipsis)? {
                     let a = p.assign_cover()?;
-                    items.push(p.add(Node::Spread(a), pos));
+                    let n = p.add(Node::Spread(a), pos);
+                    p.items.push(n);
                     if p.tok.kind == Tok::Comma {
                         p.rest_commas.push(pos);
                     }
                 } else {
-                    items.push(p.property(&mut has_proto)?);
+                    let n = p.property(&mut has_proto)?;
+                    p.items.push(n);
                 }
                 if p.tok.kind != Tok::RBrace {
                     p.expect(Tok::Comma)?;
@@ -2085,7 +2193,7 @@ impl<'a> Parser<'a> {
             Ok(())
         })?;
         self.expect(Tok::RBrace)?;
-        let l = self.ast.list(&items);
+        let l = self.list(from);
         Ok(self.add(Node::Object(l), pos))
     }
     /// Czy bieżący token kończy nazwę, czyli `get`/`async`/... był zwykłą nazwą.
@@ -2103,7 +2211,7 @@ impl<'a> Parser<'a> {
         if matches!(first.kind, Tok::Ident) && [atoms::get, atoms::set, atoms::async_].iter().any(|&a| first.is(a)) {
             let next = self.peek();
             if !Self::ends_name(&next) && !(first.is(atoms::async_) && next.nl) {
-                self.advance()?;
+                self.skip()?;
                 (kind, f.kind) = match first.atom {
                     atoms::get => (PropKind::Get, FnKind::Getter),
                     atoms::set => (PropKind::Set, FnKind::Setter),
@@ -2150,7 +2258,7 @@ impl<'a> Parser<'a> {
             if self.cover_err == NO_POS {
                 self.cover_err = self.tok.start;
             }
-            self.advance()?;
+            self.skip()?;
             if self.ctx.strict && (name == atoms::eval || name == atoms::arguments) {
                 return self.error_at("Unexpected eval or arguments in strict mode", pos);
             }
@@ -2217,7 +2325,7 @@ impl<'a> Parser<'a> {
         }
         self.close();
         self.ctx = saved;
-        self.advance()?;
+        self.skip()?;
         let members = self.ast.list(&members);
         self.ast.classes.push(Class { name, heritage, ctor, members, scope, start, end });
         Ok((self.ast.classes.len() as u32 - 1, name))
@@ -2245,7 +2353,7 @@ impl<'a> Parser<'a> {
         let mut pos = self.tok.start;
         let mut is_static = false;
         if self.tok.is(atoms::static_) && !Self::ends_name(&self.peek()) {
-            self.advance()?;
+            self.skip()?;
             is_static = true;
             pos = self.tok.start;
             if self.tok.kind == Tok::LBrace {
@@ -2260,7 +2368,7 @@ impl<'a> Parser<'a> {
             let next = self.peek();
             let line_break = next.nl && first.is(atoms::async_);
             if !Self::ends_name(&next) && !line_break && !(next.kind == Tok::Star && !first.is(atoms::async_)) {
-                self.advance()?;
+                self.skip()?;
                 (kind, f.kind) = match first.atom {
                     atoms::get => (PropKind::Get, FnKind::Getter),
                     atoms::set => (PropKind::Set, FnKind::Setter),
@@ -2275,7 +2383,7 @@ impl<'a> Parser<'a> {
         }
         let kt = self.tok;
         let (key, computed) = if kt.kind == Tok::PrivateName {
-            self.advance()?;
+            self.skip()?;
             (self.add(Node::PrivateKey(kt.atom), kt.start), false)
         } else {
             self.prop_name()?
@@ -2368,17 +2476,18 @@ impl<'a> Parser<'a> {
             Ctx { strict: true, super_prop: true, new_target: true, no_args: true, static_block: true, ..Ctx::default() };
         let fs = self.open(ScopeKind::Params);
         let body = self.open(ScopeKind::Body);
-        let mut items = Vec::new();
+        let from = self.items.len();
         while self.tok.kind != Tok::RBrace {
-            items.push(self.statement(true)?);
+            let n = self.statement(true)?;
+            self.items.push(n);
         }
         self.close();
-        let l = self.ast.list(&items);
+        let l = self.list(from);
         let value = self.add(Node::Block { scope: body, body: l }, pos);
         self.close_initializer(fs);
         self.ctx = saved;
         self.labels = labels;
-        self.advance()?;
+        self.skip()?;
         Ok(self.add(
             Node::ClassMember { kind: PropKind::StaticBlock, is_static: true, computed: false, key: 0, value, scope: fs },
             pos,
@@ -2404,11 +2513,11 @@ impl<'a> Parser<'a> {
         let node = match self.tok.kind {
             Tok::LBrace => return self.block(),
             Tok::Semi => {
-                self.advance()?;
+                self.skip()?;
                 Node::Empty
             }
             Tok::Var => {
-                self.advance()?;
+                self.skip()?;
                 let decls = self.var_decls(DeclKind::Var)?;
                 self.semicolon()?;
                 Node::Var { kind: DeclKind::Var, decls }
@@ -2417,7 +2526,7 @@ impl<'a> Parser<'a> {
                 if !list {
                     return self.unexpected();
                 }
-                self.advance()?;
+                self.skip()?;
                 let decls = self.var_decls(DeclKind::Const)?;
                 self.semicolon()?;
                 Node::Var { kind: DeclKind::Const, decls }
@@ -2438,7 +2547,7 @@ impl<'a> Parser<'a> {
                 Node::ClassDecl(c)
             }
             Tok::If => {
-                self.advance()?;
+                self.skip()?;
                 let test = self.paren_expr()?;
                 let yes = self.if_body()?;
                 let no = if self.eat(Tok::Else)? { self.if_body()? } else { 0 };
@@ -2446,13 +2555,13 @@ impl<'a> Parser<'a> {
             }
             Tok::For => return self.for_stmt(),
             Tok::While => {
-                self.advance()?;
+                self.skip()?;
                 let test = self.paren_expr()?;
                 let body = self.loop_body()?;
                 Node::While { test, body }
             }
             Tok::Do => {
-                self.advance()?;
+                self.skip()?;
                 let body = self.loop_body()?;
                 self.expect(Tok::While)?;
                 let test = self.paren_expr()?;
@@ -2463,7 +2572,7 @@ impl<'a> Parser<'a> {
                 if !self.ctx.can_return {
                     return self.error("Illegal return statement");
                 }
-                self.advance()?;
+                self.skip()?;
                 let mut arg = 0;
                 if !matches!(self.tok.kind, Tok::Semi | Tok::RBrace | Tok::Eof) && !self.tok.nl {
                     arg = self.expression()?;
@@ -2480,7 +2589,7 @@ impl<'a> Parser<'a> {
                     if !l.is_some_and(|l| is_break || l.1) {
                         return self.error("Undefined label");
                     }
-                    self.advance()?;
+                    self.skip()?;
                 } else if !(self.ctx.in_loop || is_break && self.ctx.in_switch) {
                     return self.error_at(
                         if is_break { "Illegal break statement" } else { "Illegal continue statement: no surrounding iteration statement" },
@@ -2491,7 +2600,7 @@ impl<'a> Parser<'a> {
                 if is_break { Node::Break(label) } else { Node::Continue(label) }
             }
             Tok::Throw => {
-                self.advance()?;
+                self.skip()?;
                 if self.tok.nl {
                     return self.error("Illegal newline after throw");
                 }
@@ -2505,7 +2614,7 @@ impl<'a> Parser<'a> {
                 if self.ctx.strict {
                     return self.error("Strict mode code may not include a with statement");
                 }
-                self.advance()?;
+                self.skip()?;
                 let obj = self.paren_expr()?;
                 self.open(ScopeKind::With);
                 let body = self.statement(false)?;
@@ -2515,7 +2624,7 @@ impl<'a> Parser<'a> {
                 Node::With { obj, body }
             }
             Tok::Debugger => {
-                self.advance()?;
+                self.skip()?;
                 self.semicolon()?;
                 Node::Empty
             }
@@ -2530,7 +2639,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 if self.tok.is(atoms::let_) && self.is_let(list)? {
-                    self.advance()?;
+                    self.skip()?;
                     let decls = self.var_decls(DeclKind::Let)?;
                     self.semicolon()?;
                     return Ok(self.add(Node::Var { kind: DeclKind::Let, decls }, pos));
@@ -2540,9 +2649,9 @@ impl<'a> Parser<'a> {
                     if !list || bare || self.stack.len() == 1 && self.module.is_none() {
                         return self.unexpected();
                     }
-                    self.advance()?;
+                    self.skip()?;
                     if kind == DeclKind::AwaitUsing {
-                        self.advance()?;
+                        self.skip()?;
                     }
                     let decls = self.var_decls(kind)?;
                     self.semicolon()?;
@@ -2550,8 +2659,8 @@ impl<'a> Parser<'a> {
                 }
                 if self.peek().kind == Tok::Colon {
                     let label = self.label_name()?;
-                    self.advance()?;
-                    self.advance()?;
+                    self.skip()?;
+                    self.skip()?;
                     return self.labeled(label, pos, list);
                 }
                 return self.expr_stmt();
@@ -2654,18 +2763,19 @@ impl<'a> Parser<'a> {
     }
     fn block_items(&mut self) -> PResult<List> {
         self.expect(Tok::LBrace)?;
-        let mut items = Vec::new();
+        let from = self.items.len();
         while self.tok.kind != Tok::RBrace {
-            items.push(self.statement(true)?);
+            let n = self.statement(true)?;
+            self.items.push(n);
         }
-        Ok(self.ast.list(&items))
+        Ok(self.list(from))
     }
     fn block(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
         let scope = self.open(ScopeKind::Block);
         let body = self.block_items()?;
         self.close();
-        self.advance()?;
+        self.skip()?;
         Ok(self.add(Node::Block { scope, body }, pos))
     }
     fn function_decl(&mut self, plain_only: bool) -> PResult<NodeId> {
@@ -2692,7 +2802,7 @@ impl<'a> Parser<'a> {
         Ok(node)
     }
     fn var_decls(&mut self, kind: DeclKind) -> PResult<List> {
-        let mut items = Vec::new();
+        let from = self.items.len();
         loop {
             let pos = self.tok.start;
             if matches!(kind, DeclKind::Using | DeclKind::AwaitUsing) && self.tok.kind != Tok::Ident {
@@ -2705,7 +2815,7 @@ impl<'a> Parser<'a> {
                 init = self.assign()?;
             } else {
                 let is_name = matches!(self.ast.nodes[target as usize], Node::Ident(_));
-                let head = self.ctx.no_in && (self.tok.kind == Tok::In || self.tok.is(atoms::of)) && items.is_empty();
+                let head = self.ctx.no_in && (self.tok.kind == Tok::In || self.tok.is(atoms::of)) && self.items.len() == from;
                 if !head && (!is_name || kind.is_const()) {
                     return self.error(if is_name {
                         "Missing initializer in const declaration"
@@ -2717,12 +2827,13 @@ impl<'a> Parser<'a> {
             if kind != DeclKind::Var {
                 self.set_decl_pos(before);
             }
-            items.push(self.add(Node::Declarator { target, init }, pos));
+            let n = self.add(Node::Declarator { target, init }, pos);
+            self.items.push(n);
             if !self.eat(Tok::Comma)? {
                 break;
             }
         }
-        Ok(self.ast.list(&items))
+        Ok(self.list(from))
     }
     /// Deklaracje od `from` są gotowe dopiero w tym miejscu źródła.
     fn set_decl_pos(&mut self, from: usize) {
@@ -2734,7 +2845,7 @@ impl<'a> Parser<'a> {
 
     fn for_stmt(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
+        self.skip()?;
         let mut is_await = false;
         if self.tok.is(atoms::await_) && self.can_await() {
             if let Some(m) = &mut self.module
@@ -2742,7 +2853,7 @@ impl<'a> Parser<'a> {
             {
                 m.has_await = true;
             }
-            self.advance()?;
+            self.skip()?;
             is_await = true;
         }
         self.expect(Tok::LParen)?;
@@ -2765,9 +2876,9 @@ impl<'a> Parser<'a> {
         };
         let async_of = first.is(atoms::async_) && self.peek().is(atoms::of);
         if let Some(kind) = decl {
-            self.advance()?;
+            self.skip()?;
             if kind == DeclKind::AwaitUsing {
-                self.advance()?;
+                self.skip()?;
             }
             let decls = self.var_decls(kind)?;
             init = self.add(Node::Var { kind, decls }, ipos);
@@ -2781,11 +2892,13 @@ impl<'a> Parser<'a> {
             }
             self.cover_err = saved;
             if self.tok.kind == Tok::Comma {
-                let mut items = vec![init];
+                let from = self.items.len();
+                self.items.push(init);
                 while self.eat(Tok::Comma)? {
-                    items.push(self.assign()?);
+                    let n = self.assign()?;
+                    self.items.push(n);
                 }
-                let l = self.ast.list(&items);
+                let l = self.list(from);
                 init = self.add(Node::Seq(l), ipos);
             }
         }
@@ -2813,7 +2926,7 @@ impl<'a> Parser<'a> {
                     return self.error("Invalid left-hand side in for-loop: Must have a single binding.");
                 }
             }
-            self.advance()?;
+            self.skip()?;
             let right = if is_in { self.expression()? } else { self.assign()? };
             self.set_decl_pos(0);
             self.expect(Tok::RParen)?;
@@ -2872,8 +2985,8 @@ impl<'a> Parser<'a> {
         if self.tok.kind == Tok::Ident {
             let (p, t, e) = (self.lx.pos, self.tok, self.prev_end);
             while self.tok.kind == Tok::Ident && self.peek().kind == Tok::Colon {
-                self.advance()?;
-                self.advance()?;
+                self.skip()?;
+                self.skip()?;
             }
             is_loop = matches!(self.tok.kind, Tok::For | Tok::While | Tok::Do);
             self.lx.pos = p;
@@ -2895,7 +3008,7 @@ impl<'a> Parser<'a> {
     }
     fn try_stmt(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
+        self.skip()?;
         let block = self.block()?;
         let (mut param, mut handler, mut finalizer, mut scope) = (0, 0, 0, u32::MAX);
         if self.eat(Tok::Catch)? {
@@ -2927,12 +3040,13 @@ impl<'a> Parser<'a> {
     }
     fn switch_stmt(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
+        self.skip()?;
         let disc = self.paren_expr()?;
         self.expect(Tok::LBrace)?;
         let scope = self.open(ScopeKind::Switch);
         let saved = std::mem::replace(&mut self.ctx.in_switch, true);
-        let mut items = vec![scope];
+        let from = self.items.len();
+        self.items.push(scope);
         let mut default = false;
         while self.tok.kind != Tok::RBrace {
             let pos = self.tok.start;
@@ -2946,17 +3060,19 @@ impl<'a> Parser<'a> {
                 0
             };
             self.expect(Tok::Colon)?;
-            let mut body = Vec::new();
+            let inner = self.items.len();
             while !matches!(self.tok.kind, Tok::Case | Tok::Default | Tok::RBrace) {
-                body.push(self.statement(true)?);
+                let n = self.statement(true)?;
+                self.items.push(n);
             }
-            let body = self.ast.list(&body);
-            items.push(self.add(Node::Case { test, body }, pos));
+            let body = self.list(inner);
+            let n = self.add(Node::Case { test, body }, pos);
+            self.items.push(n);
         }
         self.ctx.in_switch = saved;
         self.close();
-        self.advance()?;
-        let l = self.ast.list(&items);
+        self.skip()?;
+        let l = self.list(from);
         Ok(self.add(Node::Switch { disc, x: l.start, n: l.len - 1 }, pos))
     }
 
@@ -2993,11 +3109,12 @@ impl<'a> Parser<'a> {
         } else {
             return self.unexpected();
         };
-        self.advance()?;
+        self.skip()?;
         Ok((name, t))
     }
     fn from_clause(&mut self) -> PResult<u32> {
-        let t = self.expect(Tok::Str)?;
+        let t = self.tok;
+        self.expect(Tok::Str)?;
         let spec = self.str_atom(t);
         let mut kind = PropKey::NONE;
         if self.eat(Tok::With)? {
@@ -3016,9 +3133,10 @@ impl<'a> Parser<'a> {
                     return self.error("Import attributes has a duplicate key");
                 }
                 seen.push(key);
-                self.advance()?;
+                self.skip()?;
                 self.expect(Tok::Colon)?;
-                let v = self.expect(Tok::Str)?;
+                let v = self.tok;
+                self.expect(Tok::Str)?;
                 if !self.heap.peek(key.str()).eq_ascii("type") {
                     return self.error_at("Import attribute is not supported", k.start);
                 }
@@ -3027,7 +3145,7 @@ impl<'a> Parser<'a> {
                     self.expect(Tok::Comma)?;
                 }
             }
-            self.advance()?;
+            self.skip()?;
         }
         let Some(m) = &mut self.module else { return self.unexpected() };
         let r = (spec, kind);
@@ -3041,7 +3159,7 @@ impl<'a> Parser<'a> {
     }
     fn import_decl(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
+        self.skip()?;
         let mut found: Vec<(PropKey, PropKey)> = Vec::new();
         if self.tok.kind != Tok::Str {
             let mut more = true;
@@ -3056,7 +3174,7 @@ impl<'a> Parser<'a> {
                 if !self.tok.is(atoms::as_) {
                     return self.unexpected();
                 }
-                self.advance()?;
+                self.skip()?;
                 let p = self.tok.start;
                 let local = self.binding_name()?;
                 self.declare_binding(local, DeclKind::Const, p)?;
@@ -3068,7 +3186,7 @@ impl<'a> Parser<'a> {
                     let mut local = name;
                     let mut p = t.start;
                     if self.tok.is(atoms::as_) {
-                        self.advance()?;
+                        self.skip()?;
                         p = self.tok.start;
                         local = self.binding_name()?;
                     } else {
@@ -3083,12 +3201,12 @@ impl<'a> Parser<'a> {
                         self.expect(Tok::Comma)?;
                     }
                 }
-                self.advance()?;
+                self.skip()?;
             }
             if !self.tok.is(atoms::from) {
                 return self.unexpected();
             }
-            self.advance()?;
+            self.skip()?;
         }
         let request = self.from_clause()?;
         self.semicolon()?;
@@ -3099,11 +3217,11 @@ impl<'a> Parser<'a> {
     }
     fn export_decl(&mut self) -> PResult<NodeId> {
         let pos = self.tok.start;
-        self.advance()?;
+        self.skip()?;
         let from = self.stack.last().copied().unwrap_or(0) as usize;
         let node = match self.tok.kind {
             Tok::Default => {
-                self.advance()?;
+                self.skip()?;
                 let is_async_fn = self.tok.is(atoms::async_) && {
                     let n = self.peek();
                     n.kind == Tok::Function && !n.nl
@@ -3136,16 +3254,16 @@ impl<'a> Parser<'a> {
                 return Ok(n);
             }
             Tok::Star => {
-                self.advance()?;
+                self.skip()?;
                 let mut name = None;
                 if self.tok.is(atoms::as_) {
-                    self.advance()?;
+                    self.skip()?;
                     name = Some(self.module_name()?.0);
                 }
                 if !self.tok.is(atoms::from) {
                     return self.unexpected();
                 }
-                self.advance()?;
+                self.skip()?;
                 let r = self.from_clause()?;
                 self.semicolon()?;
                 if let Some(n) = name {
@@ -3160,13 +3278,13 @@ impl<'a> Parser<'a> {
                 Node::Empty
             }
             Tok::LBrace => {
-                self.advance()?;
+                self.skip()?;
                 let mut names = Vec::new();
                 while self.tok.kind != Tok::RBrace {
                     let (local, t) = self.module_name()?;
                     let mut out = local;
                     if self.tok.is(atoms::as_) {
-                        self.advance()?;
+                        self.skip()?;
                         out = self.module_name()?.0;
                     }
                     names.push((out, local, t));
@@ -3174,9 +3292,9 @@ impl<'a> Parser<'a> {
                         self.expect(Tok::Comma)?;
                     }
                 }
-                self.advance()?;
+                self.skip()?;
                 if self.tok.is(atoms::from) {
-                    self.advance()?;
+                    self.skip()?;
                     let r = self.from_clause()?;
                     for (out, name, t) in names {
                         self.check_export(out, t.start)?;

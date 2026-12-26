@@ -100,6 +100,8 @@
   for (const o of [GeolocationPositionError, GeolocationPositionError.prototype]) ['PERMISSION_DENIED', 'POSITION_UNAVAILABLE', 'TIMEOUT'].forEach((k, i) => Object.defineProperty(o, k, { value: i + 1, enumerable: true }));
   class GeolocationPosition { constructor(key) { only(key); } }
   class GeolocationCoordinates { constructor(key) { only(key); } }
+  $.attributes(GeolocationPosition, 'coords timestamp');
+  $.attributes(GeolocationCoordinates, 'latitude longitude altitude accuracy altitudeAccuracy heading speed');
   let watches = 0;
   const locate = (ok, bad) => {
     if (typeof ok !== 'function') throw new TypeError("Failed to execute on 'Geolocation': parameter 1 is not of type 'Function'.");

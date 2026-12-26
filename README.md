@@ -172,12 +172,12 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - speed on pages with a lot of script: the GitHub home page takes 2.7 s of CPU time and the BBC 3.9 s
 - YouTube plays only the first minute of a film: then its server asks for a proof that we are a browser it knows, and we don't work around that. Films under DRM don't play at all. Films aren't decoded on the graphics card: a 1080p film at 60 frames a second takes about one processor core and a 720p one at 30 about a quarter, decoder included
 - saved passwords, passkeys, `Digest` sign-in, and calling functions of the window that opened this one
-- typing into the search field of a very long Wikipedia article: the page drops to 1–3 frames a second for a few seconds
+- typing into the search field of a very long Wikipedia article: a letter takes about 6 ms of layout, in Chromium 0.5 ms
 - scrolling a long Wikipedia article in a real window: 95% of the gaps between pictures are under 59 ms, in Chrome under about 20 ms (medians of 6 rounds on a fully loaded computer, 25 December 2026)
 - portals left open for ten minutes take 120 MB (wp.pl), 330 MB (onet.pl) and 410 MB (gazeta.pl), part of it garbage of their scripts. Chrome takes 540 MB on wp.pl and 840 MB on gazeta.pl, Firefox 750 and 1160 (one run each)
-- Google Docs opens a document and saves what is typed, under a notice that the browser isn't supported. Google Sheets hasn't been tried since that was fixed
+- Google Docs opens a document and saves what is typed, under a notice that the browser isn't supported. Google Sheets opens too. In Google Slides words overlap, because positions inside `<svg>` can't be asked for yet
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
-- in scripts: `SharedWorker` and `OffscreenCanvas` in workers (ordinary Web Workers work, at about 0.24 MB for an idle one), WebAssembly, WebGL, and context menus
+- in scripts: `OffscreenCanvas` in workers (Web Workers and `SharedWorker` work, at about 0.24 MB for an idle one), WebAssembly, WebGL, positions and sizes inside `<svg>`, and context menus
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`

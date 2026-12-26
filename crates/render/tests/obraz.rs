@@ -285,6 +285,22 @@ fn far_boxes_that_paint_in_the_window() {
     assert_eq!(at(&line, css, 3000.0), 0xFF0000);
 }
 
+/// A small window onto something turned that was moved there from far away.
+#[test]
+fn a_turned_box_in_a_small_clip() {
+    let css = "section { position: absolute; left: 80px; top: 80px; width: 10px; height: 10px; overflow: hidden } \
+        div { position: absolute; left: -900px; width: 10px; height: 10px; background: #f00; transform: translateX(900px) rotate(45deg) }";
+    assert_eq!(pixels("<section><div>", css, 0.0, &[(85, 85), (75, 85)]), [0xFF0000, 0xFFFFFF]);
+}
+
+/// Tailwind writes its pills this way.
+#[test]
+fn an_infinite_radius_makes_a_pill() {
+    for r in ["9999px", "calc(infinity * 1px)", "3.4e38px"] {
+        assert_eq!(pixels(BOX, &format!("{RED} border-radius: {r} }}"), 0.0, &[(20, 20), (1, 1), (1, 20)]), [0xFF0000, 0xFFFFFF, 0xFF0000], "{r}");
+    }
+}
+
 /// The shared borders lie over the cells, also positioned ones, but under a box out of the flow that only stands in a row.
 #[test]
 fn shared_borders_and_a_box_out_of_the_flow() {
@@ -292,12 +308,4 @@ fn shared_borders_and_a_box_out_of_the_flow() {
     let at = [(4, 10), (42, 10), (4, 30), (25, 30)];
     assert_eq!(pixels("<div><p><b></b><b></b><i></i></div>", css, 0.0, &at), [0x00FF00, 0x00FF00, 0x0000FF, 0xFFFFFF]);
     assert_eq!(pixels("<div><p><b style='position: relative; background: #0f0'></b><b></b></div>", css, 0.0, &at), [0x0000FF, 0x0000FF, 0x0000FF, 0x00FF00]);
-}
-
-/// A small window onto something turned that was moved there from far away.
-#[test]
-fn a_turned_box_in_a_small_clip() {
-    let css = "section { position: absolute; left: 80px; top: 80px; width: 10px; height: 10px; overflow: hidden } \
-        div { position: absolute; left: -900px; width: 10px; height: 10px; background: #f00; transform: translateX(900px) rotate(45deg) }";
-    assert_eq!(pixels("<section><div>", css, 0.0, &[(85, 85), (75, 85)]), [0xFF0000, 0xFFFFFF]);
 }

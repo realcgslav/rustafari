@@ -104,6 +104,7 @@
     constructor(list, name, o) { super(list, o); this.#name = `${name}`; this.#time = o?.lastModified ?? Date.now(); }
     get name() { return this.#name; }
     get lastModified() { return this.#time; }
+    get lastModifiedDate() { return new Date(this.#time); }
     get webkitRelativePath() { return ''; }
   }
   class FileList {

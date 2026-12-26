@@ -53,6 +53,8 @@ pub enum Node {
     Null,
     True,
     False,
+    /// A long literal of nothing but data. Nobody looks inside before it is needed, see [`crate::builtins::json::data_end`].
+    Data { start: u32, end: u32 },
     Array { rest_comma: bool, items: List },
     Elision,
     Spread(NodeId),

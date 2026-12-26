@@ -441,9 +441,16 @@ pub(crate) fn deliver(vm: &mut Vm, l: Letter) -> R<()> {
 }
 
 /// The event with a message.
-fn arrive(vm: &mut Vm, target: Value, load: Load, origin: &str, source: Value) -> R<()> {
+fn arrive(vm: &mut Vm, target: Value, mut load: Load, origin: &str, mut source: Value) -> R<()> {
     let origin = vm.string(origin);
+    let entry = target == vm.global().into() && world(vm).worker.get().is_some_and(|i| i.shared);
+    // Whoever came in no longer needs bad news.
+    drop(entry.then(|| load.ports.pop()));
     let (kind, data, ports) = match unpack(vm, load) {
+        Ok((d, p)) if entry => {
+            source = p[0];
+            ("connect", d, p)
+        }
         Ok((d, p)) => ("message", d, p),
         Err(t) if t.is_termination() => return Err(t),
         Err(_) => ("messageerror", Value::NULL, vec![]),
@@ -451,6 +458,28 @@ fn arrive(vm: &mut Vm, target: Value, load: Load, origin: &str, source: Value) -
     let ports = vm.array(ports);
     vm.freeze(ports, true)?;
     events::fire(vm, target, "MessageEvent", kind, (false, false, true), &[("data", data), ("origin", origin), ("source", source), ("ports", ports.into())]).map(drop)
+}
+
+/// A page comes in through the door of a shared worker: `port` of its object, and the pipe that carries bad news.
+pub(crate) fn enter(vm: &mut Vm, door: &End, ends: [End; 2]) -> R<()> {
+    let empty = vm.string("");
+    let mut load = pack(vm, empty, vec![])?;
+    (load.ports, load.shown) = (ends.into(), 1);
+    if let Some(h) = door.send(Parcel::Message(load)) {
+        h.inbox.put(Mail::Port(h.port));
+    }
+    Ok(())
+}
+/// Turns away the pages at the door.
+pub(crate) fn refuse(agent: &Agent, door: u32) {
+    let came = agent.ports.borrow().get(&door).map(|p| std::mem::take(&mut p.end.mine().queue));
+    for p in came.into_iter().flatten() {
+        if let Parcel::Message(mut load) = p
+            && let Some(news) = load.ports.pop()
+        {
+            news.alarm().send(Parcel::Failed);
+        }
+    }
 }
 
 // --- Pipes ---
