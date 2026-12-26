@@ -11,6 +11,7 @@ use crate::{
     net, window,
     world::{R, World, arg_text, dom_err, world},
     shelf::{self, Shelves},
+    tables,
 };
 use rf_dom::{Document, NodeId};
 use rf_js::{Args, Throw, Value, Vm};
@@ -308,7 +309,8 @@ fn run(s: Start) -> usize {
             let args = [vm.string(&*address)];
             return call_export(vm, "loadModule", &args).map(drop);
         };
-        let script = match vm.compile(&source, &address) {
+        let known = tables::known(vm, &source, false);
+        let script = match vm.compile_known(&source, &address, known) {
             Ok(s) => s,
             // A script that can't be read is the same as one that isn't there.
             Err(t) => {
@@ -474,7 +476,7 @@ fn import_scripts(vm: &mut Vm, a: Args) -> R {
         // What goes wrong in a script of another server is not for this one to know.
         let far = r.url.is_http() && net::is_cross(&w, &r.url);
         w.mute(address.clone(), far);
-        match vm.eval(&net::decode(&r.body, None), &address) {
+        match tables::run(vm, &net::decode(&r.body, None), &address) {
             Err(t) if far && !t.is_termination() => {
                 w.print("error", &events::describe(vm, t).shown);
                 return Err(failed(vm));

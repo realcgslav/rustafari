@@ -39,6 +39,8 @@ pub(crate) struct Shelves {
     /// Locks of the sites that have used any.
     locks: Mutex<HashMap<String, Arc<Table>>>,
     dir: Mutex<Option<PathBuf>>,
+    /// What the engine learned about scripts.
+    pub tables: crate::tables::Waiting,
     /// Tabs that scripts may reach, by their numbers.
     pub windows: Mutex<HashMap<u64, Window>>,
     /// Open objects `BroadcastChannel` of all tabs and workers.

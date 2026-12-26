@@ -175,7 +175,7 @@ fn main() {
             code = 1;
         }
     }
-    if let (Some(t), Some((_, table))) = (tables, vm.take_learned().pop()) {
+    if let (Some(t), Some((_, table))) = (tables, vm.take_learned(&[[0; 32]]).pop()) {
         std::fs::write(t, table).expect("the table is written");
     }
     if stats {

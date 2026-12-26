@@ -24,17 +24,17 @@ type Files = HashMap<String, Vec<u8>>;
 
 thread_local! {
     /// What earlier runs learned, with `--again`.
-    static LEARNED: RefCell<Option<HashMap<[u8; 32], Vec<u8>>>> = const { RefCell::new(None) };
+    static LEARNED: RefCell<Option<HashMap<[u8; 32], Option<Vec<u8>>>>> = const { RefCell::new(None) };
 }
 
 fn known(src: &str, module: bool) -> Option<Known> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    LEARNED.with_borrow(|l| {
+    LEARNED.with_borrow_mut(|l| {
         let mut h = DefaultHasher::new();
         (src, module).hash(&mut h);
         let mut key = [0; 32];
         key[..8].copy_from_slice(&h.finish().to_le_bytes());
-        l.as_ref().map(|l| Known { key, table: l.get(&key).cloned() })
+        l.as_mut().map(|l| Known { key, table: l.entry(key).or_default().clone() })
     })
 }
 
@@ -302,7 +302,12 @@ fn run(files: &'static Files, path: &str, src: &str, m: &Meta, strict: bool, opt
     if r.is_ok() {
         r = vm.run_microtasks();
     }
-    LEARNED.with_borrow_mut(|l| l.iter_mut().for_each(|l| l.extend(vm.take_learned())));
+    LEARNED.with_borrow_mut(|l| {
+        if let Some(l) = l {
+            let keys: Vec<_> = l.keys().copied().collect();
+            l.extend(vm.take_learned(&keys).into_iter().map(|(k, t)| (k, Some(t))));
+        }
+    });
     if r.is_ok()
         && let Some(p) = &promise
         && let Some(p) = p.obj(&vm)

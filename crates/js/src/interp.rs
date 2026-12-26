@@ -298,8 +298,14 @@ pub struct Vm {
     pub(crate) gc_stress: bool,
     pub(crate) gc_gap: u32,
     pub(crate) can_block: bool,
-    /// Scripts of the page with their keys, until the host asks what was learned about them.
-    pub(crate) learning: Vec<([u8; 32], Rc<crate::code::Script>)>,
+    pub(crate) learning: Vec<Learning>,
+}
+
+/// A script that the host remembers between visits, until it asks what was learned about it.
+pub(crate) struct Learning {
+    pub key: [u8; 32],
+    pub realm: usize,
+    pub script: Rc<Script>,
 }
 
 const FUEL: i32 = 5_000;
@@ -1026,7 +1032,7 @@ impl Vm {
                 m.str(y);
             }
             names.values().for_each(|&y| m.str(y));
-            learning.iter().for_each(|(_, s)| s.trace(m));
+            learning.iter().for_each(|l| l.script.trace(m));
         };
         let more = |m: &mut Marker, h: &Heap| {
             for (i, r) in realms.iter().enumerate().filter(|r| !r.1.is_dead()) {
@@ -1049,6 +1055,7 @@ impl Vm {
             } else {
                 modules.iter_mut().filter(|x| x.realm == i).for_each(|x| x.kill());
                 *r = Realm::dead();
+                learning.retain(|l| l.realm != i);
             }
         }
         for r in done.registries {

@@ -845,10 +845,7 @@ fn learn(vm: &mut Vm, table: Option<Vec<u8>>, ask: bool) -> (Result<String, Stri
         vm.to_text(v)
     });
     let r = made.map_err(|e| vm.describe(e).message);
-    (r, vm.take_learned().pop().map(|(k, t)| {
-        assert_eq!(k, [7; 32]);
-        t
-    }))
+    (r, vm.take_learned(&[[7; 32]]).pop().map(|t| t.1))
 }
 
 /// A script gives the same with what an earlier visit learned as without it, also when it now does what it didn't then.

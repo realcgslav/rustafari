@@ -13,6 +13,7 @@ use crate::parser::{Ctx, ModuleAst, Options, Parser};
 use crate::string::JsStr;
 use crate::table::FnTable;
 use crate::value::{ObjId, PropKey, Value};
+use crate::interp::Learning;
 use crate::Known;
 use std::rc::Rc;
 
@@ -690,15 +691,15 @@ impl Vm {
             t.script.table.borrow_mut().join(table);
         }
         if let Some(k) = known {
-            self.learning.push((k.key, t.script.clone()));
+            self.learning.push(Learning { key: k.key, realm: self.realm, script: t.script.clone() });
         }
         Ok((t, ast))
     }
-    /// What has been learned about scripts from [`Vm::compile_known`] since the last such question, under their keys. Those
-    /// that would have nothing new for the next visit are left out.
-    pub fn take_learned(&mut self) -> Vec<([u8; 32], Vec<u8>)> {
-        let all = std::mem::take(&mut self.learning);
-        all.into_iter().filter_map(|(k, s)| Some((k, s.table.borrow().pack(&self.heap)?))).collect()
+    /// What has been learned about scripts that [`Vm::compile_known`] got with these keys, up to now. Those that would have
+    /// nothing new for the next visit are left out.
+    pub fn take_learned(&mut self, keys: &[[u8; 32]]) -> Vec<([u8; 32], Vec<u8>)> {
+        let all = self.learning.extract_if(.., |l| keys.contains(&l.key));
+        all.filter_map(|l| Some((l.key, l.script.table.borrow().pack(&self.heap)?))).collect()
     }
     /// Parses and compiles a program. `outer` describes the surroundings of a direct `eval`.
     pub(crate) fn compile_source(
