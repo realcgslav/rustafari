@@ -189,7 +189,10 @@ impl Page {
     /// Wykonuje `f` na środowisku skryptów. `None`, gdy strona go nie ma, wyłączyła je albo właśnie trwa zadanie.
     pub(crate) fn script<T>(&mut self, f: impl FnOnce(&Runtime) -> T) -> Option<T> {
         let run = self.runtime().filter(|r| !r.is_dead() && !r.is_busy())?;
-        self.motion.borrow_mut().catch_up(run.clock());
+        let late = self.motion.borrow_mut().catch_up(run.clock());
+        if late {
+            self.advance();
+        }
         Some(self.lend(|| f(&run)))
     }
 

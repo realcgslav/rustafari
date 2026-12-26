@@ -592,16 +592,27 @@ impl List {
 
     /// The rectangle of a box as the window shows it when the page is scrolled by `scroll`, with everything that has moved it.
     pub fn in_window(&self, tree: &Tree, id: Id, scroll: (f32, f32)) -> Rect {
-        let area = |id: Id| Rect::new(tree.boxes[id].x, tree.boxes[id].y, tree.boxes[id].w, tree.boxes[id].h);
+        let r = area(tree, id);
+        self.placed(tree, id, moved_by(tree, id, &r).filter(|_| self.plan.layer(tree, id)).map_or(r, |p| p.bounds(&r)), scroll)
+    }
+
+    /// The same for any rectangle that goes with the box and already has its own transform.
+    pub fn placed(&self, tree: &Tree, id: Id, r: Rect, scroll: (f32, f32)) -> Rect {
         let by = |r: Rect, t: (f32, f32)| Rect { x0: r.x0 + t.0, y0: r.y0 + t.1, x1: r.x1 + t.0, y1: r.y1 + t.1 };
-        let mut r = by(area(id), self.clips[self.clip_of(tree, id) as usize].total);
+        let mut r = by(r, self.clips[self.clip_of(tree, id) as usize].total);
         for g in self.groups(tree, id) {
-            r = by(moved_by(tree, g, &area(g)).map_or(r, |p| p.bounds(&r)), self.clips[self.plan.clip_of[g] as usize].total);
+            let moved = moved_by(tree, g, &area(tree, g)).filter(|_| g != id);
+            r = by(moved.map_or(r, |p| p.bounds(&r)), self.clips[self.plan.clip_of[g] as usize].total);
             if self.still(tree, g) {
                 return r;
             }
         }
         by(r, (-scroll.0, -scroll.1))
+    }
+
+    /// Whether something around the box moves by itself, so that its place in the window says nothing about the next moment.
+    pub fn is_carried(&self, tree: &Tree, id: Id) -> bool {
+        self.groups(tree, id).any(|g| g != id && lively(&tree.boxes[g].style))
     }
 
     /// How far the groups around a box have moved it, and whether one of them stands still in the window.
@@ -883,6 +894,66 @@ fn layered(s: &Style) -> bool {
 }
 
 /// Przekształcenie, które przesuwa treść strony. Trwająca animacja się nie liczy, bo jej klatki nie układają strony od nowa.
+fn area(tree: &Tree, id: Id) -> Rect {
+    let b = &tree.boxes[id];
+    Rect::new(b.x, b.y, b.w, b.h)
+}
+
+fn lively(s: &Style) -> bool {
+    s.rare.lifted.0 || s.rare.moves.as_ref().is_some_and(|m| m.animation_name.is_some())
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }
+}
+
+/// Everything that a box with its content can paint in any of the `looks` it goes through. `None`, when that isn't certain.
+pub fn roaming(tree: &Tree, id: Id, looks: &[Rc<Style>]) -> Option<Rect> {
+    let (own, whole) = (area(tree, id), span(tree, id)?);
+    let one = |s: &Rc<Style>| {
+        if space::deep(s) || refers(s) || s.rare.border_image.is_some() || !s.same_layout(&tree.boxes[id].style) {
+            return None;
+        }
+        let far = swell(s) + crate::effect::reach(&effects(&s.rare.filter, s.color, |_, _| None), &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let r = whole.grow([far; 4]);
+        Some(space::transform_as(tree, id, s, &own).map_or(r, |m| Plane::from(m).bounds(&r)))
+    };
+    looks.iter().map(one).reduce(|a, b| Some(union(a?, b?)))?
+}
+
+/// The place that a box and its content take, without the transform of the box itself.
+fn span(tree: &Tree, id: Id) -> Option<Rect> {
+    let b = &tree.boxes[id];
+    if matches!(b.kind, Kind::Inline | Kind::Turn(_)) || tree.turn(id).swap || !tree_pieces(tree, id).is_empty() || matches!(b.style.position, Position::Fixed | Position::Sticky) {
+        return None;
+    }
+    let mut out = area(tree, id);
+    // What an area cuts off doesn't matter, unless it goes past the area to a containing block further up.
+    if b.style.overflow_hidden() {
+        let holds = b.style.position != Position::Static || b.style.anchors_fixed();
+        return holds.then_some(out);
+    }
+    for f in b.lines.iter().flat_map(|l| l.frags.iter().map(move |f| (l, f))) {
+        if let (l, Frag::Text { x, w, .. } | Frag::Box { x, w, .. }) = f {
+            out = union(out, Rect::new(*x, l.y, *w, l.h));
+        }
+    }
+    let mut inside: Vec<Id> = b.children.clone();
+    while let Some(c) = inside.pop() {
+        let k = &tree.boxes[c];
+        match k.kind {
+            Kind::Text(_) | Kind::Break => {}
+            Kind::Inline if !lively(&k.style) => inside.extend(&k.children),
+            _ if lively(&k.style) || k.style.rare.filter.is_some() => return None,
+            _ => {
+                let r = span(tree, c)?.grow([swell(&k.style); 4]);
+                out = union(out, moved_by(tree, c, &area(tree, c)).map_or(r, |p| p.bounds(&r)));
+            }
+        }
+    }
+    Some(out)
+}
+
 fn moved_by(tree: &Tree, id: Id, area: &Rect) -> Option<Plane> {
     css_transform(tree, id, area).filter(|_| !tree.boxes[id].style.rare.lifted.0).map(Plane::from)
 }
