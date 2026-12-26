@@ -25,7 +25,7 @@ use crate::{
 use rf_css::{Cascade, Container, Containers, Sheet, State, Style, cascade::Known, style::{Content, Image, Outside}, selector::stir};
 use rf_dom::{Document, FastMap, NodeId, Ns};
 use rf_layout::{Changes, Frag, Id, Kind, Natural, Old, Tree};
-use rf_net::{Credentials, Response, Url, trace};
+use rf_net::{Credentials, Refer, Request, Response, Url, trace};
 use rf_render::{Frame, Glyphs, List, Mark, Motion, Photo, Picture, Rect, Scene, Seen, View, thumb, wide};
 use rf_script::{Fit, Note};
 use rf_text::{Display, Fonts};
@@ -122,6 +122,8 @@ fn hash(v: impl Hash) -> u64 {
 }
 
 pub struct Page {
+    /// What its requests say about where they come from.
+    pub refer: Refer,
     id: u64,
     pub url: Url,
     /// Adres z `<base>`, od którego liczą się adresy względne.
@@ -273,6 +275,7 @@ struct Read {
     copying: Option<String>,
     /// `Cross-Origin-Opener-Policy`: the page has no ties to windows of other origins.
     alone: bool,
+    refer: Refer,
 }
 
 impl Read {
@@ -280,6 +283,7 @@ impl Read {
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
         let copying = r.as_ref().ok().and_then(|r| r.header("permissions-policy")).and_then(|h| frames::policy_of(h, "clipboard-write"));
         let alone = r.as_ref().ok().and_then(|r| r.header("cross-origin-opener-policy")).is_some_and(|h| matches!(h.split(';').next().unwrap_or("").trim(), "same-origin" | "same-origin-plus-coep" | "noopener-allow-popups"));
+        let refer = r.as_ref().map_or(Refer::default(), |r| crate::loader::policy(&r.headers));
         match r {
             Ok(r) => {
                 // Plik z dysku nie ma nagłówków, więc o typie mówi rozszerzenie.
@@ -294,9 +298,9 @@ impl Read {
                 } else {
                     format!("<!doctype html><pre style='white-space:pre-wrap'>{}", escape(&decode(&r, false)))
                 };
-                Read { url: r.url, html, trusted: true, xml: paper.is_none() && kind.contains("xml"), modified, copying, alone }
+                Read { url: r.url, html, trusted: true, xml: paper.is_none() && kind.contains("xml"), modified, copying, alone, refer }
             }
-            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified, copying, alone },
+            Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified, copying, alone, refer },
         }
     }
 }
@@ -336,15 +340,16 @@ impl Page {
     /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
     pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
         let Done::Document(r, paper) = e.done else { return None };
-        let Read { url, html, trusted, xml, modified, copying, alone } = Read::from(r, paper.as_ref(), wanted);
+        let Read { url, html, trusted, xml, modified, copying, alone, refer } = Read::from(r, paper.as_ref(), wanted);
         if trusted && paper.is_none() && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
-            (page.copying, page.alone) = (copying, alone);
+            (page.copying, page.alone, page.refer) = (copying, alone, refer);
             page.rooted(loader);
             page.start(&html, xml, live::Live::new(loader, String::new(), modified));
             return Some(page);
         }
         let mut page = Page::new(url, rf_html::page(&html, xml), e.page);
+        page.refer = refer;
         page.settle_in(loader);
         page.bring_paper(paper, loader);
         Some(page)
@@ -352,7 +357,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false, refer: Refer::default() }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -376,6 +381,23 @@ impl Page {
         if let Some(b) = inside(NodeId::ROOT, "html").and_then(|h| inside(h, "head")).and_then(|h| inside(h, "base")) {
             self.base = self.base_of(b);
         }
+        self.read_policy();
+    }
+
+    /// `<meta name=referrer>`. What the server said stays until the page says otherwise.
+    fn read_policy(&mut self) {
+        let doc = &self.doc;
+        let inside = |n: NodeId, tag: &'static str| doc.children(n).filter(move |&c| doc.is_html(c, tag));
+        let metas = inside(NodeId::ROOT, "html").flat_map(|h| inside(h, "head")).flat_map(|h| inside(h, "meta"));
+        let last = metas.filter(|&m| doc.attr(m, "name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer"))).filter_map(|m| Refer::read(doc.attr(m, "content")?)).last();
+        self.refer = last.unwrap_or(self.refer);
+    }
+
+    /// The request of a link, which may hide more about the page than the page itself does.
+    pub(crate) fn follows(&self, link: NodeId, url: Url) -> Request {
+        let silent = self.doc.attr(link, "rel").is_some_and(|r| r.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("noreferrer")));
+        let refer = if silent { Refer::Nothing } else { self.doc.attr(link, "referrerpolicy").and_then(Refer::read).unwrap_or_default() };
+        Request { refer, ..url.into() }
     }
 
     /// Czyta z dokumentu tytuł, adres bazowy i przekierowanie.
@@ -384,6 +406,8 @@ impl Page {
         let find = |tag: &str| doc.descendants(NodeId::ROOT).find(|&n| doc.is_html(n, tag));
         self.title = find("title").map(|t| doc.text_content(t).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
         self.base = find("base").and_then(|b| self.base_of(b));
+        self.read_policy();
+        let doc = &self.doc;
         self.refresh = doc
             .descendants(NodeId::ROOT)
             .filter(|&n| doc.is_html(n, "meta") && doc.attr(n, "http-equiv").is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")))
@@ -574,7 +598,7 @@ impl Page {
             l.blobs.push(job);
             return self.note(Note::Blob(url));
         }
-        loader.push(self.id, &self.sender(), &self.within(), job);
+        loader.push(self.id, &self.sender(), &self.within(), self.refer, job);
     }
 
     pub(crate) fn base(&self) -> &Url {

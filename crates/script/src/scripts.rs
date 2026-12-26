@@ -4,7 +4,7 @@ use crate::{
     call_export, enter, events,
     host::Change,
     mutate,
-    net, worker,
+    net,
     world::{R, Stage, World, world, wrap},
 };
 use rf_dom::{Document, NodeData, NodeId, Ns};
@@ -507,6 +507,10 @@ fn done(w: &World, id: u64, s: Source) {
 pub(crate) fn arrived(vm: &mut Vm, id: u64, reply: Result<Response, String>) {
     let w = world(vm);
     let s = match reply {
+        Ok(r) if !r.may_run() => {
+            w.print("error", &format!("{}: \"{}\" is not the type of a script", r.url, r.kind()));
+            Source::Failed
+        }
         Ok(r) if (200..300).contains(&r.status) || r.url.scheme == "data" => {
             let charset = r.header("content-type").and_then(net::charset);
             Source::Text { src: net::decode(&r.body, charset.as_deref()), name: r.url.to_string() }
@@ -659,6 +663,8 @@ pub(crate) fn module_arrived(vm: &mut Vm, url: String, ty: String, reply: Result
         Ok(r) if (200..300).contains(&r.status) || r.url.scheme == "data" => {
             let text = net::decode(&r.body, None);
             match &*ty {
+                // Such a module gives its content away, and a page from the disk must not read other files.
+                "json" | "css" if r.url.scheme == "file" => Err(vm.type_error(&format!("Failed to load module: a page can't read the file {url}"))),
                 "json" => {
                     let s = vm.string(text);
                     call_export(vm, "parseJSON", &[s]).map(|v| vm.value_module(&key, v))
@@ -668,7 +674,7 @@ pub(crate) fn module_arrived(vm: &mut Vm, url: String, ty: String, reply: Result
                     call_export(vm, "sheetModule", &[s]).map(|v| vm.value_module(&key, v))
                 }
                 // A file has no type. Anything else has to say that it is a script.
-                _ if r.url.scheme != "file" && !worker::scripty(&r) => {
+                _ if r.url.scheme != "file" && !r.is_script() => {
                     let kind = r.header("content-type").unwrap_or_default();
                     Err(vm.type_error(&format!("Failed to load module script: {url} has the type \"{kind}\" and not that of a script")))
                 }

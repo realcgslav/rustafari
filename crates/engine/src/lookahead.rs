@@ -5,7 +5,7 @@
 //! wrong: a file fetched for nothing costs a little traffic, and one it misses is found later in the usual way.
 
 use rf_html::start_tag;
-use rf_net::{Credentials, Rank, Request, Url};
+use rf_net::{Credentials, Rank, Refer, Request, Url};
 use std::{collections::HashSet, sync::Arc};
 
 /// Connect ahead of time to at most this many servers that only have images.
@@ -53,6 +53,7 @@ pub(crate) struct Lookahead {
     /// In whose name to ask.
     pub page: Url,
     base: Url,
+    pub refer: Refer,
     within: Arc<[Url]>,
     /// Text that hasn't been read yet: a tag may be cut in half.
     left: Vec<u8>,
@@ -87,7 +88,7 @@ fn tag_len(text: &[u8]) -> Option<usize> {
 
 impl Lookahead {
     pub fn new(base: Url, page: Url, within: Arc<[Url]>) -> Self {
-        Lookahead { base, page, within, left: vec![], raw: None, templates: 0, pictures: 0, seen: HashSet::new(), hosts: HashSet::new() }
+        Lookahead { base, page, refer: Refer::default(), within, left: vec![], raw: None, templates: 0, pictures: 0, seen: HashSet::new(), hosts: HashSet::new() }
     }
 
     /// Reads the next piece of the page.
@@ -148,7 +149,7 @@ impl Lookahead {
             _ if is("/picture") => self.pictures = self.pictures.saturating_sub(1),
             _ => {}
         }
-        if self.templates > 0 || !["link", "script", "img", "base"].iter().any(|n| is(n)) {
+        if self.templates > 0 || !["link", "script", "img", "base", "meta"].iter().any(|n| is(n)) {
             return;
         }
         let Some(tag) = start_tag(&String::from_utf8_lossy(text)) else { return };
@@ -158,6 +159,12 @@ impl Lookahead {
             "base" => {
                 if let Some(u) = attr("href").and_then(|h| self.base.join(h)).filter(Url::is_http) {
                     self.base = u;
+                }
+                None
+            }
+            "meta" => {
+                if attr("name").is_some_and(|n| n.trim().eq_ignore_ascii_case("referrer")) {
+                    self.refer = attr("content").and_then(Refer::read).unwrap_or(self.refer);
                 }
                 None
             }
@@ -179,7 +186,7 @@ impl Lookahead {
         let Some(url) = self.base.join(href.trim()).filter(Url::is_http) else { return };
         if let Some((_, (cors, credentials), rank, dest)) = want {
             if self.seen.insert(url.to_string()) {
-                out.push(Ahead::Fetch(Request { cors, credentials, rank, dest, awaited: rank == Rank::Now, within: self.within.clone(), ..Request::part(url, &self.page) }));
+                out.push(Ahead::Fetch(Request { cors, credentials, rank, dest, awaited: rank == Rank::Now, within: self.within.clone(), refer: self.refer, ..Request::part(url, &self.page) }));
             }
         } else if url.origin() != self.page.origin() && (tag.name == "link" || self.hosts.len() < HOSTS) && self.hosts.insert(url.origin()) {
             out.push(Ahead::Connect(url));

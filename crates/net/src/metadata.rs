@@ -1,7 +1,48 @@
 //! The headers `Sec-Fetch-*`: they tell a server who asks and what for, so that it can refuse a request forged by
-//! another site. (W3C Fetch Metadata Request Headers)
+//! another site. (W3C Fetch Metadata Request Headers) And `Referer`, by which it learns where the reader comes from.
 
-use crate::{Request, cookies::trusted, site::same_site};
+use crate::{Request, Url, cookies::trusted, site::same_site};
+
+/// What a page lets others know about where the reader comes from (`Referrer-Policy`). It can only hide more than we do by
+/// ourselves: a policy that would give the full address to other servers counts as the usual one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Refer {
+    /// The whole address for its own server, only the server for others.
+    #[default]
+    Usual,
+    /// Only the server, also for its own.
+    Server,
+    /// Nothing for others.
+    Own,
+    Nothing,
+}
+
+impl Refer {
+    /// The last word that we know, as newer ones follow older ones.
+    pub fn read(policy: &str) -> Option<Refer> {
+        policy.rsplit(',').find_map(|w| match &*w.trim().to_ascii_lowercase() {
+            "no-referrer" | "never" => Some(Refer::Nothing),
+            "same-origin" => Some(Refer::Own),
+            "origin" | "strict-origin" => Some(Refer::Server),
+            "no-referrer-when-downgrade" | "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "unsafe-url" | "default" | "always" | "origin-when-crossorigin" => Some(Refer::Usual),
+            _ => None,
+        })
+    }
+
+    /// This one, unless the element or the request has its own.
+    pub fn or(self, own: Refer) -> Refer {
+        if own == Refer::Usual { self } else { own }
+    }
+
+    /// What `to` learns about `from`. After HTTPS nothing goes over an open line.
+    pub fn text(self, from: &Url, to: &Url) -> Option<String> {
+        let own = from.origin() == to.origin();
+        if !from.is_http() || from.scheme == "https" && to.scheme == "http" || self == Refer::Nothing || self == Refer::Own && !own {
+            return None;
+        }
+        Some(if own && self != Refer::Server { Url { fragment: None, ..from.clone() }.to_string() } else { from.origin() + "/" })
+    }
+}
 
 impl Request {
     /// Whether the page that asks is from another site than the address.
@@ -52,6 +93,25 @@ mod tests {
 
     fn told(r: &Request) -> String {
         r.metadata().iter().map(|h| h.1).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn what_others_learn_about_the_page() {
+        let from = at("https://a.example/x?secret#y");
+        let tell = |policy: &str, to: &str| Refer::read(policy).unwrap_or_default().text(&from, &at(to)).unwrap_or_default();
+        for (policy, own, other) in [
+            ("", "https://a.example/x?secret", "https://a.example/"),
+            ("no-referrer", "", ""),
+            ("Same-Origin", "https://a.example/x?secret", ""),
+            ("strict-origin", "https://a.example/", "https://a.example/"),
+            ("unsafe-url", "https://a.example/x?secret", "https://a.example/"),
+            ("no-referrer, something-new", "", ""),
+            ("no-referrer, strict-origin-when-cross-origin", "https://a.example/x?secret", "https://a.example/"),
+        ] {
+            assert_eq!((&*tell(policy, "https://a.example/z"), &*tell(policy, "https://b.example/")), (own, other), "{policy}");
+            assert_eq!(tell(policy, "http://a.example/"), "", "{policy}");
+        }
+        assert_eq!(Refer::default().text(&at("file:///x"), &from), None);
     }
 
     #[test]

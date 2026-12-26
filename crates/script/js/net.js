@@ -522,7 +522,7 @@
       const empty = type === 'opaque' || [204, 205, 304].includes(status);
       if (rest !== undefined) source = new Source(rest);
       resolve(tie(build({ status, url: to, type, statusText: reasons[status] ?? '', headers: freeze(pairs(headers)), redirected: !!to && to !== url.split('#')[0] }, empty ? null : source ?? new Uint8Array(buffer)), signal));
-    }, url, r.method, [...r.headers].flat(), body, r.mode, true, r.credentials, r.redirect);
+    }, url, r.method, [...r.headers].flat(), body, r.mode, true, r.credentials, r.redirect, false, r.referrer === '' ? 'no-referrer' : r.referrerPolicy);
     $.onAbort(signal, () => { if (source) source.fail(signal.reason); else { $.abort(id); reject(signal.reason); } });
   });
 

@@ -73,6 +73,10 @@ impl Outbox {
         if w.size + counts > LONGEST {
             return false;
         }
+        // Only the last ping needs an answer. A server that sends them without reading gets no more memory than that.
+        if kind == PONG {
+            w.frames.retain(|f| f.0[0] != 0x80 | PONG);
+        }
         w.closing = kind == CLOSE;
         w.size += counts;
         w.frames.push_back((frame(kind, data), counts));
@@ -140,6 +144,8 @@ type Fault = (u16, &'static str);
 #[derive(Default)]
 struct Reader {
     data: Vec<u8>,
+    /// Where the first frame that nobody took starts in `data`.
+    at: usize,
     /// The beginning of a message sent in parts, and its kind.
     part: Option<(u8, Vec<u8>)>,
 }
@@ -150,15 +156,27 @@ impl Reader {
         loop {
             let Some((fin, kind, size)) = self.head()? else { return Ok(None) };
             let (from, size) = size;
-            if self.data.len() - from < size {
+            let have = self.data.len() - self.at - from;
+            if have < size {
+                self.data.drain(..self.at);
+                self.at = 0;
                 // One long message should not grow the buffer step by step.
-                self.data.reserve(size - (self.data.len() - from));
+                self.data.reserve(size - have);
                 return Ok(None);
             }
-            // A message alone in the buffer, which is what mostly comes, moves out without a copy of what follows.
-            let rest = self.data.split_off(from + size);
-            let mut body = std::mem::replace(&mut self.data, rest);
-            body.drain(..from);
+            let (from, end) = (self.at + from, self.at + from + size);
+            // Whatever is shorter gets copied, the message or what follows it, so thousands of tiny frames cost no more
+            // than their length. A message alone in the buffer, which is what mostly comes, just moves out.
+            let body = if have - size > size {
+                self.at = end;
+                self.data[from..end].to_vec()
+            } else {
+                let rest = self.data.split_off(end);
+                let mut body = std::mem::replace(&mut self.data, rest);
+                self.at = 0;
+                body.drain(..from);
+                body
+            };
             if kind >= CLOSE {
                 return Ok(Some((kind, body)));
             }
@@ -181,7 +199,7 @@ impl Reader {
     /// Whether the first frame is the last of its message, its kind, and where its content is.
     #[allow(clippy::type_complexity)]
     fn head(&self) -> Result<Option<(bool, u8, (usize, usize))>, Fault> {
-        let d = &self.data;
+        let d = &self.data[self.at..];
         let [a, b, ..] = d[..] else { return Ok(None) };
         let (fin, kind, short) = (a & 0x80 != 0, a & 15, b as usize & 0x7F);
         if a & 0x70 != 0 || !matches!(kind, 0..=2 | 8..=10) || b & 0x80 != 0 {
@@ -197,7 +215,7 @@ impl Reader {
         };
         let Some(length) = d.get(2..2 + more) else { return Ok(None) };
         let size = if more == 0 { short as u64 } else { length.iter().fold(0, |n, b| n << 8 | *b as u64) };
-        if size + self.part.as_ref().map_or(0, |p| p.1.len() as u64) > LONGEST as u64 {
+        if size > (LONGEST - self.part.as_ref().map_or(0, |p| p.1.len())) as u64 {
             return Err((1009, "a message is too long"));
         }
         Ok(Some((fin, kind, (2 + more, size as usize))))
@@ -403,7 +421,7 @@ fn write(line: &Line, outbox: &Outbox) {
 }
 
 fn read(line: &Line, early: Vec<u8>, outbox: &Outbox, hear: &mut dyn FnMut(News) -> bool) -> io::Result<(u16, String, bool)> {
-    let mut reader = Reader { data: early, part: None };
+    let mut reader = Reader { data: early, ..Reader::default() };
     let mut buf = vec![0; 32 << 10];
     let mut end = None;
     // A server that breaks the rules hears why, and the page gets the code of a lost connection.
@@ -448,7 +466,7 @@ fn read(line: &Line, early: Vec<u8>, outbox: &Outbox, hear: &mut dyn FnMut(News)
         }
         match (line.receive(&mut buf, &mut reader.data, outbox), &mut end) {
             (Ok(true), None) => {}
-            (Ok(true), Some(_)) => reader.data.clear(),
+            (Ok(true), Some(_)) => reader = Reader::default(),
             (_, Some(end)) => return Ok(std::mem::take(end)),
             (Ok(false), None) => return Err(ErrorKind::UnexpectedEof.into()),
             (Err(e), None) => return Err(e),

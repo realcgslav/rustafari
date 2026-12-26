@@ -3,7 +3,7 @@
 use crate::flow::{Flow, Wire};
 use rf_dom::{Document, NodeId};
 use rf_css::Style;
-use rf_net::{Credentials, Redirects, Request, Response, Url};
+use rf_net::{Credentials, Redirects, Refer, Request, Response, Url};
 use rf_render::{Picture, Surface};
 use rf_text::Fonts;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -106,6 +106,8 @@ pub struct Fetch {
     /// Whether another server has to agree in advance to what forms can't send.
     pub asks: bool,
     pub redirects: Redirects,
+    /// What the script lets the server know about the page, when it says so.
+    pub refer: Refer,
     /// The parser waits for this script, so it goes before the rest.
     pub urgent: bool,
     /// Where the content may go while it comes, instead of into the answer.
@@ -114,9 +116,10 @@ pub struct Fetch {
 
 impl Fetch {
     /// The request of the page at `from`, embedded in the pages `within`.
-    pub fn request(self, from: &Url, within: Arc<[Url]>) -> Request {
+    pub fn request(self, from: &Url, within: Arc<[Url]>, refer: Refer) -> Request {
+        let refer = refer.or(self.refer);
         let Fetch { method, headers, body, cors, own, dest, credentials, asks, redirects, urgent, .. } = self;
-        Request { method, headers, body: body.into(), cors, own, dest, credentials, asks, redirects, awaited: urgent, within, ..Request::part(self.url, from) }
+        Request { method, headers, body: body.into(), cors, own, dest, credentials, asks, redirects, awaited: urgent, within, refer, ..Request::part(self.url, from) }
     }
 }
 
@@ -141,7 +144,8 @@ pub enum Travel {
     /// Zmiana adresu bez wczytywania. `true` zastępuje bieżący wpis historii.
     State { url: Url, replace: bool, scroll: bool },
     Submit { form: NodeId, button: Option<NodeId> },
-    Open(Url),
+    /// A new tab without ties. `true`: it doesn't learn where the reader comes from either.
+    Open(Url, bool),
     /// Something for a window opened by a script, by the number of its tab.
     Window(u64, Order<Url>),
     /// Text for the system clipboard.
@@ -348,6 +352,10 @@ pub trait Host {
     fn base(&self) -> &Url;
     /// Adres strony, z której tu przyszliśmy, albo pusty napis.
     fn referrer(&self) -> String;
+    /// What requests of the page say about where they come from.
+    fn refer(&self) -> Refer {
+        Refer::default()
+    }
 
     fn viewport(&self) -> (f32, f32);
     /// Piksele ekranu na piksel CSS.

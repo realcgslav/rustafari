@@ -434,8 +434,13 @@ impl Page {
         let Some(loader) = self.nest().map(|n| n.loader.clone()) else { return };
         let (cors, credentials) = rf_net::Credentials::of(self.doc.attr(n, "crossorigin"));
         let dest = if self.doc.is_html(n, "audio") { "audio" } else { "video" };
-        let request = Request { dest, rank: rf_net::Rank::Late, cors, credentials, within: self.within(), ..Request::part(url, &self.sender()) };
-        if !cors {
+        let request = Request { dest, rank: rf_net::Rank::Late, cors, credentials, within: self.within(), refer: self.refer, ..Request::part(url, &self.sender()) };
+        // Nobody can agree to the reading of a file.
+        let file = request.url.scheme == "file";
+        if file {
+            request.foreign.raise();
+        }
+        if file || !cors {
             self.reel(n).foreign = request.foreign.clone();
         }
         self.film_fetch(n, loader.stream(request));

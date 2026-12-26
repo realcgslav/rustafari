@@ -246,3 +246,47 @@ fn a_login_goes_with_sockets_of_its_own_pages_only() {
         assert_eq!(head.recv().unwrap().contains("Authorization: Basic "), own, "{page:?}");
     }
 }
+
+/// The announced length and what came before it must not add up past the largest number.
+#[test]
+fn a_length_beyond_all_numbers() {
+    let mut data = vec![0x02, 1, b'a', 0x80, 127];
+    data.extend([0xFF; 8]);
+    let mut r = Reader { data, ..Reader::default() };
+    assert_eq!(r.next(), Err((1009, "a message is too long")));
+}
+
+/// Ten thousand pings that nobody can answer yet leave one answer waiting, to the last of them.
+#[test]
+fn a_flood_of_pings_waits_as_one() {
+    let outbox = Outbox::default();
+    outbox.text("before");
+    (0..10_000u32).for_each(|n| _ = outbox.put(PONG, &n.to_be_bytes(), 0));
+    let w = outbox.lock();
+    assert_eq!((w.frames.len(), w.size), (2, 6));
+    assert_eq!(client_frame(&mut &w.frames[1].0[..]), Some((0x80 | PONG, 9999u32.to_be_bytes().to_vec())));
+}
+
+/// However the bytes are cut, the same messages come out, and what is left in the buffer stays short.
+#[test]
+fn pieces_of_any_size() {
+    let long = vec![7; 40_000];
+    let mut wire = Vec::new();
+    for n in 0..3000u32 {
+        wire.extend(server_frame(0x82, &n.to_be_bytes()[..n as usize % 5]));
+    }
+    wire.extend([server_frame(0x02, &long), server_frame(0x89, b"?"), server_frame(0x80, &long), server_frame(0x81, b"end")].concat());
+    let mut expected: Vec<(u8, Vec<u8>)> = (0..3000u32).map(|n| (BINARY, n.to_be_bytes()[..n as usize % 5].to_vec())).collect();
+    expected.extend([(PING, b"?".to_vec()), (BINARY, vec![7; 80_000]), (TEXT, b"end".to_vec())]);
+    for step in [1, 7, 4096, 32 << 10, wire.len()] {
+        let (mut r, mut got) = (Reader::default(), Vec::new());
+        for piece in wire.chunks(step) {
+            r.data.extend(piece);
+            while let Some(m) = r.next().unwrap() {
+                got.push(m);
+            }
+            assert!(r.data.len() <= long.len() + 4 + step, "step {step}: {}", r.data.len());
+        }
+        assert!(got == expected, "step {step}");
+    }
+}

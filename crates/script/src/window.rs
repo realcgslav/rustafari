@@ -287,7 +287,7 @@ fn open(vm: &mut Vm, a: Args) -> R {
         return windows::open(vm, &target, u);
     }
     if let Some(u) = u.filter(|u| u.is_http() && w.host.borrow().active(false)) {
-        w.host.borrow_mut().travel(Travel::Open(u));
+        w.host.borrow_mut().travel(Travel::Open(u, on("noreferrer")));
     }
     Ok(Value::NULL)
 }

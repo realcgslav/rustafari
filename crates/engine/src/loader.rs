@@ -9,7 +9,7 @@ use crate::{
 use image::{ImageDecoder, metadata::Orientation};
 use rf_dom::NodeId;
 use rf_media::stream::{self, Part};
-use rf_net::{Cancel, Client, Credentials, News, Rank, Request, Response, Sink, Url};
+use rf_net::{Cancel, Client, Credentials, News, Rank, Refer, Request, Response, Sink, Url};
 use rf_render::{Photo, Pixels, shrink};
 use rf_script::{Fetch, Flow, Net, Reply, Socket};
 use std::{
@@ -163,6 +163,7 @@ struct Task {
     from: Url,
     /// Strony, w których ta jest osadzona.
     within: Arc<[Url]>,
+    refer: Refer,
     job: Job,
     cancel: Arc<Cancel>,
 }
@@ -337,12 +338,12 @@ impl Loader {
 
     pub fn open(&self, page: u64, request: Request) {
         rf_net::trace(None, || format!("open {}", request.url));
-        self.push(page, &request.url.clone(), &Arc::default(), Job::Document { request, saves: true, alone: false });
+        self.push(page, &request.url.clone(), &Arc::default(), Refer::default(), Job::Document { request, saves: true, alone: false });
     }
 
     /// Fetches the icon of page `page`. It comes as `Done::Icon`.
     pub fn icon(&self, page: u64, from: &Url, url: Url) {
-        self.push(page, from, &Arc::default(), Job::Icon(url));
+        self.push(page, from, &Arc::default(), Refer::default(), Job::Icon(url));
     }
 
     /// Chooses the folder where downloaded files go.
@@ -361,7 +362,7 @@ impl Loader {
         };
         let mut q = self.shared.queue.lock().unwrap();
         // Pobranie nie należy do żadnej strony, więc jej zamknięcie go nie przerywa.
-        q.put(Task { page: u64::MAX, from, within: Arc::default(), job, cancel });
+        q.put(Task { page: u64::MAX, from, within: Arc::default(), refer: Refer::default(), job, cancel });
         self.shared.staff(&mut q);
         Some(d)
     }
@@ -385,8 +386,8 @@ impl Loader {
         &self.shared.client
     }
 
-    pub(crate) fn push(&self, page: u64, from: &Url, within: &Arc<[Url]>, job: Job) {
-        self.shared.push(page, from, within, job);
+    pub(crate) fn push(&self, page: u64, from: &Url, within: &Arc<[Url]>, refer: Refer, job: Job) {
+        self.shared.push(page, from, within, refer, job);
     }
 
     /// What a worker calls when it has something for the pages of the tab.
@@ -400,8 +401,8 @@ impl Loader {
     }
 
     /// The network for a worker started by the page at `from`.
-    pub(crate) fn net(&self, from: &Url, within: &Arc<[Url]>, worker: &Url) -> Arc<dyn Net> {
-        Arc::new(Line::new(self.shared.clone(), from, within, worker))
+    pub(crate) fn net(&self, from: &Url, within: &Arc<[Url]>, refer: Refer, worker: &Url) -> Arc<dyn Net> {
+        Arc::new(Line::new(self.shared.clone(), from, within, refer, worker))
     }
 
     /// Sends an event at once, from any thread.
@@ -478,13 +479,14 @@ struct Line {
     page: u64,
     from: Url,
     within: Arc<[Url]>,
+    refer: Refer,
 }
 
 impl Line {
-    fn new(shared: Arc<Shared>, from: &Url, within: &Arc<[Url]>, worker: &Url) -> Line {
+    fn new(shared: Arc<Shared>, from: &Url, within: &Arc<[Url]>, refer: Refer, worker: &Url) -> Line {
         // A script from `blob:` speaks for the page that made it.
         let from = if worker.is_http() { worker } else { from };
-        Line { shared, page: crate::page::number(), from: from.clone(), within: within.clone() }
+        Line { shared, page: crate::page::number(), from: from.clone(), within: within.clone(), refer }
     }
 }
 
@@ -494,7 +496,7 @@ impl Net for Line {
             return done(Err("Failed to fetch".into()));
         }
         let (id, flow) = (f.id, f.flow.clone());
-        self.shared.push(self.page, &self.from, &self.within, Job::Direct { id, request: f.request(&self.from, self.within.clone()), flow, done });
+        self.shared.push(self.page, &self.from, &self.within, self.refer, Job::Direct { id, request: f.request(&self.from, self.within.clone(), self.refer), flow, done });
     }
     fn abort(&self, id: u64) {
         self.shared.abort(self.page, id);
@@ -503,7 +505,7 @@ impl Net for Line {
         self.shared.converse(self.page, Request { within: self.within.clone(), ..Request::part(s.url.clone(), &self.from) }, s);
     }
     fn fork(&self, worker: &Url) -> Arc<dyn Net> {
-        Arc::new(Line::new(self.shared.clone(), &self.from, &self.within, worker))
+        Arc::new(Line::new(self.shared.clone(), &self.from, &self.within, self.refer, worker))
     }
 }
 
@@ -557,10 +559,10 @@ impl Shared {
     }
 
     /// `from` is the address of the page that asks, and `within` those of the pages it is embedded in.
-    fn push(self: &Arc<Self>, page: u64, from: &Url, within: &Arc<[Url]>, job: Job) {
+    fn push(self: &Arc<Self>, page: u64, from: &Url, within: &Arc<[Url]>, refer: Refer, job: Job) {
         let mut q = self.queue.lock().unwrap();
         let cancel = q.pages.entry(page).or_default().clone();
-        q.put(Task { page, from: from.clone(), within: within.clone(), job, cancel });
+        q.put(Task { page, from: from.clone(), within: within.clone(), refer, job, cancel });
         self.staff(&mut q);
     }
 
@@ -660,15 +662,16 @@ impl Shared {
     }
 
     /// Wynik pracy albo nic, jeśli okno wie już wszystko.
-    fn run(self: &Arc<Self>, Task { page, from, within, job, cancel }: Task) -> Option<Done> {
-        let part = |url: Url| Request { within: within.clone(), ..Request::part(url, &from) };
+    fn run(self: &Arc<Self>, Task { page, from, within, refer, job, cancel }: Task) -> Option<Done> {
+        let part = |url: Url| Request { within: within.clone(), refer, ..Request::part(url, &from) };
         let (job, given) = match job {
             Job::Given(job, r) => (*job, Some(r)),
             job => (job, None),
         };
         let send = |r: Request| given.clone().unwrap_or_else(|| self.client.send(r, &cancel).ok()).filter(|r| r.status < 400);
-        // From another server, which hasn't been asked to let scripts read it.
-        let foreign = |cors: bool, r: Option<&Response>| !cors && r.is_some_and(|r| !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
+        // From another server, which hasn't been asked to let scripts read it. Nobody can be asked about a file, so a page saved
+        // on the disk can show all of them and read none.
+        let foreign = |cors: bool, r: Option<&Response>| r.is_some_and(|r| r.url.scheme == "file" || !cors && !matches!(&*r.url.scheme, "data" | "blob") && r.url.origin() != from.origin());
         Some(match job {
             Job::Document { request, saves, alone } => {
                 let nested = !within.is_empty();
@@ -684,7 +687,8 @@ impl Shared {
                         return Some(sink);
                     }
                     (url.is_http() && is_html(headers)).then(|| {
-                        let look = Lookahead::new(url.clone(), if alone { nobody() } else { url.clone() }, within.clone());
+                        let mut look = Lookahead::new(url.clone(), if alone { nobody() } else { url.clone() }, within.clone());
+                        look.refer = policy(headers);
                         Sink::Page(Box::new(Arrival { shared: self.clone(), page, cancel: cancel.clone(), look, text: text.clone() }))
                     })
                 });
@@ -713,7 +717,7 @@ impl Shared {
                 return None;
             }
             Job::Sheet { slot, url, consent: (cors, credentials) } => {
-                let r = send(Request { awaited: true, dest: "style", cors, credentials, ..part(url.clone()) });
+                let r = send(Request { awaited: true, dest: "style", cors, credentials, ..part(url.clone()) }).filter(|r| r.may_style(&from));
                 let css = r.as_ref().map(|r| decode(r, false)).unwrap_or_default();
                 Done::Sheet { slot, ok: r.is_some(), foreign: foreign(cors, r.as_ref()), url: r.map_or(url, |r| r.url), css }
             }
@@ -732,7 +736,8 @@ impl Shared {
                 let request = Request { rank: Rank::Late, dest: "image", own, cors, credentials, ..part(url.clone()) };
                 let strayed = request.foreign.clone();
                 let r = send(request);
-                let foreign = foreign(cors, r.as_ref()) || !cors && strayed.is_on();
+                // Shapes for `<use>` only appear on the screen.
+                let foreign = !own && (foreign(cors, r.as_ref()) || !cors && strayed.is_on());
                 Done::Image { image: r.as_ref().and_then(raw), url: url.to_string(), foreign }
             }
             Job::Ahead(ahead) => {
@@ -750,6 +755,11 @@ impl Shared {
             Job::Given(..) => return None,
         })
     }
+}
+
+/// What the headers of a page say about `Referer`.
+pub(crate) fn policy(headers: &[(String, String)]) -> Refer {
+    headers.iter().rev().filter(|h| h.0.eq_ignore_ascii_case("referrer-policy")).find_map(|h| Refer::read(&h.1)).unwrap_or_default()
 }
 
 /// Passes on content that a script reads as it comes.
@@ -847,7 +857,7 @@ impl std::io::Write for Arrival {
         if !found.is_empty() {
             let mut q = self.shared.queue.lock().unwrap();
             for ahead in found {
-                q.put(Task { page: self.page, from: self.look.page.clone(), within: Arc::default(), job: Job::Ahead(ahead), cancel: self.cancel.clone() });
+                q.put(Task { page: self.page, from: self.look.page.clone(), within: Arc::default(), refer: self.look.refer, job: Job::Ahead(ahead), cancel: self.cancel.clone() });
             }
             self.shared.staff(&mut q);
         }
@@ -944,7 +954,7 @@ mod tests {
 
     fn task(page: u64, url: &str) -> Task {
         let url = Url::parse(url).unwrap();
-        Task { page, from: url.clone(), within: Arc::default(), job: Job::Image(url, Credentials::of(None)), cancel: Arc::default() }
+        Task { page, from: url.clone(), within: Arc::default(), refer: Refer::default(), job: Job::Image(url, Credentials::of(None)), cancel: Arc::default() }
     }
 
     #[test]
@@ -969,7 +979,7 @@ mod tests {
         assert_eq!(q.pick(many).and_then(|p| q.take(p)).unwrap().from.host, "trzeci.pl");
         // Style nie czekają na obrazy, a po zamknięciu strony nic po niej nie zostaje.
         let url = Url::parse("https://stary.pl/a.css").unwrap();
-        q.put(Task { page: 1, from: url.clone(), within: Arc::default(), job: Job::Sheet { slot: 0, url, consent: Credentials::of(None) }, cancel: Arc::default() });
+        q.put(Task { page: 1, from: url.clone(), within: Arc::default(), refer: Refer::default(), job: Job::Sheet { slot: 0, url, consent: Credentials::of(None) }, cancel: Arc::default() });
         assert!(matches!(q.pick(many), Some(Pick::Urgent)));
         q.forget(1);
         assert!(q.pick(many).is_none() && q.urgent.is_empty() && q.hosts.iter().all(|h| h.jobs.is_empty()));
@@ -1003,8 +1013,8 @@ mod tests {
         let (slow, fast) = (serve(Duration::from_secs(60)), serve(Duration::from_millis(5)));
         let loader = Loader::new(|| {});
         let start = Instant::now();
-        (0..100).for_each(|i| loader.push(1, &slow, &Arc::default(), Job::Image(slow.join(&format!("/{i}")).unwrap(), Credentials::of(None))));
-        (0..60).for_each(|i| loader.push(2, &fast, &Arc::default(), Job::Image(fast.join(&format!("/{i}")).unwrap(), Credentials::of(None))));
+        (0..100).for_each(|i| loader.push(1, &slow, &Arc::default(), Refer::default(), Job::Image(slow.join(&format!("/{i}")).unwrap(), Credentials::of(None))));
+        (0..60).for_each(|i| loader.push(2, &fast, &Arc::default(), Refer::default(), Job::Image(fast.join(&format!("/{i}")).unwrap(), Credentials::of(None))));
         for _ in 0..60 {
             let e = loader.events.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(e.page == 2 && matches!(e.done, Done::Image { image: Some(_), .. }));

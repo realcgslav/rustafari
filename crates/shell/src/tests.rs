@@ -353,7 +353,11 @@ fn server_at(address: &str) -> (String, Arc<Mutex<Vec<String>>>) {
                         }
                         return;
                     }
-                    let kind = if path == "/typ" { "application/octet-stream" } else { "text/html; charset=utf-8" };
+                    let kind = match path.as_str() {
+                        "/typ" => "application/octet-stream",
+                        p if p.starts_with("/sheet.css") => "text/css",
+                        _ => "text/html; charset=utf-8",
+                    };
                     let extra = match path.as_str() {
                         "/raport" => "Content-Disposition: attachment; filename=\"../../raport roczny.csv\"\r\n",
                         "/guard-closed" => "Permissions-Policy: camera=(), clipboard-write=()\r\n",

@@ -410,7 +410,7 @@ impl Page {
                     return Some(act);
                 }
                 let target = self.doc.attr(n, "target").map(str::to_owned);
-                return Some(self.leave_for(Request { activated: true, ..url.into() }, target.as_deref(), tab, false));
+                return Some(self.leave_for(Request { activated: true, ..self.follows(n, url) }, target.as_deref(), tab, false));
             }
             if let Some(kind) = self.doc.control(n) {
                 if self.doc.is_disabled(n) {
@@ -691,7 +691,7 @@ impl Page {
         let request = form::request(&self.doc, form, button, at, &self.url, self.base())?;
         let target = button.and_then(|b| self.doc.attr(b, "formtarget")).or_else(|| self.doc.attr(form, "target"));
         let target = target.map(str::to_owned);
-        Some(self.leave_for(Request { activated: true, ..request }, target.as_deref(), tab, false))
+        Some(self.leave_for(Request { activated: true, refer: self.follows(form, request.url.clone()).refer, ..request }, target.as_deref(), tab, false))
     }
 
     /// Enter w polu wysyła formularz tak, jakby naciśnięto jego pierwszy przycisk.

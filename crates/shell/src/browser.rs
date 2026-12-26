@@ -1076,7 +1076,7 @@ impl Browser {
                 match page.as_mut().and_then(|p| p.refresh.take()) {
                     // A page in between never appears on the screen or in the history.
                     Some((0.0, to)) => {
-                        t.history[t.at] = Entry { request: Request { from: page.map(|p| p.url), ..to.into() }, scroll: 0.0, doc: 0 };
+                        t.history[t.at] = Entry { request: Request { refer: page.as_ref().map(|p| p.refer).unwrap_or_default(), from: page.map(|p| p.url), ..to.into() }, scroll: 0.0, doc: 0 };
                         let by_page = t.by_page;
                         self.load(i);
                         self.tabs[i].by_page = by_page;
@@ -1088,7 +1088,7 @@ impl Browser {
                     let past = t.history.len();
                     let e = &mut t.history[t.at];
                     e.request.url = p.url.clone();
-                    p.join_tab(t.id, past, e.request.from.as_ref());
+                    p.join_tab(t.id, past, e.request.from.as_ref(), e.request.refer);
                     p.scroll_to((0.0, e.scroll));
                     // A reloaded page is not a new visit.
                     let new = t.page.as_ref().is_none_or(|old| old.url != p.url);
@@ -2666,8 +2666,8 @@ impl Browser {
                 self.remember(i);
                 self.load(i);
             } else {
-                let from = t.page.as_ref().map(|p| p.url.clone());
-                self.open_in(i, Request { from, ..url.into() }, true);
+                let (from, refer) = (t.page.as_ref().map(|p| p.url.clone()), t.page.as_ref().map(|p| p.refer).unwrap_or_default());
+                self.open_in(i, Request { from, refer, ..url.into() }, true);
             }
         }
         let n = (now - self.typed).as_millis() / BLINK.as_millis();
