@@ -172,14 +172,23 @@ pub struct Selector {
 
 /// Filtr Blooma z nazwami, klasami i identyfikatorami przodków elementu.
 /// Zwykle odrzuca selektor `.a .b` bez chodzenia po drzewie.
-#[derive(Clone, Copy, Default, Debug)]
-pub struct Ancestors([u64; 8]);
+/// Pages that write every property as a class of its own have hundreds of names above an element, and 512 bits were full.
+#[derive(Clone, Copy, Debug)]
+pub struct Ancestors([u64; BITS / 64]);
+
+const BITS: usize = 4096;
+
+impl Default for Ancestors {
+    fn default() -> Self {
+        Ancestors([0; BITS / 64])
+    }
+}
 
 fn bit(kind: u8, s: &str) -> u16 {
     let mut h = FastHasher::default();
     h.write_u8(kind);
     s.bytes().for_each(|b| h.write_u8(b.to_ascii_lowercase()));
-    (h.finish() >> 7) as u16 % 512
+    (h.finish() >> 7) as u16 % BITS as u16
 }
 
 impl Ancestors {
@@ -217,6 +226,9 @@ pub enum Key {
     Any,
 }
 
+/// See [`Selector::keys`].
+pub type Crowd<'a> = &'a dyn Fn(&Key) -> usize;
+
 impl Selector {
     fn new(mut parts: Box<[Part]>, specificity: u32, pseudo: Option<Pseudo>) -> Selector {
         // All conditions have to hold, so the ones that are quick to tell go first: `a:not([role='button']):hover` asks for the mouse first.
@@ -247,17 +259,18 @@ impl Selector {
         }
     }
 
-    /// Keys of which an element has to have at least one.
-    pub fn keys(&self) -> Vec<Key> {
-        self.parts[0].keys()
+    /// Keys of which an element has to have at least one. Of equally good ones it takes the least crowded, where `crowd` tells
+    /// how many selectors a key holds already: some pages put one class on every element and into every rule.
+    pub fn keys(&self, crowd: Crowd) -> Vec<Key> {
+        self.parts[0].keys(crowd)
     }
 
     /// The same for elements whose own state of the kind `on` the selector may see. See [`Selector::reach`].
-    pub fn dynamic_keys(&self, on: u8) -> Vec<Key> {
+    pub fn dynamic_keys(&self, on: u8, crowd: Crowd) -> Vec<Key> {
         let far = |i: usize| self.parts[..i].iter().any(|p| p.comb == Comb::Slot) || self.parts[i].simples.iter().any(|s| s.is_remote(on));
         let seen = self.parts.iter().enumerate().filter(|(_, p)| p.simples.iter().any(|s| s.stirs() & on != 0));
         let mut all: Vec<Key> = Vec::new();
-        for key in seen.flat_map(|(i, p)| if far(i) { vec![Key::Any] } else { p.keys() }) {
+        for key in seen.flat_map(|(i, p)| if far(i) { vec![Key::Any] } else { p.keys(crowd) }) {
             if !all.contains(&key) {
                 all.push(key);
             }
@@ -267,7 +280,7 @@ impl Selector {
 }
 
 impl Part {
-    fn keys(&self) -> Vec<Key> {
+    fn keys(&self, crowd: Crowd) -> Vec<Key> {
         let simples = &self.simples;
         let rank = |k: &Key| match k {
             Key::Id(_) => 0,
@@ -288,7 +301,7 @@ impl Part {
             Simple::Root => vec![Key::Tag("html".into())],
             Simple::Is(l) if !l.is_empty() => {
                 let mut all: Vec<Key> = Vec::new();
-                for k in l.iter().flat_map(|s| s.keys()) {
+                for k in l.iter().flat_map(|s| s.keys(crowd)) {
                     if !all.contains(&k) {
                         all.push(k);
                     }
@@ -299,7 +312,13 @@ impl Part {
             _ => vec![Key::Any],
         });
         // Wygrywa warunek, którego najsłabsza alternatywa jest najmocniejsza.
-        options.min_by_key(|ks| (ks.iter().map(rank).max().unwrap_or(0), ks.len())).unwrap_or(vec![Key::Any])
+        let mut best: Vec<(u8, Vec<Key>)> = options.map(|ks| (ks.iter().map(rank).max().unwrap_or(0), ks)).collect();
+        let top = best.iter().map(|b| b.0).min();
+        best.retain(|b| Some(b.0) == top);
+        if best.len() > 1 {
+            best.sort_by_cached_key(|(_, ks)| (ks.iter().map(crowd).sum::<usize>(), ks.len()));
+        }
+        best.into_iter().next().map_or(vec![Key::Any], |b| b.1)
     }
 }
 

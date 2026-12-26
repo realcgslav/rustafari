@@ -76,6 +76,13 @@ impl Document {
         self.attr(slot, "name").unwrap_or_default()
     }
 
+    /// Whether a closed `<details>` hides `n`, which is its child other than the first `<summary>`. Not a matter of style:
+    /// it hides bare text too, and no `display` of the page can bring the content back.
+    pub fn is_folded(&self, n: NodeId) -> bool {
+        self.parent(n).filter(|&p| self.is_html(p, "details") && self.attr(p, "open").is_none())
+            .is_some_and(|p| self.children(p).find(|&c| self.is_html(c, "summary")) != Some(n))
+    }
+
     /// Dzieci w spłaszczonym drzewie: gospodarz pokazuje swój cień, a slot treść, którą dostał.
     pub fn flat_children(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         let assigned = self.assigned_nodes(n);

@@ -563,6 +563,13 @@ impl Fonts {
         self.sys.borrow_mut().db.load_font_data(data);
     }
 
+    /// The file with the first of these families the system has, or with a family of the same widths, and the number of the face in it.
+    pub fn file(&self, families: &[&str], weight: u16, italic: bool) -> Option<(Vec<u8>, u32)> {
+        let (sys, spec) = (self.sys.borrow(), Spec { weight, italic, ..Spec::default() });
+        let id = families.iter().find_map(|f| sys.family_id(f, &spec))?;
+        sys.db.with_face_data(id, |data, index| (data.to_vec(), index))
+    }
+
     /// Osobny zestaw dla nowej strony.
     pub fn for_page(&self) -> Self {
         Fonts { sys: self.sys.clone(), web: RefCell::default() }

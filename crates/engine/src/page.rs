@@ -6,6 +6,7 @@ mod lent;
 mod live;
 mod media;
 mod motion;
+pub(crate) mod paper;
 
 pub(crate) use frames::{nobody, number};
 use lent::{Drift, Habits};
@@ -137,6 +138,8 @@ pub struct Page {
     later: HashMap<String, Url>,
     /// Those that are on their way. `load` doesn't wait for them, or a reader who scrolls would put it off again and again.
     late: HashSet<String>,
+    /// How wide the place of a picture with `sizes="auto"` was when its file was chosen.
+    places: HashMap<NodeId, f32>,
     /// Boxes of those images, until the next layout.
     lazy: Option<Vec<Id>>,
     /// Where the page was when lazy images were last looked for.
@@ -236,6 +239,8 @@ pub struct Page {
     clock: motion::Clock,
     /// Films and sounds. A page without them pays nothing.
     media: Option<Box<media::Media>>,
+    /// The PDF file which the page shows.
+    pub(crate) paper: Option<Box<paper::Paper>>,
     /// Skrypty strony. Strona bez nich nie ma tu nic i nic za nie nie płaci.
     live: Option<Box<live::Live>>,
     /// Files with shapes for `<use>`, without the fragment of the address: `None` until they come, then `Some(None)` when they can't be used.
@@ -271,7 +276,7 @@ struct Read {
 }
 
 impl Read {
-    fn from(r: Result<Response, String>, wanted: &Url) -> Read {
+    fn from(r: Result<Response, String>, paper: Option<&paper::Opened>, wanted: &Url) -> Read {
         let modified = r.as_ref().ok().and_then(|r| r.header("last-modified").map(str::to_owned));
         let copying = r.as_ref().ok().and_then(|r| r.header("permissions-policy")).and_then(|h| frames::policy_of(h, "clipboard-write"));
         let alone = r.as_ref().ok().and_then(|r| r.header("cross-origin-opener-policy")).is_some_and(|h| matches!(h.split(';').next().unwrap_or("").trim(), "same-origin" | "same-origin-plus-coep" | "noopener-allow-popups"));
@@ -280,14 +285,16 @@ impl Read {
                 // Plik z dysku nie ma nagłówków, więc o typie mówi rozszerzenie.
                 let xhtml = r.url.scheme == "file" && [".xht", ".xhtml"].iter().any(|e| r.url.path.ends_with(e));
                 let kind = r.header("content-type").unwrap_or(if xhtml { "application/xhtml+xml" } else { "text/html" }).to_ascii_lowercase();
-                let html = if kind.starts_with("image/") {
+                let html = if let Some(p) = paper {
+                    paper::html(&r.url, p)
+                } else if kind.starts_with("image/") {
                     format!("<!doctype html><title>{0}</title><body style='margin:0;height:100vh;background:#0e0e0e;display:grid'><img src='{0}' style='margin:auto;max-width:100%;max-height:100vh'>", escape(&r.url.to_string()))
                 } else if kind.contains("html") || kind.contains("xml") {
                     decode(&r, true)
                 } else {
                     format!("<!doctype html><pre style='white-space:pre-wrap'>{}", escape(&decode(&r, false)))
                 };
-                Read { url: r.url, html, trusted: true, xml: kind.contains("xml"), modified, copying, alone }
+                Read { url: r.url, html, trusted: true, xml: paper.is_none() && kind.contains("xml"), modified, copying, alone }
             }
             Err(e) => Read { url: wanted.clone(), html: frames::sorry(wanted, &e), trusted: false, xml: false, modified, copying, alone },
         }
@@ -328,9 +335,9 @@ impl Page {
 
     /// Strona z odpowiedzi serwera. Zaczyna pobierać arkusze.
     pub fn from_event(e: Event, wanted: &Url, loader: &Loader) -> Option<Page> {
-        let Done::Document(r) = e.done else { return None };
-        let Read { url, html, trusted, xml, modified, copying, alone } = Read::from(r, wanted);
-        if trusted && rf_script::preload(&html) {
+        let Done::Document(r, paper) = e.done else { return None };
+        let Read { url, html, trusted, xml, modified, copying, alone } = Read::from(r, paper.as_ref(), wanted);
+        if trusted && paper.is_none() && rf_script::preload(&html) {
             let mut page = Page::new(url, Document::default(), e.page);
             (page.copying, page.alone) = (copying, alone);
             page.rooted(loader);
@@ -339,12 +346,13 @@ impl Page {
         }
         let mut page = Page::new(url, rf_html::page(&html, xml), e.page);
         page.settle_in(loader);
+        page.bring_paper(paper, loader);
         Some(page)
     }
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, live: None, frames: None, copying: None, alone: false }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -627,7 +635,7 @@ impl Page {
                 self.update(viewport, fonts, Some(loader));
             }
             let resting = self.settling(SETTLE);
-            let quiet = !self.fetching() && !self.fills_in() && !self.films_opening() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
+            let quiet = !self.fetching() && !self.fills_in() && !self.films_opening() && !self.paper_awaited() && !resting && wait.is_none_or(|w| w > 6 * FRAME);
             let late = loaded.is_some_and(|t| t.elapsed() > SETTLE);
             if loaded.is_some() && quiet && !self.loading() && !self.behind() && !self.kids_behind() || late || heard.elapsed() > PATIENCE && wait != Some(Duration::ZERO) {
                 return quiet && wait.is_none() && self.moves_in().is_none() && !self.has_workers();
@@ -693,6 +701,9 @@ impl Page {
             self.film_news(n);
             return self.outdated();
         }
+        if let Done::Paper = e.done {
+            return self.paper_news();
+        }
         if let Done::Decoded(p) = &e.done {
             // Obraz spoza okna nie zmienia tego, co widać.
             let shown = self.decoding.remove(&Arc::as_ptr(p)) == Some(true);
@@ -739,7 +750,7 @@ impl Page {
                     self.note(rf_script::Note::Fonts);
                 }
             }
-            Done::Document(_) | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Mail | Done::Icon(_) | Done::Fetch { .. } | Done::Media(_) => return false,
+            Done::Document(..) | Done::Paper | Done::Download(_) | Done::Decoded(_) | Done::FontsLate | Done::Mail | Done::Icon(_) | Done::Fetch { .. } | Done::Media(_) => return false,
         }
         true
     }
@@ -885,6 +896,7 @@ impl Page {
     /// Przelicza stronę i ramki, które widać.
     pub fn update(&mut self, viewport: (f32, f32), fonts: &Fonts, loader: Option<&Loader>) {
         self.resize(viewport);
+        self.lay_paper(viewport.0);
         if self.is_long(loader) {
             // The reader sees the start of the page at once, and all of it a moment later.
             self.early = Early::Making;
@@ -998,8 +1010,33 @@ impl Page {
         self.images.insert(key, None);
     }
 
+    /// The file that an element shows as its picture.
+    fn choice(&self, n: NodeId) -> Option<rf_css::picture::Choice<'_>> {
+        rf_css::picture::choose(&self.doc, n, self.size, 1.0, self.places.get(&n).copied())
+    }
+
+    /// The places of these pictures are known now, so the smallest file that fills them will do.
+    fn fit_places(&mut self, places: Vec<(NodeId, f32)>) {
+        for (n, w) in places {
+            let Some(old) = self.image_key(n).map(|u| u.to_string()) else { continue };
+            self.places.insert(n, w);
+            let Some(url) = self.image_key(n).filter(|u| u.to_string() != old) else { continue };
+            let ratio = self.assumed.get_mut(&old).and_then(|a| a.remove(&n)).unwrap_or(0.0);
+            let key = url.to_string();
+            self.assumed.entry(key.clone()).or_default().insert(n, ratio);
+            match self.images.get(&key) {
+                Some(Some(p)) => self.arrived(key, Some(p.clone())),
+                Some(None) => {}
+                None => _ = self.later.insert(key, url),
+            }
+        }
+        let assumed = &self.assumed;
+        self.later.retain(|k, _| assumed.get(k).is_none_or(|a| !a.is_empty()));
+    }
+
     /// Orders the images with `loading=lazy` that the window is getting close to.
     fn approach(&mut self, loader: &Loader) {
+        self.turn_leaves();
         // The faster the page moves, the further ahead: an image has to arrive before it comes into view, not when it does.
         let from = std::mem::replace(&mut self.passed, self.scroll);
         let step = (self.scroll.0 - from.0).hypot(self.scroll.1 - from.1);
@@ -1026,6 +1063,10 @@ impl Page {
         if close.is_empty() {
             return;
         }
+        let wide = |id: Id| (tree.boxes[id].w - tree.boxes[id].border.h() - tree.boxes[id].padding.h()).max(0.0);
+        let places: Vec<(NodeId, f32)> = lazy.iter().filter_map(|&id| Some((tree.boxes[id].node?, wide(id)))).collect();
+        let places = places.into_iter().filter(|(n, w)| *w > 0.0 && close.contains(n) && rf_css::picture::auto_sized(&self.doc, *n)).collect();
+        self.fit_places(places);
         self.lazy = None;
         let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| self.assumed.get(k).is_some_and(|a| a.keys().any(|n| close.contains(n)))).collect();
         for (key, url) in ready {
@@ -1081,7 +1122,7 @@ impl Page {
         let doc = &self.doc;
         let bare = loader.is_none();
         let image = |src: &str| self.image(src, fonts, bare, &asks);
-        let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
+        let source = |n: NodeId| self.choice(n);
         let ground = |src: &str| self.ground(src, fonts, bare, &asks);
         let of_node = |n: NodeId| image(source(n)?.url);
         let note = |n: NodeId, ratio: f32| {
@@ -1278,9 +1319,9 @@ impl Page {
                 return ground(u);
             }
             let n = tree.boxes[id].node?;
-            let of_node = || self.image(rf_css::picture::choose(doc, n, self.size, 1.0)?.url, fonts, bare, &asks);
+            let of_node = || self.image(self.choice(n)?.url, fonts, bare, &asks);
             let frame = || self.frame_key(n).map(Picture::Frame);
-            self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
+            self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.paper_picture(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
         };
         if list.is_stale() {
             list = rf_render::arrange(&tree);
@@ -1398,6 +1439,7 @@ impl Page {
         (self.view, self.cascade, self.dirty) = (None, None, true);
         (self.drawings, self.known) = (HashMap::new(), FastMap::default());
         self.photos().for_each(|p| p.trim(None));
+        self.rest_paper();
         self.marks = Vec::new();
         self.sleep_kids();
     }
@@ -1409,7 +1451,7 @@ impl Page {
 
     /// Ile bajtów zajmują rozkodowane obrazy.
     pub fn decoded(&self) -> usize {
-        self.photos().map(|p| p.bytes()).sum()
+        self.photos().map(|p| p.bytes()).sum::<usize>() + self.paper_bytes()
     }
 
     /// Whether some picture in the window isn't there yet: still loading, or waiting to be decoded.
@@ -1427,7 +1469,7 @@ impl Page {
 
     /// Whether a picture in the window waits for its pixels, also in a frame.
     pub fn decoding(&self) -> bool {
-        self.decoding.values().any(|shown| *shown) || self.any_kid(Page::decoding)
+        self.decoding.values().any(|shown| *shown) || self.paper_awaited() || self.any_kid(Page::decoding)
     }
 
     fn photos(&self) -> impl Iterator<Item = &Arc<Photo>> {

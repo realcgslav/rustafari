@@ -101,13 +101,24 @@
   };
   paintTick();
   // The old interface: the same moments in milliseconds since 1970.
-  const timing = Object.fromEntries(['navigationStart', 'domLoading', ...BEFORE].map((k) => [k, Math.round(origin)]));
+  class PerformanceTiming {
+    constructor(key) { only(key); for (const k of ['navigationStart', 'domLoading', ...BEFORE]) this[k] = Math.round(origin); }
+    toJSON() { return { ...this }; }
+  }
+  class PerformanceNavigation {
+    constructor(key) { only(key); }
+    get type() { return 0; }
+    get redirectCount() { return 0; }
+    toJSON() { return { type: this.type, redirectCount: this.redirectCount }; }
+  }
+  Object.entries({ TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 }).forEach(([k, value]) => [PerformanceNavigation, PerformanceNavigation.prototype].forEach((o) => Object.defineProperty(o, k, { value, enumerable: true })));
+  const timing = new PerformanceTiming($), navigation = new PerformanceNavigation($);
   STAGES.forEach((k, i) => Object.defineProperty(timing, k, { get: () => { const t = $.stages()[i]; return t && Math.round(origin + t); }, enumerable: true }));
   class Performance extends EventTarget {
     constructor(key) { only(key); super(); }
     get timeOrigin() { return origin; }
     get timing() { return timing; }
-    get navigation() { return { type: 0, redirectCount: 0 }; }
+    get navigation() { return navigation; }
     now() { return $.now(); }
     mark(name, o) { return push(new PerformanceMark(name, o)); }
     measure(name, a, b) {
@@ -278,10 +289,10 @@
   const bar = { visible: true };
 
   if (!window.document) { delete Performance.prototype.timing; delete Performance.prototype.navigation; }
-  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
+  $.brand(Navigator, PluginArray, Screen, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming, Performance, PerformanceObserver, MediaQueryList, MessagePort, MessageChannel, BroadcastChannel, VisualViewport, Notification);
   const navigator = new Navigator($);
   return {
-    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming,
+    navigator, Navigator, clientInformation: navigator, screen: new Screen($), Screen, performance: new Performance($), Performance, PerformanceObserver, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformancePaintTiming, PerformanceResourceTiming, PerformanceNavigationTiming, PerformanceNavigation, PerformanceTiming,
     matchMedia, MediaQueryList, requestIdleCallback, cancelIdleCallback, MessageChannel, MessagePort, BroadcastChannel, visualViewport: new VisualViewport($), VisualViewport,
     reportError: (e) => $.report(e), external: { AddSearchProvider() {}, IsSearchProviderInstalled() {} }, locationbar: bar, menubar: bar, personalbar: bar, scrollbars: bar, statusbar: bar, toolbar: bar, Notification, Image, Audio, Option,
     newPort, mediaTick, paintTick, lastModified

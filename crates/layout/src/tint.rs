@@ -134,7 +134,7 @@ impl Tint<'_> {
         }
         let new = self.cascade.style(doc, n, parent, self.state);
         if ids.is_empty() {
-            return (new.display == Display::None && !tree.boxless.contains(&n)).then_some(());
+            return ((new.display == Display::None || doc.is_folded(n)) && !tree.boxless.contains(&n)).then_some(());
         }
         // Attributes of controls, pictures and the like decide about more than the style.
         let own = self.changes.nodes.contains(&n) || self.changes.deep.contains(&n);

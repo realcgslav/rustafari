@@ -950,7 +950,7 @@ impl Vm {
     /// The next step of the collector, if it is time for one. The host calls it between jobs: a short job without loops
     /// and calls meets no safepoint, so a page made only of such jobs would never give memory back.
     pub fn collect_if_due(&mut self) {
-        if self.heap.debt > self.heap.next_step || self.gc_stress {
+        if self.heap.is_due() || self.gc_stress {
             self.collect_step();
         }
     }
@@ -966,7 +966,9 @@ impl Vm {
         if !self.heap.sweep_step(size) {
             self.mark_step(size);
         }
-        self.heap.longest_pause = self.heap.longest_pause.max(start.elapsed());
+        let took = start.elapsed();
+        self.heap.spent += took;
+        self.heap.longest_pause = self.heap.longest_pause.max(took);
     }
     /// A whole collection on demand.
     pub fn collect_garbage(&mut self) {

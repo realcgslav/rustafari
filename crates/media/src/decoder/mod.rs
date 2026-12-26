@@ -16,7 +16,7 @@ mod serve;
 mod wire;
 
 pub use serve::serve;
-pub use sandbox::Mapped;
+pub use sandbox::{Mapped, close_in, drop_files};
 pub use wire::{Answer, Ask, SLOTS, SLOT};
 
 use crate::demux::Codec;

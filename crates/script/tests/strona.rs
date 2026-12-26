@@ -473,18 +473,20 @@ fn a_crowd_of_workers() {
 }
 
 /// Memory without end, in the heap, in messages nobody takes or in many workers at once, costs only the workers that take it.
+/// For messages there is an error that a script can catch.
 #[test]
 fn greedy_workers() {
     let files = HashMap::from([
         ("/objects.js", "let a; for (;;) a = { a, b: [1] };".into()),
         ("/buffers.js", "const a = []; for (;;) a.push(new Uint8Array(1 << 20));".into()),
         ("/messages.js", "onmessage = (e) => { for (;;) e.data.postMessage('x'.repeat(1e6)); };".into()),
+        ("/deaf.js", "for (;;);".into()),
         // Each of them is within its own limit.
         ("/many.js", "const a = []; for (let i = 0; i < 300; i++) a.push(new Uint8Array(1 << 20)); postMessage('has 300 MB');".into()),
     ]);
     let code = "said = []; const c = new MessageChannel(), start = (f, n) => new Promise((ok) => {
             const w = new Worker(f), over = (x) => { said[n].push(x); ok(w); };
-            (said[n] ??= []); w.onmessage = (e) => over(e.data); w.onerror = (e) => { e.preventDefault(); over(e.message.replace('The worker was stopped: ', '')); };
+            (said[n] ??= []); w.onmessage = (e) => over(e.data); w.onerror = (e) => { e.preventDefault(); over(e.message.replace('The worker was stopped: ', '').replace(/.*DataCloneError.*/, 'no room')); };
             if (n === 2) w.postMessage(c.port1, [c.port1]);
         });
         (async () => {
@@ -494,10 +496,11 @@ fn greedy_workers() {
             last = new Worker('/many.js'); last.onmessage = (e) => { said.push(e.data); last.terminate(); }; last.onerror = () => { said.push('no place'); };
         })();";
     let t = load(&format!("<script>{code}</script>"), &files);
-    assert_eq!(t.run.eval("said.join('; ')"), Ok("out of memory; out of memory; out of memory; some; has 300 MB".into()));
-    // A page that floods a worker is stopped like any other that takes too much, and goes on after that.
-    _ = t.run.eval("w = new Worker('/many.js'); for (;;) w.postMessage('x'.repeat(1e6))");
-    assert_eq!(t.run.eval("w.terminate(); 'alive'"), Ok("alive".into()));
+    assert_eq!(t.run.eval("said.join('; ')"), Ok("out of memory; out of memory; no room; some; has 300 MB".into()));
+    // A page that floods a worker hears that there is no more room, long before it is stopped itself, and goes on after that.
+    let flood = "w = new Worker('/deaf.js'); try { for (;;) w.postMessage('x'.repeat(1e6)); } catch (e) { e.name }";
+    assert_eq!(t.run.eval(flood), Ok("DataCloneError".into()));
+    assert_eq!(t.run.eval("w.terminate(); new Worker('/many.js').postMessage('x'); 'alive'"), Ok("alive".into()));
 }
 
 /// The stack of a worker is smaller than that of a page, and running out of it would end the whole program.

@@ -753,7 +753,7 @@ fn style_zostaja_miedzy_przeliczeniami() {
     let (_, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["div{--a:red}p{color:var(--a);width:2ch}"]);
     c.measure = Some(Rc::new(|s: &Style| FontUnits { ex: 1.0, ch: s.font_size, cap: 1.0, ic: 1.0, lh: 1.0, base: 1.0 }));
     let div = doc.parent(t).unwrap();
-    let mut run = |c: &mut Cascade| {
+    let run = |c: &mut Cascade| {
         let parent = c.style(&doc, div, None, &State::default());
         c.style(&doc, t, Some(&parent), &State::default())
     };
@@ -770,6 +770,23 @@ fn style_zostaja_miedzy_przeliczeniami() {
     for i in 0..2000 {
         let odd = Rc::new(Style { font_size: i as f32, ..Style::default() });
         c.style(&doc, t, Some(&odd), &State::default());
+        c.forget();
+    }
+    assert!(c.shared_styles() < 200, "{}", c.shared_styles());
+}
+
+/// Above an element that sets its own colour, the colour changes all the time. The element keeps its style, because it comes
+/// out the same, and must not keep all the styles that its parent ever had.
+#[test]
+fn old_styles_of_a_parent_do_not_pile_up() {
+    let (first, mut c, doc, t) = style_in("<div><p id=t>x</p></div>", &["p{color:red}"]);
+    c.known = Some(Default::default());
+    let mut kept = first;
+    for i in 0..2000 {
+        let above = Rc::new(Style { color: Color::rgb((i % 256) as u8, (i / 256) as u8, 9), ..Style::default() });
+        let new = c.style(&doc, t, Some(&above), &State::default());
+        assert!(i == 0 || Rc::ptr_eq(&new, &kept));
+        kept = new;
         c.forget();
     }
     assert!(c.shared_styles() < 200, "{}", c.shared_styles());
