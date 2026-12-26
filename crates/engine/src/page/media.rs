@@ -690,7 +690,7 @@ impl Page {
         }
         let (before, now) = (old.ready, r.last.ready);
         // One on the screen is told about with the frame that shows it.
-        if s.shown > old.shown && !r.seen && std::mem::take(&mut r.watched) {
+        if s.shown > old.shown && !r.seen && r.show.film.turn(Instant::now(), false) && std::mem::take(&mut r.watched) {
             tell.push("+frame");
         }
         if now >= Ready::Now && !std::mem::replace(&mut r.ready, true) {
@@ -849,7 +849,7 @@ impl Page {
     pub(super) fn films_turn(&mut self) {
         let now = Instant::now();
         let reels = self.media.iter_mut().flat_map(|m| &mut m.reels);
-        let told: Vec<NodeId> = reels.filter_map(|(&n, r)| (r.show.film.turn(now) && r.seen && std::mem::take(&mut r.watched)).then_some(n)).collect();
+        let told: Vec<NodeId> = reels.filter_map(|(&n, r)| (r.show.film.turn(now, r.seen) && r.seen && std::mem::take(&mut r.watched)).then_some(n)).collect();
         told.into_iter().for_each(|n| self.tell(n, "+frame"));
     }
 
@@ -889,7 +889,7 @@ impl Page {
         if !r.player.as_ref()?.lend(want) {
             return None;
         }
-        r.show.film.turn(Instant::now());
+        r.show.film.turn(Instant::now(), r.seen);
         let still = r.show.film.still()?;
         Some((still.smaller(still.level(want.0, want.1)), (size.0 as f32, size.1 as f32), !r.foreign.is_on()))
     }

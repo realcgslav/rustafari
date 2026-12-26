@@ -139,13 +139,14 @@ impl Film {
         Some(old)
     }
 
-    /// Chooses the picture for a frame that is made `now`, and says whether it is another one than the last time. One that nobody has seen yet gives way only when the next one is late.
-    pub fn turn(&self, now: Instant) -> bool {
+    /// Chooses the picture for a frame that is made `now`, and says whether it is another one than the last time. One that nobody
+    /// has seen yet gives way only when the next one is late. Where nobody looks, the newest one counts.
+    pub fn turn(&self, now: Instant, watched: bool) -> bool {
         let mut reel = self.reel.lock().unwrap();
         let mut gone = vec![];
         while let Some(&(due, _)) = reel.next.front() {
             let seen = reel.now.as_ref().is_none_or(|p| p.seen.load(Ordering::Relaxed));
-            if !seen && due + LATE > now {
+            if watched && !seen && due + LATE > now {
                 break;
             }
             gone.extend(self.step(&mut reel));
@@ -241,7 +242,7 @@ mod tests {
         let start = Instant::now();
         let f = film([0, 17].into_iter(), start);
         let at = |ms| {
-            f.turn(start + Duration::from_millis(ms));
+            f.turn(start + Duration::from_millis(ms), true);
             f.paint(1.0, 1.0).unwrap().time
         };
         assert_eq!((at(20), at(37), f.missed(), f.waits()), (0, 17, 0, false));
@@ -251,13 +252,21 @@ mod tests {
     fn a_slow_page_misses_pictures_and_says_so() {
         let start = Instant::now();
         let f = film([0, 17, 33, 50].into_iter(), start);
-        f.turn(start + Duration::from_millis(95));
+        f.turn(start + Duration::from_millis(95), true);
         assert_eq!((f.paint(1.0, 1.0).unwrap().time, f.missed()), (50, 3));
         // The same again while nobody was looking.
         let f = film([0, 17, 33, 50].into_iter(), start);
-        f.turn(start + Duration::from_millis(95));
+        f.turn(start + Duration::from_millis(95), true);
         f.forgive();
         assert_eq!((f.paint(1.0, 1.0).unwrap().time, f.missed()), (50, 0));
+    }
+
+    #[test]
+    fn where_nobody_looks_the_newest_picture_counts() {
+        let start = Instant::now();
+        let f = film([0, 17, 33].into_iter(), start);
+        assert!(f.turn(start, false) && !f.turn(start, false));
+        assert_eq!(f.still().unwrap().time, 33);
     }
 
     /// The decoder needs the memory of its pictures, so only a few wait for a page that paints nothing.
