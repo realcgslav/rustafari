@@ -195,6 +195,8 @@ struct Walk<'m, const WRITE: bool> {
     ops: Vec<Op>,
     catches: Vec<Catch>,
     last: Option<Last>,
+    /// The place behind a [`Code::Copy`] that another one can join.
+    copied: u32,
     /// No value below this height is a local variable.
     settled: usize,
     /// The highest register used.
@@ -292,6 +294,38 @@ fn halves(v: [u8; 16]) -> [u64; 2] {
     [v as u64, (v >> 64) as u64]
 }
 
+/// The same load or store at the sum of two registers.
+fn at_sum(code: Code) -> Option<Code> {
+    use Code::*;
+    Some(match code {
+        Load8S => Load8SAt,
+        Load8U => Load8UAt,
+        Load16S => Load16SAt,
+        Load16U => Load16UAt,
+        Load32S => Load32SAt,
+        Load32U => Load32UAt,
+        Load64 => Load64At,
+        Store8 => Store8At,
+        Store16 => Store16At,
+        Store32 => Store32At,
+        Store64 => Store64At,
+        _ => return None,
+    })
+}
+/// The same load at the sum of a register and a constant.
+fn by_sum(code: Code) -> Option<Code> {
+    use Code::*;
+    Some(match code {
+        Load8S => Load8SBy,
+        Load8U => Load8UBy,
+        Load16S => Load16SBy,
+        Load16U => Load16UBy,
+        Load32S => Load32SBy,
+        Load32U => Load32UBy,
+        Load64 => Load64By,
+        _ => return None,
+    })
+}
 /// The same store of a constant.
 fn constant_store(code: Code) -> Code {
     match code {
@@ -322,6 +356,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             ops: Vec::new(),
             catches: Vec::new(),
             last: None,
+            copied: 0,
             settled: 0,
             highest: 0,
             too_big: false,
@@ -448,12 +483,22 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         let code = if v.slots() == 2 { Code::Copy2 } else { Code::Copy };
         match v.loc {
             Loc::Own if v.slot == dst as u32 => {}
-            Loc::Own => {
-                let src = self.name(v.slot);
-                self.op(Op::new(code, dst, src, 0u32));
-            }
             Loc::Local(l) if l == dst => {}
-            Loc::Local(l) => self.op(Op::new(code, dst, l, 0u32)),
+            Loc::Own | Loc::Local(_) => {
+                let src = if let Loc::Local(l) = v.loc { l } else { self.name(v.slot) };
+                if code == Code::Copy
+                    && self.copied == self.here()
+                    && let Some(o) = self.ops.last_mut()
+                {
+                    *o = Op::new(Code::CopyCopy, o.a, o.b, dst as u32 | (src as u32) << 16);
+                    self.barrier();
+                    return;
+                }
+                self.op(Op::new(code, dst, src, 0u32));
+                if code == Code::Copy {
+                    self.copied = self.here();
+                }
+            }
             Loc::Const(c) => self.write_const(dst, c),
         }
     }
@@ -489,6 +534,11 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         self.last = Some(Last { at: self.ops.len(), ..last });
         self.ops.extend_from_slice(&held[..n]);
     }
+    /// Something may jump here, so the next operation can't be joined with the one before.
+    fn barrier(&mut self) {
+        self.last = None;
+        self.copied = 0;
+    }
     /// Whether the value was made by the last operation.
     fn is_fresh(&self, v: Val) -> bool {
         WRITE && self.live && v.loc == Loc::Own && self.last.is_some_and(|l| self.ops[l.at].a as u32 == v.slot)
@@ -519,7 +569,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
     fn bind(&mut self, jump: u32) {
         let target = self.here();
         self.aim(jump, target);
-        self.last = None;
+        self.barrier();
     }
     fn aim(&mut self, jump: u32, target: u32) {
         self.ops[jump as usize].c = target;
@@ -752,7 +802,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         self.vals.truncate(height);
         self.settled = self.settled.min(height);
         self.live = false;
-        self.last = None;
+        self.barrier();
     }
 
     fn block_type(&mut self) -> Res<(&'m [ValType], &'m [ValType])> {
@@ -803,7 +853,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             for j in f.exits.iter().copied().chain(f.otherwise) {
                 self.bind(j);
             }
-            self.last = None;
+            self.barrier();
         }
         if !ends_live || meets {
             // The results as those behind the block see them.
@@ -857,7 +907,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         if falls {
             self.bind(over);
         }
-        self.last = None;
+        self.barrier();
     }
 
     // ----- operations -----
@@ -879,7 +929,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 let (p, r) = self.block_type()?;
                 self.top(p)?;
                 self.prepare(p.len());
-                self.last = None;
+                self.barrier();
                 self.enter(Kind::Loop, p, r)?;
             }
             0x04 => {
@@ -1097,11 +1147,20 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 let offset = self.memarg(size)?;
                 if op < 0x36 {
                     let addr = self.pop(I32)?;
-                    let b = self.reg(addr);
-                    self.result(ty, Op::new(code, 0, b, offset));
+                    let load = self.sum_address(code, addr, offset).unwrap_or_else(|| {
+                        let b = self.reg(addr);
+                        Op::new(code, 0, b, offset)
+                    });
+                    self.result(ty, load);
                 } else {
                     let v = self.pop(ty)?;
                     let addr = self.pop(I32)?;
+                    if let Loc::Local(a) = v.loc
+                        && let Some(store) = self.sum_address(code, addr, offset)
+                    {
+                        self.op(Op { a, ..store });
+                        return Ok(());
+                    }
                     let b = self.reg(addr);
                     let wide = matches!(ty, I64 | F64);
                     if let Loc::Const(c) = v.loc
@@ -1272,6 +1331,60 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         Ok(offset)
     }
 
+    /// Takes back the operation that made a value, to write one that does its work too.
+    fn take_back(&mut self, v: Val, codes: &[Code]) -> Option<Op> {
+        if !self.is_fresh(v) || !codes.contains(&self.ops.last()?.code) {
+            return None;
+        }
+        self.last = None;
+        self.ops.pop()
+    }
+    /// A load or a store at an address that was just added up.
+    fn sum_address(&mut self, code: Code, addr: Val, offset: u32) -> Option<Op> {
+        let d = (u16::try_from(offset).ok()? as u32) << 16;
+        let at = at_sum(code)?;
+        let near = self.ops.last().is_some_and(|o| i16::try_from(o.c as i32).is_ok());
+        let by = by_sum(code).filter(|_| near);
+        let sum = self.take_back(addr, if by.is_some() { &[Code::Add, Code::AddI] } else { &[Code::Add] })?;
+        let code = if sum.code == Code::Add { at } else { by? };
+        Some(Op::new(code, 0, sum.b, sum.c & 0xFFFF | d))
+    }
+    /// An addition or the like whose one operand was just calculated: both in one operation.
+    fn joined(&mut self, op: u8, l: Val, r: Val) -> Option<Op> {
+        use Code::*;
+        // The other operand has to be in a register already.
+        let other = |v: Val| match v.loc {
+            Loc::Own => Some(v.slot as u16),
+            Loc::Local(l) => Some(l),
+            Loc::Const(_) => None,
+        };
+        let (fresh, z, left) = if self.is_fresh(r) { (r, other(l)?, false) } else { (l, other(r)?, true) };
+        let codes: &[Code] = match op {
+            0x6A | 0x7C => &[Add, AddI, Mul, Shl32I, Shl64I],
+            0x73 | 0x85 => &[Xor],
+            0x92 | 0x93 => &[MulF32],
+            0xA0 | 0xA1 => &[MulF64],
+            _ => return None,
+        };
+        if self.ops.last().is_some_and(|o| o.code == AddI && i16::try_from(o.c as i32).is_err()) {
+            return None;
+        }
+        let o = self.take_back(fresh, codes)?;
+        let (b, c) = (o.b, o.c);
+        let three = |code, c: u32, d: u32| Some(Op::new(code, 0, b, c & 0xFFFF | d << 16));
+        match (o.code, op) {
+            (Add, _) => three(Add3, c, z as u32),
+            (AddI, _) => three(Add3I, z as u32, c),
+            (Mul, _) => three(MulAdd, c, z as u32),
+            (Shl32I | Shl64I, _) => three(ShlAdd, z as u32, c),
+            (Xor, _) => three(Xor3, c, z as u32),
+            (MulF32, 0x92) => three(MulAddF32, c, z as u32),
+            (MulF64, 0xA0) => three(MulAddF64, c, z as u32),
+            (MulF32, _) => three(if left { MulSubF32 } else { SubMulF32 }, c, z as u32),
+            _ => three(if left { MulSubF64 } else { SubMulF64 }, c, z as u32),
+        }
+    }
+
     fn unary(&mut self, op: u8, to: ValType, v: Val) {
         use Code::*;
         // Only the type changes: the upper half of an `i32` means nothing.
@@ -1356,10 +1469,19 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 0x78 => Some((if wide { Rotl64I } else { Rotl32I }, shift.wrapping_neg() & bits as u32)),
                 _ => None,
             };
+            if let Some((AddI, c)) = with
+                && i16::try_from(c as i32).is_ok()
+                && let Some(o) = self.take_back(l, &[Add])
+            {
+                return self.result(to, Op::new(Add3I, 0, o.b, o.c & 0xFFFF | c << 16));
+            }
             if let Some((code, c)) = with {
                 let b = self.reg(l);
                 return self.result(to, Op::new(code, 0, b, c));
             }
+        }
+        if let Some(o) = self.joined(op, l, r) {
+            return self.result(to, o);
         }
         let (b, c) = (self.reg(l), self.reg(r));
         let code = match (num, wide) {
@@ -1561,7 +1683,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         f.dead = false;
         f.kind = next;
         self.live = f.entered;
-        self.last = None;
+        self.barrier();
         Ok(())
     }
     fn catch(&mut self, tag: u32, kind: Kind) -> Res<()> {
@@ -1622,7 +1744,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             catches.push((tag, depth, with_ref));
         }
         self.prepare(p.len());
-        self.last = None;
+        self.barrier();
         self.enter(Kind::TryTable, p, r)?;
         self.frame().catches = catches;
         Ok(())

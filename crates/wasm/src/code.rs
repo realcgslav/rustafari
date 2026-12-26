@@ -36,7 +36,7 @@ impl Op {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
+#[repr(u16)]
 pub(crate) enum Code {
     /// Never run: the bits belong to the operation before.
     Data,
@@ -86,6 +86,26 @@ pub(crate) enum Code {
     Store16,
     Store32,
     Store64,
+    // Loads and stores whose address is a sum, which has 32 bits: of `b` and `c`, or of `b` and the constant `c`. To
+    // that comes the offset `d`, the upper half of the last field.
+    Load8SAt,
+    Load8UAt,
+    Load16SAt,
+    Load16UAt,
+    Load32SAt,
+    Load32UAt,
+    Load64At,
+    Load8SBy,
+    Load8UBy,
+    Load16SBy,
+    Load16UBy,
+    Load32SBy,
+    Load32UBy,
+    Load64By,
+    Store8At,
+    Store16At,
+    Store32At,
+    Store64At,
     Store8I,
     Store16I,
     Store32I,
@@ -225,6 +245,21 @@ pub(crate) enum Code {
     AbsF64,
     NegF64,
     SqrtF64,
+    // Two operations in one, where compilers write them after each other often: `(b + c) + d`, with `d` as a register or a
+    // constant, `(b << d) + c`, `b * c + d`, `(b ^ c) ^ d`, and for floating point also `b * c - d` and `d - b * c`.
+    Add3,
+    Add3I,
+    ShlAdd,
+    MulAdd,
+    Xor3,
+    MulAddF32,
+    MulSubF32,
+    SubMulF32,
+    MulAddF64,
+    MulSubF64,
+    SubMulF64,
+    /// `a` becomes `b`, and then `c` becomes `d`.
+    CopyCopy,
     /// Rarer operations with one and two operands. `x` is the number that the standard gives them, or, for the
     /// conversions that never trap, the second of the two.
     Num1,

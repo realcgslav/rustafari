@@ -71,7 +71,7 @@ impl Instr {
     pub fn new(op: &Op) -> Instr {
         let (run, imm) = match op.code {
             Code::Simd => (simd::handler(op.x), op.c),
-            code => (HANDLERS[code as u8 as usize], op.c | (op.x as u32) << 16),
+            code => (HANDLERS[code as usize], op.c | (op.x as u32) << 16),
         };
         Instr { run, a: op.a, b: op.b, imm }
     }
@@ -202,8 +202,8 @@ macro_rules! operations {
                 }
             })*
         }
-        static HANDLERS: [Handler; 256] = {
-            let mut t = [handlers::Unreachable as Handler; 256];
+        static HANDLERS: [Handler; Code::Simd as usize + 1] = {
+            let mut t = [handlers::Unreachable as Handler; Code::Simd as usize + 1];
             $(t[Code::$name as usize] = handlers::$name;)*
             t
         };
@@ -469,6 +469,78 @@ operations! {
     }
     Store64I |op, rest, regs, mem, ctx| {
         store!(r!(regs[op.b]) as u32 as usize + op.imm as usize, 8, op.a as i16 as u64, rest, mem, ctx);
+    }
+    Load8SAt |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        load!(at, 1, op, rest, regs, mem, ctx, |b| i8::from_le_bytes(b) as i64);
+    }
+    Load8UAt |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        load!(at, 1, op, rest, regs, mem, ctx, |b| b[0]);
+    }
+    Load16SAt |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        load!(at, 2, op, rest, regs, mem, ctx, |b| i16::from_le_bytes(b) as i64);
+    }
+    Load16UAt |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        load!(at, 2, op, rest, regs, mem, ctx, |b| u16::from_le_bytes(b));
+    }
+    Load32SAt |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        load!(at, 4, op, rest, regs, mem, ctx, |b| i32::from_le_bytes(b) as i64);
+    }
+    Load32UAt |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        load!(at, 4, op, rest, regs, mem, ctx, |b| u32::from_le_bytes(b));
+    }
+    Load64At |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        load!(at, 8, op, rest, regs, mem, ctx, |b| u64::from_le_bytes(b));
+    }
+    Load8SBy |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(op.c() as i16 as u32) as usize + op.d() as usize;
+        load!(at, 1, op, rest, regs, mem, ctx, |b| i8::from_le_bytes(b) as i64);
+    }
+    Load8UBy |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(op.c() as i16 as u32) as usize + op.d() as usize;
+        load!(at, 1, op, rest, regs, mem, ctx, |b| b[0]);
+    }
+    Load16SBy |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(op.c() as i16 as u32) as usize + op.d() as usize;
+        load!(at, 2, op, rest, regs, mem, ctx, |b| i16::from_le_bytes(b) as i64);
+    }
+    Load16UBy |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(op.c() as i16 as u32) as usize + op.d() as usize;
+        load!(at, 2, op, rest, regs, mem, ctx, |b| u16::from_le_bytes(b));
+    }
+    Load32SBy |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(op.c() as i16 as u32) as usize + op.d() as usize;
+        load!(at, 4, op, rest, regs, mem, ctx, |b| i32::from_le_bytes(b) as i64);
+    }
+    Load32UBy |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(op.c() as i16 as u32) as usize + op.d() as usize;
+        load!(at, 4, op, rest, regs, mem, ctx, |b| u32::from_le_bytes(b));
+    }
+    Load64By |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(op.c() as i16 as u32) as usize + op.d() as usize;
+        load!(at, 8, op, rest, regs, mem, ctx, |b| u64::from_le_bytes(b));
+    }
+    Store8At |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        store!(at, 1, r!(regs[op.a]) as u8, rest, mem, ctx);
+    }
+    Store16At |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        store!(at, 2, r!(regs[op.a]) as u16, rest, mem, ctx);
+    }
+    Store32At |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        store!(at, 4, r!(regs[op.a]) as u32, rest, mem, ctx);
+    }
+    Store64At |op, rest, regs, mem, ctx| {
+        let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
+        store!(at, 8, r!(regs[op.a]) as u64, rest, mem, ctx);
     }
 
     // The low half of the first results doesn't depend on the high halves, so those operations serve `i32` too.
@@ -1032,6 +1104,56 @@ operations! {
     SqrtF64 |op, rest, regs, mem, ctx| {
         set!(regs[op.a] = f64_of!(regs[op.b]).sqrt().to_bits());
     }
+    // Two operations in one. The integers serve both widths, like those above.
+    Add3 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (r!(regs[op.b]), r!(regs[op.c()]), r!(regs[op.d()]));
+        set!(regs[op.a] = x.wrapping_add(y).wrapping_add(z));
+    }
+    Add3I |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (r!(regs[op.b]), r!(regs[op.c()]), op.d() as i16 as i64 as u64);
+        set!(regs[op.a] = x.wrapping_add(y).wrapping_add(z));
+    }
+    ShlAdd |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (r!(regs[op.b]), r!(regs[op.c()]), op.d() as u32);
+        set!(regs[op.a] = x.wrapping_shl(z).wrapping_add(y));
+    }
+    MulAdd |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (r!(regs[op.b]), r!(regs[op.c()]), r!(regs[op.d()]));
+        set!(regs[op.a] = x.wrapping_mul(y).wrapping_add(z));
+    }
+    Xor3 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (r!(regs[op.b]), r!(regs[op.c()]), r!(regs[op.d()]));
+        set!(regs[op.a] = x ^ y ^ z);
+    }
+    MulAddF32 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (f32_of!(regs[op.b]), f32_of!(regs[op.c()]), f32_of!(regs[op.d()]));
+        set!(regs[op.a] = (x * y + z).to_bits() as u64);
+    }
+    MulSubF32 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (f32_of!(regs[op.b]), f32_of!(regs[op.c()]), f32_of!(regs[op.d()]));
+        set!(regs[op.a] = (x * y - z).to_bits() as u64);
+    }
+    SubMulF32 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (f32_of!(regs[op.b]), f32_of!(regs[op.c()]), f32_of!(regs[op.d()]));
+        set!(regs[op.a] = (z - x * y).to_bits() as u64);
+    }
+    MulAddF64 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (f64_of!(regs[op.b]), f64_of!(regs[op.c()]), f64_of!(regs[op.d()]));
+        set!(regs[op.a] = (x * y + z).to_bits());
+    }
+    MulSubF64 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (f64_of!(regs[op.b]), f64_of!(regs[op.c()]), f64_of!(regs[op.d()]));
+        set!(regs[op.a] = (x * y - z).to_bits());
+    }
+    SubMulF64 |op, rest, regs, mem, ctx| {
+        let (x, y, z) = (f64_of!(regs[op.b]), f64_of!(regs[op.c()]), f64_of!(regs[op.d()]));
+        set!(regs[op.a] = (z - x * y).to_bits());
+    }
+    CopyCopy |op, rest, regs, mem, ctx| {
+        set!(regs[op.a] = r!(regs[op.b]));
+        set!(regs[op.c()] = r!(regs[op.d()]));
+    }
+
     Num1 |op, rest, regs, mem, ctx| {
         match num1(op.x(), r!(regs[op.b])) {
             Ok(v) => set!(regs[op.a] = v),
