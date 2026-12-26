@@ -53,6 +53,10 @@ pub enum Trap {
     WrongType,
     NullException,
     StackOverflow,
+    /// An atomic operation at an address that isn't a multiple of its size.
+    Unaligned,
+    /// Waiting for another thread, although the memory isn't shared.
+    Wait,
     /// A function with more registers than operations can name.
     TooLarge,
 }
@@ -68,6 +72,8 @@ impl Trap {
             Trap::NullFunction | Trap::WrongType => "null function or function signature mismatch",
             Trap::NullException => "rethrowing null value",
             Trap::StackOverflow => "Maximum call stack size exceeded",
+            Trap::Unaligned => "operation does not support unaligned accesses",
+            Trap::Wait => "Atomics.wait cannot be called in this context",
             Trap::TooLarge => "function too large",
         }
     }

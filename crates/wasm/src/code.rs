@@ -264,6 +264,10 @@ pub(crate) enum Code {
     /// conversions that never trap, the second of the two.
     Num1,
     Num2,
+    /// Atomic operations, which are ordinary ones here, because no memory is shared between threads. `a` is the
+    /// result, `b` the address and `c` the operand. The next word has the number of the operation in `a`, a second
+    /// operand in `b`, and the offset.
+    Atomic,
     /// Operations on 128 bits. `x` is the number that the standard gives them. See `simd.rs`.
     Simd,
 }

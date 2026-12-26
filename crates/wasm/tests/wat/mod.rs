@@ -1204,6 +1204,9 @@ impl Body<'_> {
                     let bits = [2, 3, 2, 3, 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 2, 3, 2, 3, 0, 1, 0, 1, 2][i];
                     return self.memarg(l, bits);
                 }
+                if name.contains("atomic.") {
+                    return self.atomic(name, l);
+                }
                 if let Some(i) = NUMERIC.split_whitespace().position(|n| n == name) {
                     self.out.push(0x45 + i as u8);
                     return Ok(0);
@@ -1240,6 +1243,37 @@ impl Body<'_> {
                 }
             }
         })
+    }
+}
+
+impl Body<'_> {
+    fn atomic(&mut self, name: &str, l: &[Sx]) -> Res<usize> {
+        self.out.push(0xFE);
+        if name == "atomic.fence" {
+            self.out.extend([3, 0]);
+            return Ok(0);
+        }
+        let rest = name.split_once("atomic.").unwrap().1;
+        let (kind, bits) = match rest {
+            "notify" => (0, 2),
+            "wait32" => (1, 2),
+            "wait64" => (2, 3),
+            _ => {
+                let width = [("8", 0), ("16", 1), ("32", 2)].into_iter().find(|w| rest.trim_end_matches("_u").split('.').any(|p| p.ends_with(w.0)));
+                let wide = name.starts_with("i64");
+                let place = match (wide, width) {
+                    (false, None) => (0, 2),
+                    (true, None) => (1, 3),
+                    (_, Some((_, b))) => (2 + b + wide as u8 * 2, b),
+                };
+                let what = rest.trim_end_matches("_u").trim_start_matches(|c: char| c.is_ascii_digit());
+                let verb = what.rsplit('.').next().unwrap().trim_end_matches(|c: char| c.is_ascii_digit());
+                let group = ["load", "store", "add", "sub", "and", "or", "xor", "xchg", "cmpxchg"].iter().position(|g| *g == verb).ok_or(format!("unknown operator {name}"))?;
+                (0x10 + 7 * group as u8 + place.0, place.1 as u32)
+            }
+        };
+        self.out.push(kind);
+        self.memarg(l, bits)
     }
 }
 

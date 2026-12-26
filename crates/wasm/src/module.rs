@@ -4,7 +4,8 @@ use crate::code::FuncCode;
 use crate::translate;
 use crate::types::*;
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// A checked module. It never changes, so threads can share it, together with the code of its functions.
 #[derive(Debug)]
@@ -182,11 +183,49 @@ impl Module {
             declared: p.declared.into(),
             customs: p.customs.into(),
         };
-        let mut room = translate::Room::default();
-        for f in m.func_imports..m.funcs.len() {
-            translate::check(&m, f as u32, &mut room).map_err(|e| Error { message: format!("Compiling function #{f} failed: {}", e.message), ..e })?;
-        }
+        m.check()?;
         Ok(m)
+    }
+    /// Checks all functions, on several threads when there is much to check. The first error of all counts.
+    fn check(&self) -> Res<()> {
+        // Starting a thread takes about as long as checking some kilobytes.
+        const SHARE: usize = 128 << 10;
+        let all = self.func_imports..self.funcs.len();
+        let size: usize = self.funcs[all.clone()].iter().map(|f| f.body().len()).sum();
+        let threads = (size / SHARE).clamp(1, std::thread::available_parallelism().map_or(1, |n| n.get()).min(8));
+        let next = AtomicUsize::new(all.start);
+        let failed = Mutex::new((usize::MAX, None));
+        let work = || {
+            let mut room = translate::Room::default();
+            loop {
+                let from = next.fetch_add(32, Ordering::Relaxed);
+                for f in from..(from + 32).min(all.end) {
+                    if let Err(e) = translate::check(self, f as u32, &mut room) {
+                        let mut first = failed.lock().unwrap();
+                        if f < first.0 {
+                            *first = (f, Some(e));
+                        }
+                        // What comes later doesn't matter any more.
+                        next.store(all.end, Ordering::Relaxed);
+                        return;
+                    }
+                }
+                if from >= all.end {
+                    return;
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 1..threads {
+                // Where no thread can be had, the others do its work.
+                let _ = std::thread::Builder::new().spawn_scoped(s, work);
+            }
+            work();
+        });
+        match failed.into_inner().unwrap() {
+            (f, Some(e)) => Err(Error { message: format!("Compiling function #{f} failed: {}", e.message), ..e }),
+            _ => Ok(()),
+        }
     }
     /// How many functions there are, with the imported ones.
     pub fn func_count(&self) -> usize {

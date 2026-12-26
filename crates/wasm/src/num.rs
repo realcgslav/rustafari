@@ -122,3 +122,53 @@ pub fn num2(op: u8, a: u64, b: u64) -> u64 {
         _ => (a & !(1 << 63)) | (b & 1 << 63),
     }
 }
+
+/// How many bytes an atomic operation works on, and whether its values have 64 bits.
+pub fn atomic_size(op: u8) -> (usize, bool) {
+    match op {
+        0 | 1 => (4, false),
+        2 => (8, true),
+        _ => ([4, 8, 1, 2, 1, 2, 4][(op as usize - 0x10) % 7], [false, true, false, false, true, true, true][(op as usize - 0x10) % 7]),
+    }
+}
+/// An atomic operation on a memory that only one thread sees. `None`: see [`no_atomic`].
+pub fn atomic(op: u8, mem: &mut [u8], at: usize, v: u64, other: u64) -> Option<u64> {
+    let (n, _) = atomic_size(op);
+    let place = mem.get_mut(at..at + n)?;
+    // Waiting would never end: nobody else can wake us up.
+    if !at.is_multiple_of(n) || op == 1 || op == 2 {
+        return None;
+    }
+    let mut b = [0; 8];
+    b[..n].copy_from_slice(place);
+    let old = u64::from_le_bytes(b);
+    let new = match (op.max(9) - 9) / 7 {
+        // Nobody waits here, so nobody is woken up. Then loads.
+        0 => return Some(0),
+        1 => return Some(old),
+        2 => v,
+        3 => old.wrapping_add(v),
+        4 => old.wrapping_sub(v),
+        5 => old & v,
+        6 => old | v,
+        7 => old ^ v,
+        8 => v,
+        // Here `v` is what is expected, of which only as many bytes count.
+        _ if old == v & (u64::MAX >> (64 - 8 * n)) => other,
+        _ => return Some(old),
+    };
+    place.copy_from_slice(&new.to_le_bytes()[..n]);
+    Some(old)
+}
+/// Why an atomic operation gave nothing.
+#[cold]
+pub fn no_atomic(op: u8, mem: &[u8], at: usize) -> Trap {
+    let (n, _) = atomic_size(op);
+    if at + n > mem.len() {
+        Trap::MemoryOutOfBounds
+    } else if !at.is_multiple_of(n) {
+        Trap::Unaligned
+    } else {
+        Trap::Wait
+    }
+}

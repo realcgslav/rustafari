@@ -12,7 +12,7 @@
 use crate::Trap;
 use crate::code::{Code, Op};
 use crate::module::Module;
-use crate::num::{no_integer, num1, num2};
+use crate::num::{atomic, no_atomic, no_integer, num1, num2};
 use crate::simd;
 use crate::store::{Global, Instance, func_of};
 use std::cell::Cell;
@@ -1154,6 +1154,14 @@ operations! {
         set!(regs[op.c()] = r!(regs[op.d()]));
     }
 
+    Atomic |op, rest, regs, mem, ctx| {
+        let w = word!(rest);
+        let at = r!(regs[op.b]) as u32 as usize + w.imm as usize;
+        match atomic(w.a as u8, mem, at, r!(regs[op.c()]), r!(regs[w.b])) {
+            Some(v) => set!(regs[op.a] = v),
+            None => return ctx.trap(rest, no_atomic(w.a as u8, mem, at)),
+        }
+    }
     Num1 |op, rest, regs, mem, ctx| {
         match num1(op.x(), r!(regs[op.b])) {
             Some(v) => set!(regs[op.a] = v),
@@ -1189,7 +1197,7 @@ mod tests {
             // The numbers of registers, of the global variable, or of the next operation.
             let imm: fn(usize) -> u32 = if [GlobalGet as usize, GlobalSet as usize].contains(&c) { |_| 0 } else { |_| 2 | 4 << 16 };
             let jump = (Br as usize..BrTable as usize).contains(&c) || (BrEq32 as usize..=BrNotLeF64 as usize).contains(&c) && !(EqF32 as usize..=LeF64 as usize).contains(&c);
-            (format!("operation {c}"), HANDLERS[c], (c == Const64 as usize) as usize, if jump { |next| next as u32 } else { imm })
+            (format!("operation {c}"), HANDLERS[c], (c == Const64 as usize || c == Atomic as usize) as usize, if jump { |next| next as u32 } else { imm })
         });
         let wide = simd::ALL.map(|n| (format!("operation 0x{n:x} on 128 bits"), simd::handler(n), simd::words(n), (|_| 2 | 4 << 16) as fn(usize) -> u32));
         for (name, run, words, imm) in plain.chain(wide) {
@@ -1205,7 +1213,7 @@ mod tests {
                 assert!(module.funcs[0].code.set(Some(Box::new(code))).is_ok());
                 let mut store = Store::default();
                 let inst = store.instantiate(module, &[]).unwrap();
-                let call = store.begin(store.func(inst, 0), &[1; 8]).unwrap();
+                let call = store.begin(store.func(inst, 0), &[0, 1, 1, 1, 1]).unwrap();
                 let end = store.resume(i32::MAX);
                 store.finish(call);
                 matches!(end, Outcome::Trap(Trap::Unreachable))

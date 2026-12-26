@@ -11,6 +11,7 @@
 use crate::code::{Catch, Code, FuncCode, Op, slow};
 use crate::exec::Instr;
 use crate::module::Module;
+use crate::num::atomic_size;
 use crate::simd::{self, Kind as Field};
 use crate::types::*;
 
@@ -1223,6 +1224,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             }
             0xFC => self.prefixed()?,
             0xFD => self.simd()?,
+            0xFE => self.atomic()?,
             _ => match numeric(op) {
                 Some((of, to, n)) => {
                     let c = if n == 2 { Some(self.pop(of)?) } else { None };
@@ -1324,6 +1326,9 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
         if align > size {
             return self.r.fail(format!("invalid alignment: expected maximum alignment {size}, actual alignment {align}"));
         }
+        self.offset()
+    }
+    fn offset(&mut self) -> Res<u32> {
         let offset = self.r.u32()?;
         if self.m.memories.is_empty() {
             return self.r.fail("memory instruction with no memory");
@@ -1841,6 +1846,52 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             return self.r.fail(format!("invalid element segment index: {i}"));
         }
         Ok(i)
+    }
+
+    fn atomic(&mut self) -> Res<()> {
+        let n = self.r.u32()?;
+        if n == 3 {
+            // A fence between threads.
+            return if self.r.byte()? == 0 { Ok(()) } else { self.r.fail("invalid atomic operand") };
+        }
+        if !matches!(n, 0..=2 | 0x10..=0x4E) {
+            return self.r.fail(format!("invalid atomic opcode 0xfe{n:02x}"));
+        }
+        let (bytes, wide) = atomic_size(n as u8);
+        let size = bytes.trailing_zeros();
+        let align = self.r.u32()?;
+        if align != size {
+            return self.r.fail(format!("invalid alignment for atomic operation: expected alignment is {size}, actual alignment is {align}"));
+        }
+        let offset = self.offset()?;
+        let ty = if wide { I64 } else { I32 };
+        // What it takes above the address, and what it gives.
+        let (second, first, out) = match n {
+            0 => (None, Some(I32), Some(I32)),
+            1 | 2 => (Some(I64), Some(ty), Some(I32)),
+            0x10..=0x16 => (None, None, Some(ty)),
+            0x17..=0x1D => (None, Some(ty), None),
+            0x48.. => (Some(ty), Some(ty), Some(ty)),
+            _ => (None, Some(ty), Some(ty)),
+        };
+        let mut take = |t: Option<ValType>| -> Res<u16> {
+            let Some(t) = t else { return Ok(0) };
+            let v = self.pop(t)?;
+            Ok(self.reg(v))
+        };
+        let (y, x, b) = (take(second)?, take(first)?, take(Some(I32))?);
+        let op = Op::new(Code::Atomic, 0, b, x);
+        match out {
+            Some(t) => self.result(t, op),
+            None => {
+                // The old value goes where the address was, which is free now.
+                let slot = self.next_slot();
+                let a = self.name(slot);
+                self.op(Op { a, ..op });
+            }
+        }
+        self.trail_op([Op::new(Code::Data, n as u16, y, offset)]);
+        Ok(())
     }
 
     fn simd(&mut self) -> Res<()> {
