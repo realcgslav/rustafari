@@ -12,6 +12,8 @@ use hayro_interpret::{
     hayro_syntax::object::{Dict, String as Text},
     kurbo::{Affine, BezPath, Point, Shape, Vec2},
 };
+use rf_text::broad;
+use std::collections::HashMap;
 
 /// More letters than that on one page nobody reads.
 const LETTERS: usize = 400_000;
@@ -29,6 +31,9 @@ pub struct Scribe {
     /// How deep the marks in the file are nested.
     depth: usize,
     said: Option<Said>,
+    /// The place of the pieces of the page in the order of reading, and the pieces that the text is in now, from the outside.
+    order: HashMap<i32, u32>,
+    pieces: Vec<(usize, u32)>,
     look: Look,
 }
 
@@ -85,16 +90,18 @@ struct Row {
     left: bool,
     /// Runs leftward as a whole.
     rtl: bool,
+    /// Its place in the order that the author gives.
+    piece: Option<u32>,
 }
 
 /// Letters of East Asia, which can stand under one another.
 fn square(text: &str) -> bool {
-    text.chars().all(|c| matches!(c, '\u{2E80}'..='\u{A4CF}' | '\u{AC00}'..='\u{D7FF}' | '\u{F900}'..='\u{FAFF}' | '\u{FE10}'..='\u{FE4F}' | '\u{FF00}'..='\u{FFEF}' | '\u{20000}'..))
+    text.chars().all(|c| broad(c) || matches!(c, '\u{AC00}'..='\u{D7FF}'))
 }
 
 impl Row {
     fn new(text: String, spot: Spot, look: Look) -> Row {
-        let mut r = Row { spot, look, cells: vec![], from: 0.0, to: 0.0, last: (spot.at, String::new()), left: false, rtl: false };
+        let mut r = Row { spot, look, cells: vec![], from: 0.0, to: 0.0, last: (spot.at, String::new()), left: false, rtl: false, piece: None };
         r.write(text, 0.0, spot);
         r
     }
@@ -132,7 +139,7 @@ impl Row {
                 spot = b;
             } else if self.cells.len() == 1 && by.cross(a.way).abs() < 0.35 * old && (0.6..1.35).contains(&(by.dot(a.way) / old)) {
                 let first = std::mem::take(&mut self.cells[0].text);
-                *self = Row::new(first, a, self.look);
+                *self = Row { piece: self.piece, ..Row::new(first, a, self.look) };
                 spot = b;
             }
         }
@@ -194,8 +201,8 @@ impl Row {
 }
 
 impl Scribe {
-    pub fn new(size: (f32, f32)) -> Scribe {
-        Scribe { size: (size.0 as f64, size.1 as f64), left: LETTERS, ..Scribe::default() }
+    pub fn new(size: (f32, f32), order: HashMap<i32, u32>) -> Scribe {
+        Scribe { order, size: (size.0 as f64, size.1 as f64), left: LETTERS, ..Scribe::default() }
     }
 
     pub fn finish(mut self) -> Vec<Line> {
@@ -204,6 +211,13 @@ impl Scribe {
         let mut last = false;
         let mut turned = vec![];
         let mut rows = std::mem::take(&mut self.rows);
+        // What the author gives no place stays behind the row that it followed.
+        let mut place = 0;
+        for r in &mut rows {
+            place = r.piece.unwrap_or(place);
+            r.piece = Some(place);
+        }
+        rows.sort_by_key(|r| r.piece);
         for r in &mut rows {
             let mut cells = std::mem::take(&mut r.cells);
             if !r.left {
@@ -259,7 +273,7 @@ impl Scribe {
         self.close();
         // No line starts with a space.
         if !text.trim().is_empty() {
-            self.open = Some(Row::new(text, spot, look));
+            self.open = Some(Row { piece: self.pieces.last().map(|p| p.1), ..Row::new(text, spot, look) });
         }
     }
 
@@ -332,6 +346,9 @@ impl<'a> Device<'a> for Scribe {
 
     fn begin_marked_content(&mut self, _: &[u8], properties: Option<&Dict<'_>>) {
         self.depth += 1;
+        if let Some(&place) = properties.and_then(|p| self.order.get(&p.get::<i32>("MCID")?)) {
+            self.pieces.push((self.depth, place));
+        }
         if self.said.is_none() && let Some(text) = properties.and_then(|p| p.get::<Text>("ActualText")) {
             self.said = Some(Said { text: readable(&words(text.as_bytes())), depth: self.depth, shapes: vec![] });
         }
@@ -341,6 +358,7 @@ impl<'a> Device<'a> for Scribe {
         if let Some(said) = self.said.take_if(|s| s.depth == self.depth) {
             self.say(said, self.look);
         }
+        self.pieces.pop_if(|p| p.0 == self.depth);
         self.depth = self.depth.saturating_sub(1);
     }
 }
@@ -350,7 +368,7 @@ mod tests {
     use super::*;
 
     fn lines(letters: &[(&str, f64, f64)]) -> Vec<String> {
-        let mut s = Scribe::new((600.0, 800.0));
+        let mut s = Scribe::new((600.0, 800.0), HashMap::new());
         // Letters of 10 points, each half as wide.
         letters.iter().for_each(|(t, x, y)| s.letter(t.to_string(), Spot::new(Affine::new([0.01, 0.0, 0.0, -0.01, *x, *y]), 500.0).unwrap(), Look::default()));
         s.finish().iter().map(|l| l.words.iter().map(|w| &*w.text).collect()).collect()

@@ -9,7 +9,7 @@ use rf_dom::{Document, NodeId};
 use rf_net::{Response, Url};
 use rf_pdf::{Book, Line, Link, MOST, News, Reader, Sheet, Target, Trouble, View};
 use rf_render::{Picture, Surface};
-use rf_text::{Fonts, Spec};
+use rf_text::{Fonts, Spec, Stance, cursive};
 use std::{fmt::Write, rc::Rc, sync::Arc};
 
 /// The space around a sheet, in CSS pixels.
@@ -600,27 +600,30 @@ fn plant(doc: &mut Document, to: NodeId, tag: &str, attrs: &[(&str, &str)]) -> N
 }
 
 /// Writes a line so that every word lies over its picture. The fonts of the file aren't fonts for a page, so another one is
-/// stretched to the same width by the space between the letters.
+/// stretched to the same width by the space between the letters. Joined letters take no such space, so their whole line is stretched.
 fn write_line(doc: &mut Document, sheet: NodeId, l: &Line, k: f32, fonts: &Fonts) {
     let (size, family) = (l.size * k, if l.look.mono { "monospace" } else if l.look.serif { "serif" } else { "sans-serif" });
     let families = [family.into()];
-    let spec = Spec { families: &families, size, ..Spec::default() };
+    let stance = if l.down { Stance::Mixed } else { Stance::default() };
+    let spec = Spec { families: &families, size, stance, ..Spec::default() };
     let width = |s: &str| fonts.width(s, &spec);
     let (x, y) = if l.down { (l.at.0 * k - size / 2.0, l.at.1 * k) } else { (l.at.0 * k, l.at.1 * k - ABOVE * size) };
     let mut style = format!("left:{x:.2}px;top:{y:.2}px;font:{size:.2}px/1 {family}");
     if l.rtl {
         style += ";direction:rtl";
     }
+    let natural: Vec<f32> = l.words.iter().map(|w| width(&w.text)).collect();
+    let joined = !l.down && l.words.iter().any(|w| w.text.chars().any(cursive));
+    let fit = if joined { (l.width * k / natural.iter().sum::<f32>()).clamp(0.2, 5.0) } else { 1.0 };
     if l.down {
         style += ";writing-mode:vertical-rl";
-    } else if l.way.1.abs() > 1e-3 || l.way.0 < 0.0 {
+    } else if joined || l.way.1.abs() > 1e-3 || l.way.0 < 0.0 {
         let (a, b) = l.way;
-        _ = write!(style, ";transform:matrix({a},{b},{},{a},0,0)", -b);
+        _ = write!(style, ";transform:matrix({},{},{},{a},0,0)", a * fit, b * fit, -b);
     }
     let line = plant(doc, sheet, "div", &[("style", &style)]);
-    let natural: Vec<f32> = l.words.iter().map(|w| width(&w.text)).collect();
     // Where a word starts, and where the line ends.
-    let start = |i: usize| l.words.get(i).map_or(l.width, |w| w.at) * k;
+    let start = |i: usize| l.words.get(i).map_or(l.width, |w| w.at) * k / fit;
     let (mut i, mut pen) = (0, 0.0);
     while i < l.words.len() {
         // As many words as one spacing suits.
@@ -635,7 +638,7 @@ fn write_line(doc: &mut Document, sheet: NodeId, l: &Line, k: f32, fonts: &Fonts
                 worst = worst.max((at - start(m)).abs());
                 at += natural[m] + spacing * l.words[m].text.chars().count() as f32;
             }
-            if j > i && worst > 0.2 * size {
+            if j > i && (joined || worst > 0.2 * size) {
                 break;
             }
             (end, best) = (j + 1, spacing);
@@ -643,13 +646,15 @@ fn write_line(doc: &mut Document, sheet: NodeId, l: &Line, k: f32, fonts: &Fonts
         let spacing = best.max(-0.45 * size);
         let text: String = l.words[i..end].iter().map(|w| &*w.text).collect();
         let shift = start(i) - pen;
-        let mut style = format!("letter-spacing:{spacing:.3}px");
+        // The space after a word of joined letters makes up for what the stretching of the line has left.
+        let letters = text.chars().count() as f32;
+        let mut style = if joined && text.ends_with(' ') { format!("word-spacing:{:.3}px", best * letters) } else { format!("letter-spacing:{spacing:.3}px") };
         if shift.abs() > 0.05 {
             _ = write!(style, ";margin-inline-start:{shift:.2}px");
         }
-        let (span, letters) = (plant(doc, line, "span", &[("style", &style)]), doc.create_text(&text));
-        doc.append(span, letters);
-        pen = start(i) + natural[i..end].iter().sum::<f32>() + spacing * text.chars().count() as f32;
+        let (span, text) = (plant(doc, line, "span", &[("style", &style)]), doc.create_text(&text));
+        doc.append(span, text);
+        pen = if joined { start(end) } else { start(i) + natural[i..end].iter().sum::<f32>() + spacing * letters };
         i = end;
     }
 }

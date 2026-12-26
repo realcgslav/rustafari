@@ -292,3 +292,25 @@ fn the_first_page_before_the_rest() {
     let f = Open { reader, book, news };
     assert!(matches!(f.next(), News::Whole(Err(_))));
 }
+
+#[test]
+fn text_as_it_was_written() {
+    let part = |n: u32, y: u32, what: &str| format!("/P<</MCID {n}>>BDC BT /F 10 Tf 10 {y} Td {what} ET EMC\n");
+    // Painted from the bottom up. The words from the right stand for shapes that say nothing, and for the same in the order on paper.
+    let text = part(0, 20, "/Span<</ActualText<FEFF05D005D105D2>>>BDC (xyz) Tj EMC") + &part(1, 40, "(second) Tj") + &part(2, 80, "(first) Tj");
+    let d = file(&[
+        "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 6 0 R>>",
+        "<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 200 100]/Resources<</Font<</F 5 0 R>>>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/StructParents 0>>",
+        &stream("", &text),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        "<</Type/StructTreeRoot/K 7 0 R/ParentTree<</Nums[0[9 0 R 8 0 R 8 0 R]]>>>>",
+        "<</S/Document/P 6 0 R/K[8 0 R 9 0 R]>>",
+        "<</S/P/P 7 0 R/K[2 1]>>",
+        "<</S/P/P 7 0 R/K 0>>",
+    ]);
+    let s = open(&d).unwrap().read(0);
+    let lines: Vec<String> = s.lines.iter().map(|l| l.words.iter().map(|w| &*w.text).collect()).collect();
+    assert_eq!(lines, ["first", "second", "אבג"]);
+    assert_eq!(s.lines.iter().map(|l| l.rtl).collect::<Vec<_>>(), [false, false, true]);
+}
