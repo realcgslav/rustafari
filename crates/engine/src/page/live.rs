@@ -677,6 +677,7 @@ impl Page {
         self.offsets.retain(|n, _| alive(n));
         self.drawings.retain(|n, _| alive(n));
         self.known.retain(|n, _| alive(n));
+        self.places.retain(|n, _| alive(n));
         self.assumed.values_mut().for_each(|a| a.retain(|n, _| alive(n)));
         (self.state.hover, self.state.active, self.state.focus) = (keep(self.state.hover), keep(self.state.active), keep(self.state.focus));
         self.state.target = keep(self.state.target);
@@ -718,8 +719,9 @@ impl Page {
     fn boxes(&mut self) -> &FastMap<NodeId, Id> {
         let found = self.live.as_mut().and_then(|l| l.boxes.take());
         let boxes = found.unwrap_or_else(|| {
-            let all = self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate());
-            all.filter(|(_, b)| !matches!(b.kind, Kind::Text(_))).filter_map(|(i, b)| Some((b.node?, i))).collect()
+            // The same choice as in `Tree::box_of`.
+            let all = |opened: bool| self.view.iter().flat_map(|v| v.0.boxes.iter().enumerate()).filter(move |(_, b)| b.opened == opened && !matches!(b.kind, Kind::Text(_)));
+            all(false).chain(all(true)).filter_map(|(i, b)| Some((b.node?, i))).collect()
         });
         self.live.as_mut().expect("tylko strona ze skryptami").boxes.insert(boxes)
     }
@@ -727,7 +729,7 @@ impl Page {
     fn box_id(&mut self, n: NodeId) -> Option<Id> {
         // A page without scripts asks only for the style of selected text, so it keeps no table.
         if self.live.is_none() {
-            return self.view.as_ref()?.0.boxes.iter().rposition(|b| b.node == Some(n) && !matches!(b.kind, Kind::Text(_)));
+            return self.view.as_ref()?.0.box_of(n);
         }
         self.boxes().get(&n).copied()
     }
@@ -768,9 +770,15 @@ impl Page {
             path.push(p);
         }
         let cascade = self.cascade.as_mut()?;
+        let motion = cascade.motion.clone();
         for n in path.into_iter().rev() {
+            // Nothing moves in a hidden part, and an animation started by a mere question would draw frames for ever.
+            if top.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) || self.doc.is_folded(n) {
+                cascade.motion = None;
+            }
             top = Some(cascade.style(&self.doc, n, top.as_ref(), &self.state));
         }
+        cascade.motion = motion;
         top
     }
 
@@ -800,7 +808,7 @@ impl Page {
         // W ukrytej części strony nic się nie rusza.
         let motion = cascade.motion.clone();
         for n in path.into_iter().rev() {
-            if style.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) {
+            if style.as_ref().is_some_and(|s| s.display == rf_css::style::Display::None) || self.doc.is_folded(n) {
                 cascade.motion = None;
             }
             let known = l.asked.1.get(&n).cloned();
@@ -1003,8 +1011,8 @@ impl Page {
         out
     }
 
-    fn image_key(&self, n: NodeId) -> Option<Url> {
-        self.resolve(rf_css::picture::choose(&self.doc, n, self.size, 1.0)?.url)
+    pub(super) fn image_key(&self, n: NodeId) -> Option<Url> {
+        self.resolve(self.choice(n)?.url)
     }
 
     /// Zmiana atrybutu: przelicza tylko to, co może od niego zależeć.
@@ -1054,7 +1062,7 @@ impl Page {
             "src" | "srcset" | "alt" | "value" | "placeholder" | "type" | "rows" | "cols" | "colspan" | "rowspan" | "span" | "start" | "reversed" | "label" | "checked" | "selected" | "multiple" | "disabled" => {
                 self.stale.push(n);
             }
-            "loading" if doc.is_html(n, "img") => self.stale.push(n),
+            "loading" | "sizes" if doc.is_html(n, "img") => self.stale.push(n),
             "slot" => self.stale.extend(doc.parent(n)),
             "name" if doc.is_html(n, "slot") => self.stale.extend(doc.host(doc.scope(n))),
             _ => {}
@@ -1406,7 +1414,13 @@ impl Host for Stage {
         }
     }
     fn image(&self, n: NodeId) -> Option<(f32, f32)> {
-        self.live().pictures.get(&self.0.image_key(n)?.to_string()).copied()
+        let (w, h) = *self.live().pictures.get(&self.0.image_key(n)?.to_string())?;
+        let k = self.0.choice(n)?.density;
+        Some((w / k, h / k))
+    }
+    fn image_url(&self, n: NodeId) -> Option<String> {
+        let url = self.0.choice(n)?.url;
+        Some(self.0.resolve(url).map_or_else(|| url.to_owned(), |u| u.to_string()))
     }
 
     fn film(&self, n: NodeId) -> rf_script::Film {

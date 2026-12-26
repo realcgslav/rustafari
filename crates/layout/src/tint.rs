@@ -4,8 +4,9 @@
 use crate::tree::{Changes, Id, Kind, Tree, with_display};
 use rf_css::{
     Cascade, State, Style,
+    cascade::blockify,
     selector::Pseudo,
-    style::{Content, Display},
+    style::{Content, Display, Image, ListStyle},
 };
 use rf_dom::{Document, FastMap, NodeData, NodeId};
 use std::{
@@ -56,7 +57,13 @@ pub(crate) fn tint(tree: &mut Tree, doc: &Document, cascade: &mut Cascade, state
     for (holder, at, style) in leads {
         tree.leads.get_mut(&holder).unwrap()[at].1 = style;
     }
-    tree.painted = Some(fresh.into_iter().map(|(id, style)| (id, std::mem::replace(&mut tree.boxes[id].style, style))).collect());
+    let replace = |(id, style): (Id, Rc<Style>)| {
+        let b = &mut tree.boxes[id];
+        b.marker.iter_mut().filter(|m| Rc::ptr_eq(&m.style, &b.style)).for_each(|m| m.style = style.clone());
+        (id, std::mem::replace(&mut b.style, style))
+    };
+    let painted = fresh.into_iter().map(replace).collect();
+    tree.painted = Some(painted);
     true
 }
 
@@ -105,7 +112,7 @@ impl Tint<'_> {
         }
         let new = self.cascade.style(doc, n, parent, self.state);
         if ids.is_empty() {
-            return (new.display == Display::None).then_some(());
+            return ((new.display == Display::None || doc.is_folded(n)) && !tree.boxless.contains(&n)).then_some(());
         }
         // Attributes of controls, pictures and the like decide about more than the style.
         let own = self.changes.nodes.contains(&n) || self.changes.deep.contains(&n);
@@ -113,11 +120,23 @@ impl Tint<'_> {
         if special || [Pseudo::Marker, Pseudo::FirstLetter, Pseudo::FirstLine].into_iter().any(|p| self.cascade.pseudo(doc, n, p, &new, self.state).is_some()) {
             return None;
         }
+        // A lost first letter leaves no trace in the new style.
+        if own && self.cascade.knows(Pseudo::FirstLetter) {
+            return None;
+        }
         self.generated(n, &new)?;
         let mut passes = true;
+        let before = self.fresh.len();
         for &i in &ids {
-            let old = &tree.boxes[i].style;
-            passes &= self.change(i, with_display(&new, old.display))?;
+            passes &= self.change(i, self.boxed(i, &new)?)?;
+        }
+        // A marker outside the text can share the style of its item. Any other is made anew.
+        let follows = |i: &Id| match &tree.boxes[*i].marker {
+            Some(m) => Rc::ptr_eq(&m.style, &tree.boxes[*i].style),
+            None => new.list_style_type == ListStyle::None && new.rare.list_image == Image::None,
+        };
+        if new.display == Display::ListItem && self.fresh.len() > before && !ids.iter().all(follows) {
+            return None;
         }
         // A text has the style of its element.
         for c in doc.flat_children(n).filter(|&c| matches!(doc.data(c), NodeData::Text(_))) {
@@ -154,15 +173,27 @@ impl Tint<'_> {
             let style = self.cascade.pseudo(self.doc, n, which, own, self.state);
             new.extend(style.filter(|s| s.display != Display::None && s.content.as_deref().is_some_and(|c| *c != [Content::None])));
         }
-        let fits = |s: &Rc<Style>, i: Id| *with_display(s, self.tree.boxes[i].style.display) == *self.tree.boxes[i].style;
+        let fits = |s: &Rc<Style>, i: Id| self.boxed(i, s).is_some_and(|s| *s == *self.tree.boxes[i].style);
         // The text of an attribute isn't in the style.
         if new.iter().any(|s| s.content.iter().flat_map(|c| c.iter()).any(|c| matches!(c, Content::Attr(_)))) {
             return None;
         }
+        // What a child without a box generates lies here too, and could pass for that of the element.
+        if (!ids.is_empty() || !new.is_empty()) && self.doc.flat_children(n).any(|c| self.tree.boxless.contains(&c)) {
+            return None;
+        }
         match &new[..] {
-            [one] if !ids.is_empty() => ids.into_iter().try_for_each(|i| self.change(i, with_display(one, self.tree.boxes[i].style.display)).map(|_| ())),
+            [one] if !ids.is_empty() => ids.into_iter().try_for_each(|i| self.change(i, self.boxed(i, one)?).map(|_| ())),
             all => (all.iter().all(|s| ids.iter().any(|&i| fits(s, i))) && ids.iter().all(|&i| all.iter().any(|s| fits(s, i)))).then_some(()),
         }
+    }
+
+    /// The style as the box would have it: the builder makes blocks of flex and grid items. `None`: the box would be of another kind,
+    /// or there would be none.
+    fn boxed(&self, id: Id, new: &Rc<Style>) -> Option<Rc<Style>> {
+        let b = &self.tree.boxes[id];
+        let display = if b.item { blockify(new.display) } else { new.display };
+        (display == b.style.display && new.display != Display::None).then(|| with_display(new, display))
     }
 
     /// Notes down the new style of a box. Returns whether what is inside inherits the same as before.
@@ -171,8 +202,8 @@ impl Tint<'_> {
         if Rc::ptr_eq(old, &new) || *old == new {
             return Some(true);
         }
-        // Shared borders of tables are painted by the table.
-        if !old.same_but_ink(&new) || new.border_collapse {
+        // Shared borders of tables are painted by the table, and the layout gives lines between columns their colour.
+        if !old.same_but_ink(&new) || new.border_collapse || self.tree.rules.contains_key(&id) {
             return None;
         }
         let same = old.passes_same(&new);

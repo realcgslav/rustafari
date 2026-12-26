@@ -138,6 +138,8 @@ pub struct Page {
     later: HashMap<String, Url>,
     /// Those that are on their way. `load` doesn't wait for them, or a reader who scrolls would put it off again and again.
     late: HashSet<String>,
+    /// How wide the place of a picture with `sizes="auto"` was when its file was chosen.
+    places: HashMap<NodeId, f32>,
     /// Boxes of those images, until the next layout.
     lazy: Option<Vec<Id>>,
     /// Where the page was when lazy images were last looked for.
@@ -308,6 +310,17 @@ struct Asks {
     sprites: RefCell<Vec<(String, Url)>>,
 }
 
+/// Puts the content of scrolled areas, from the given one on, where the reader left it.
+fn restore(tree: &Tree, list: &mut List, from: usize, offsets: &HashMap<NodeId, (f32, f32)>) {
+    for i in from..list.clips.len() {
+        if let Motion::Scroll(s) = &list.clips[i].motion
+            && let Some(&to) = tree.boxes[s.id].node.and_then(|n| offsets.get(&n))
+        {
+            list.scroll(i, to);
+        }
+    }
+}
+
 /// With so many elements to compute again a layout takes long enough for the reader to notice.
 const MANY: usize = 300;
 
@@ -339,7 +352,7 @@ impl Page {
 
     fn new(url: Url, doc: Document, id: u64) -> Page {
         let heading = url.fragment.as_ref().map(|_| (0.0, 0.0));
-        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false }
+        Page { id, url, base: None, title: String::new(), refresh: None, doc, slots: vec![], next_slot: 0, images: HashMap::new(), later: HashMap::new(), late: HashSet::new(), places: HashMap::new(), lazy: None, passed: (0.0, 0.0), grounds: HashSet::new(), foreign: HashSet::new(), arrived: false, decoding: HashMap::new(), sources: vec![], fonts: None, font_version: 0, drawings: HashMap::new(), waiting: 0, view: None, cascade: None, containers: Containers::default(), known: FastMap::default(), dirty: true, reflow: false, early: Early::No, resheet: false, new_faces: false, repaint: false, touched: false, assumed: HashMap::new(), restyle: vec![], stale: vec![], soft: Default::default(), forget: vec![], state: State::default(), size: (0.0, 0.0), scroll: (0.0, 0.0), lead: (0.0, 0.0), told: None, still: false, offsets: HashMap::new(), glide: None, habits: Default::default(), mouse: None, drag: None, clicks: 1, edit: None, selection: None, find: Find::default(), marks: vec![], marked: Marked::default(), heading, reveal: None, top: None, loupe: None, vertical: None, focused: true, blink: true, ratio: 1.0, shown: false, settled_focus: false, motion: Default::default(), clock: Default::default(), sprites: HashMap::new(), media: None, paper: None, live: None, frames: None, copying: None, alone: false }
     }
 
     /// Atrapa, która zajmuje miejsce strony, gdy ta jest gdzie indziej.
@@ -997,6 +1010,30 @@ impl Page {
         self.images.insert(key, None);
     }
 
+    /// The file that an element shows as its picture.
+    fn choice(&self, n: NodeId) -> Option<rf_css::picture::Choice<'_>> {
+        rf_css::picture::choose(&self.doc, n, self.size, 1.0, self.places.get(&n).copied())
+    }
+
+    /// The places of these pictures are known now, so the smallest file that fills them will do.
+    fn fit_places(&mut self, places: Vec<(NodeId, f32)>) {
+        for (n, w) in places {
+            let Some(old) = self.image_key(n).map(|u| u.to_string()) else { continue };
+            self.places.insert(n, w);
+            let Some(url) = self.image_key(n).filter(|u| u.to_string() != old) else { continue };
+            let ratio = self.assumed.get_mut(&old).and_then(|a| a.remove(&n)).unwrap_or(0.0);
+            let key = url.to_string();
+            self.assumed.entry(key.clone()).or_default().insert(n, ratio);
+            match self.images.get(&key) {
+                Some(Some(p)) => self.arrived(key, Some(p.clone())),
+                Some(None) => {}
+                None => _ = self.later.insert(key, url),
+            }
+        }
+        let assumed = &self.assumed;
+        self.later.retain(|k, _| assumed.get(k).is_none_or(|a| !a.is_empty()));
+    }
+
     /// Orders the images with `loading=lazy` that the window is getting close to.
     fn approach(&mut self, loader: &Loader) {
         self.turn_leaves();
@@ -1026,6 +1063,10 @@ impl Page {
         if close.is_empty() {
             return;
         }
+        let wide = |id: Id| (tree.boxes[id].w - tree.boxes[id].border.h() - tree.boxes[id].padding.h()).max(0.0);
+        let places: Vec<(NodeId, f32)> = lazy.iter().filter_map(|&id| Some((tree.boxes[id].node?, wide(id)))).collect();
+        let places = places.into_iter().filter(|(n, w)| *w > 0.0 && close.contains(n) && rf_css::picture::auto_sized(&self.doc, *n)).collect();
+        self.fit_places(places);
         self.lazy = None;
         let ready: Vec<(String, Url)> = self.later.extract_if(|k, _| self.assumed.get(k).is_some_and(|a| a.keys().any(|n| close.contains(n)))).collect();
         for (key, url) in ready {
@@ -1081,7 +1122,7 @@ impl Page {
         let doc = &self.doc;
         let bare = loader.is_none();
         let image = |src: &str| self.image(src, fonts, bare, &asks);
-        let source = |n: NodeId| rf_css::picture::choose(doc, n, viewport, 1.0);
+        let source = |n: NodeId| self.choice(n);
         let ground = |src: &str| self.ground(src, fonts, bare, &asks);
         let of_node = |n: NodeId| image(source(n)?.url);
         let note = |n: NodeId, ratio: f32| {
@@ -1154,9 +1195,18 @@ impl Page {
         if let (Some(tree), Some(list)) = (&tree, &mut kept) {
             // Any other picture may have changed without a trace in the style.
             let drawn = |&(i, _): &(Id, _)| tree.boxes[i].kind != Kind::Replaced || tree.boxes[i].node.is_some_and(|n| doc.ns(n) == Some(Ns::Svg));
-            let light = painted.filter(|p| !self.repaint && p.iter().all(drawn));
-            if list.linked || !light.is_some_and(|p| list.recolor(tree, &own, &p)) {
+            if self.repaint || list.linked || !painted.as_ref().is_some_and(|p| p.iter().all(drawn)) {
+                // The commands say something else now, but in the same places.
+                list.empty();
+            }
+            if list.is_stale() || !painted.is_some_and(|p| list.recolor(tree, &own, &p)) {
                 kept = None;
+            } else if !tree.anew.is_empty() {
+                // The rest of the plan is as it was, but everything has to be painted again.
+                match list.mend(tree, &tree.anew) {
+                    Some(first) => restore(tree, list, first, offsets),
+                    None => kept = None,
+                }
             }
         }
         // Style zależne od rozmiaru kontenera znamy dopiero po ułożeniu strony. Każdy obrót ustala kolejny poziom zagnieżdżenia.
@@ -1205,7 +1255,7 @@ impl Page {
         let above = |n: NodeId| std::iter::once(n).chain(doc.flat_ancestors(n)).any(|p| changes.nodes.contains(&p) || changes.deep.contains(&p));
         let boxed = std::cell::OnceCell::<HashSet<NodeId>>::new();
         self.motion.borrow_mut().finish(|n| whole || !doc.is_connected(n) || above(n) && !boxed.get_or_init(|| tree.iter().flat_map(|t| &t.boxes).filter_map(|b| b.node).collect()).contains(&n));
-        let settled = kept.is_some();
+        let settled = kept.is_some() && tree.as_ref().is_some_and(|t| t.anew.is_empty());
         let view = tree.map(|tree| {
             if let Some(list) = kept {
                 return (tree, list);
@@ -1213,13 +1263,7 @@ impl Page {
             let start = Instant::now();
             let mut list = rf_render::arrange(&tree);
             trace(Some(start), || format!("geometry of {} boxes", tree.boxes.len()));
-            for i in 0..list.clips.len() {
-                if let Motion::Scroll(s) = &list.clips[i].motion
-                    && let Some(&to) = tree.boxes[s.id].node.and_then(|n| self.offsets.get(&n))
-                {
-                    list.scroll(i, to);
-                }
-            }
+            restore(&tree, &mut list, 0, &self.offsets);
             (tree, list)
         });
         cascade.forget();
@@ -1275,10 +1319,15 @@ impl Page {
                 return ground(u);
             }
             let n = tree.boxes[id].node?;
-            let of_node = || self.image(rf_css::picture::choose(doc, n, self.size, 1.0)?.url, fonts, bare, &asks);
+            let of_node = || self.image(self.choice(n)?.url, fonts, bare, &asks);
             let frame = || self.frame_key(n).map(Picture::Frame);
             self.drawings.get(&n).map(|d| Picture::Scene(d.0.clone())).or_else(frame).or_else(|| self.canvas(n)).or_else(|| self.paper_picture(n)).or_else(|| self.film(n, of_node)).or_else(of_node)
         };
+        if list.is_stale() {
+            list = rf_render::arrange(&tree);
+            restore(&tree, &mut list, 0, &self.offsets);
+            list.settle(&window);
+        }
         let known = cascade.known.take();
         let sprites = |src: &str| self.sprite(src, &asks);
         let mut svg = rf_svg::Builder::new(doc, &mut cascade, &self.state, &own, &ground);
