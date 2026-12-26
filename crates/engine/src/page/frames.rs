@@ -18,7 +18,7 @@ use crate::{
 use rf_css::style::Cursor;
 use rf_dom::{Document, NodeId};
 use rf_layout::Kind;
-use rf_net::{Request, Response, Url, same_site, site};
+use rf_net::{Refer, Request, Response, Url, same_site, site};
 use rf_render::{Inner, Rect, Seen, View, wide};
 use rf_script::{Agent, Frame, Note, Order, Shared, enter_frame, find_frame, frame_gone, is_host, named_window};
 use rf_text::Fonts;
@@ -54,10 +54,12 @@ pub(super) struct Rules {
     pub forms: bool,
     popups: bool,
     top: bool,
+    /// Whether the page around has said itself that the frame may lead the whole tab, also when the reader hasn't touched it.
+    leads: bool,
     pub downloads: bool,
 }
 
-const FREE: Rules = Rules { scripts: true, origin: true, forms: true, popups: true, top: true, downloads: true };
+const FREE: Rules = Rules { scripts: true, origin: true, forms: true, popups: true, top: true, leads: false, downloads: true };
 
 impl Rules {
     /// Uprawnienia ramki w stronie o uprawnieniach `self`.
@@ -70,6 +72,7 @@ impl Rules {
             forms: self.forms && has("allow-forms"),
             popups: self.popups && has("allow-popups"),
             top: self.top && (has("allow-top-navigation") || has("allow-top-navigation-by-user-activation")),
+            leads: self.top && has("allow-top-navigation"),
             downloads: self.downloads && has("allow-downloads"),
         }
     }
@@ -145,12 +148,13 @@ struct Heir {
     site: Url,
     base: Url,
     from: Url,
+    refer: Refer,
 }
 
 impl Heir {
     fn of(page: &Shared) -> Heir {
         let p = page.borrow();
-        Heir { origin: p.origin(), site: p.site(), base: p.base().clone(), from: p.url().clone() }
+        Heir { origin: p.origin(), site: p.site(), base: p.base().clone(), from: p.url().clone(), refer: p.refer() }
     }
 }
 
@@ -319,8 +323,8 @@ impl Frame for Nook {
         *self.name.borrow_mut() = name.to_owned();
     }
     fn go(&self, url: Url, replace: bool, from: &Shared) -> bool {
-        let by = from.borrow().frame().map(|f| f.id());
-        self.travel(url.into(), Heir::of(from), by, replace)
+        let (by, touched) = (from.borrow().frame().map(|f| f.id()), from.borrow().active(true));
+        self.travel(url.into(), Heir::of(from), (by, touched), replace)
     }
     fn write(&self, html: String, url: Option<Url>, from: &Shared) {
         let heir = Heir::of(from);
@@ -472,8 +476,8 @@ impl Nook {
         }
     }
 
-    /// Czy strona z ramki `by` może przenieść tę ramkę pod inny adres.
-    fn yields(&self, by: Option<u64>, nest: &Nest, origin: &str) -> bool {
+    /// Whether a page of the frame `by` may lead this frame to another address. `touched`: the reader has clicked or typed there.
+    fn yields(&self, (by, touched): (Option<u64>, bool), nest: &Nest, heir: &Heir) -> bool {
         let Some(by) = by.filter(|&b| b != self.id) else { return true };
         let own = nest.find(by).map_or(FREE, |n| n.own.get());
         let above = |n: &Nook| std::iter::successors(n.above(), |n| n.above());
@@ -481,20 +485,21 @@ impl Nook {
             return true;
         }
         if self.up.is_none() {
-            return own.top;
+            // An advertisement that nobody has clicked must not carry the reader away.
+            return own.top && (touched || own.leads || same_site(&sender(&heir.origin, &heir.site), &nest.home()));
         }
         // Obca ramka obok to nie nasza sprawa. Wspólne pochodzenie z nią albo z czymś nad nią wystarcza.
-        own == FREE && self.me.upgrade().into_iter().chain(above(self)).any(|n| n.page.borrow().try_borrow().is_ok_and(|p| *p.0.origin() == *origin))
+        own == FREE && self.me.upgrade().into_iter().chain(above(self)).any(|n| n.page.borrow().try_borrow().is_ok_and(|p| p.0.origin() == heir.origin))
     }
 
     /// Przejście, o które poprosiła strona z ramki `by`. Zwraca, czy jej wolno.
-    fn travel(&self, request: Request, heir: Heir, by: Option<u64>, replace: bool) -> bool {
+    fn travel(&self, request: Request, heir: Heir, by: (Option<u64>, bool), replace: bool) -> bool {
         let Some(nest) = self.nest.upgrade().filter(|_| !self.closed.get()) else { return true };
-        if !self.yields(by, &nest, &heir.origin) {
+        if !self.yields(by, &nest, &heir) {
             return false;
         }
         if self.up.is_none() {
-            let request = Request { from: Some(heir.from), ..request };
+            let request = Request { from: Some(heir.from), refer: heir.refer.or(request.refer), ..request };
             nest.acts.borrow_mut().push(Act::Go { request, tab: false, replace });
             return true;
         }
@@ -548,7 +553,7 @@ impl Nook {
         let Some(Wait { source: Source::Net(r), heir, .. }) = &*wait else { return };
         self.turn.set(number());
         let within = &self.within;
-        nest.loader.push(self.turn.get(), &heir.from, within, Job::Document { request: Request { dest: self.dest.get(), from: Some(sender(&heir.origin, &heir.site)), within: within.clone(), ..(**r).clone() }, saves: self.rules.get().downloads, alone: !self.rules.get().origin });
+        nest.loader.push(self.turn.get(), &heir.from, within, heir.refer, Job::Document { request: Request { dest: self.dest.get(), from: Some(sender(&heir.origin, &heir.site)), within: within.clone(), refer: heir.refer.or(r.refer), ..(**r).clone() }, saves: self.rules.get().downloads, alone: !self.rules.get().origin });
     }
 
     /// Przyszedł dokument, na który ramka czekała.
@@ -627,7 +632,9 @@ impl Nook {
         let (copying, alone) = (read.copying, read.alone);
         let mut page = Page::new(read.url, if scripted { Document::default() } else { rf_html::page(&read.html, read.xml) }, number());
         (page.fonts, page.frames, page.copying, page.alone) = (fonts, Some(Box::new(frames)), copying, alone);
-        let referrer = referrer(&heir.from, &page.url);
+        page.refer = if local { heir.refer } else { read.refer };
+        let refer = if let Source::Net(r) = &source { heir.refer.or(r.refer) } else { Refer::default() };
+        let referrer = refer.text(&heir.from, &page.url).unwrap_or_default();
         self.shows.set(page.id);
         self.own.set(rules);
         self.told.set(false);
@@ -678,8 +685,8 @@ impl Nook {
         if local && !self.lazy.get() {
             let wait = self.wait.take().unwrap();
             let read = match &wait.source {
-                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, xml: false, modified: None, copying: None, alone: false },
-                _ => Read { url: about("blank"), html: String::new(), trusted: true, xml: false, modified: None, copying: None, alone: false },
+                Source::Text(s, url) => Read { url: (**url).clone(), html: s.to_string(), trusted: true, xml: false, modified: None, copying: None, alone: false, refer: Refer::default() },
+                _ => Read { url: about("blank"), html: String::new(), trusted: true, xml: false, modified: None, copying: None, alone: false, refer: Refer::default() },
             };
             self.install(read, wait);
         }
@@ -792,15 +799,6 @@ pub(crate) fn nobody() -> Url {
 
 fn sender(origin: &str, site: &Url) -> Url {
     if origin.starts_with("null") && site.scheme != "file" { nobody() } else { site.clone() }
-}
-
-/// `document.referrer`: obcy serwer dowiaduje się tylko, z jakiej witryny przyszliśmy.
-pub(super) fn referrer(from: &Url, to: &Url) -> String {
-    match from {
-        f if f.is_http() && f.origin() == to.origin() => Url { fragment: None, ..f.clone() }.to_string(),
-        f if f.is_http() && !(f.scheme == "https" && to.scheme == "http") => f.origin() + "/",
-        _ => String::new(),
-    }
 }
 
 /// Czy treść tego typu pokazujemy jako stronę.
@@ -997,7 +995,7 @@ impl Page {
     }
 
     fn heir(&self) -> Heir {
-        Heir { origin: self.origin(), site: self.site(), base: self.base().clone(), from: self.url.clone() }
+        Heir { origin: self.origin(), site: self.site(), base: self.base().clone(), from: self.url.clone(), refer: self.refer }
     }
 
     pub(crate) fn forms(&self) -> bool {
@@ -1036,7 +1034,7 @@ impl Page {
         let attr = |a: &str| self.doc.attr(n, a);
         let net = |href: &str| match self.base().join(href) {
             Some(u) if u.scheme == "about" => Some(Source::Blank),
-            Some(u) if u.scheme != "blob" && self.allowed(&u) => Some(Source::Net(Request::from(u).into())),
+            Some(u) if u.scheme != "blob" && self.allowed(&u) => Some(Source::Net(self.follows(n, u).into())),
             _ => None,
         };
         match self.doc.tag(n)? {
@@ -1563,12 +1561,13 @@ impl Page {
         if !self.rules().downloads {
             return Some(Act::Done);
         }
-        let request = Request { dest: "empty", from: Some(self.sender()), within: self.within(), ..url.clone().into() };
+        let request = Request { dest: "empty", from: Some(self.sender()), within: self.within(), refer: self.refer.or(self.follows(link, url.clone()).refer), ..url.clone().into() };
         Some(Act::Save { request, name: name.unwrap_or_default().to_owned(), data })
     }
 
     /// Przejście, które zaczęła ta strona: odnośnik, formularz albo skrypt. Zwraca to, czym ma się zająć karta.
     pub(crate) fn leave_for(&mut self, request: Request, target: Option<&str>, tab: bool, replace: bool) -> Act {
+        let request = Request { refer: self.refer.or(request.refer), ..request };
         let base = || self.doc.descendants(NodeId::ROOT).find(|&n| self.doc.is_html(n, "base") && self.doc.attr(n, "target").is_some()).and_then(|n| self.doc.attr(n, "target"));
         let target = target.or_else(|| if self.has_kids() || self.nested() { base() } else { None }).unwrap_or_default();
         let tab = tab || target.eq_ignore_ascii_case("_blank");
@@ -1594,16 +1593,21 @@ impl Page {
                                 nest.record(Past::Inside(nook.me.clone()), &nest.home());
                             }
                         } else {
-                            k.travel(request, self.heir(), Some(nook.id), replace);
+                            k.travel(request, self.heir(), (Some(nook.id), self.was_touched()), replace);
                         }
                         Act::Done
                     }
-                    None if self.rules().top => Act::Go { request, tab: false, replace },
+                    None if self.rules().top && (self.was_touched() || self.rules().leads || !self.foreign()) => Act::Go { request, tab: false, replace },
                     None => Act::Done,
                 }
             }
             _ => Act::Go { request, tab: false, replace },
         }
+    }
+
+    /// Whether the reader has clicked or typed here. Without scripts nothing else can lead a page anywhere.
+    fn was_touched(&self) -> bool {
+        self.live.as_ref().is_none_or(|l| l.acted)
     }
 
     /// Whether `sandbox` lets the page open windows.

@@ -374,17 +374,13 @@ pub(crate) fn wait(w: &World, id: u64, limit: Option<Duration>) -> Option<Reply>
 /// Asks for a script and waits. With `stay` only the server asked may answer.
 fn fetch(w: &World, url: Url, stay: bool) -> Option<Response> {
     let id = w.new_id();
-    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, own: stay, dest: if stay { "worker" } else { "script" }, credentials: Credentials::Include, asks: false, redirects: Redirects::Follow, urgent: false, flow: None });
+    w.host.borrow_mut().fetch(Fetch { id, url, method: "GET".into(), headers: vec![], body: vec![], cors: false, own: stay, dest: if stay { "worker" } else { "script" }, credentials: Credentials::Include, asks: false, redirects: Redirects::Follow, refer: rf_net::Refer::default(), urgent: false, flow: None });
     wait(w, id, None)?.ok()
 }
 
 /// Whether the answer is a script. Data of a server must not run as one.
 pub(crate) fn good(r: &Response) -> bool {
-    !r.url.is_http() || (200..300).contains(&r.status) && scripty(r)
-}
-pub(crate) fn scripty(r: &Response) -> bool {
-    let kind = r.header("content-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-    kind.split_once('/').is_some_and(|(a, b)| matches!(a, "text" | "application") && (b.starts_with("javascript") || matches!(b, "x-javascript" | "ecmascript" | "x-ecmascript" | "jscript" | "livescript")))
+    !r.url.is_http() || (200..300).contains(&r.status) && r.is_script()
 }
 
 /// `$.workerReady(done, error)`: the module is done, so messages can come. An error in it changes nothing about that,
@@ -470,7 +466,7 @@ fn import_scripts(vm: &mut Vm, a: Args) -> R {
     for (known, u) in list {
         let address = u.to_string();
         let failed = |vm: &mut Vm| dom_err(vm, "NetworkError", &format!("Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '{address}' failed to load."));
-        let Some(r) = known.or_else(|| fetch(&w, u, false)).filter(|r| good(r) && scripty(r)) else { return Err(failed(vm)) };
+        let Some(r) = known.or_else(|| fetch(&w, u, false)).filter(|r| good(r) && r.is_script()) else { return Err(failed(vm)) };
         // What goes wrong in a script of another server is not for this one to know.
         let far = r.url.is_http() && net::is_cross(&w, &r.url);
         w.mute(address.clone(), far);

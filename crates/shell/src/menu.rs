@@ -216,8 +216,8 @@ impl Browser {
                 self.mods = before;
             }
             Do::Open(url, show) => {
-                let from = self.page().map(|p| p.url.clone());
-                self.new_tab(Some(Request { from, activated: true, ..url.into() }), show);
+                let (from, refer) = (self.page().map(|p| p.url.clone()), self.page().map(|p| p.refer).unwrap_or_default());
+                self.new_tab(Some(Request { from, refer, activated: true, ..url.into() }), show);
             }
             Do::Copy(text) => {
                 self.wants.push(Want::Copy(text));

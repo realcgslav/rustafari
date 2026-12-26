@@ -16,6 +16,10 @@ const TOTAL: usize = 3300;
 /// Tak długo ciasteczko bez `SameSite` trafia też do formularzy wysyłanych z innych stron. Chrome robi
 /// ten wyjątek dla logowania przez zewnętrzne serwisy.
 const LAX_GRACE: u64 = 120;
+/// The path of a record that isn't a cookie: the host asks to be reached only over a secure connection
+/// (`Strict-Transport-Security`, RFC 6797). It needs all that cookies have already, from the match of domains to the file
+/// that several windows share. No address has such a path and no server can give it, so it never goes out.
+const SECURE_ONLY: &str = "https:";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum SameSite {
@@ -35,6 +39,8 @@ pub enum Access {
     CrossLink,
     /// Przejście z innej strony formularzem POST.
     CrossPost,
+    /// A page of another site moves a frame. Only cookies meant for other sites take part.
+    CrossFrame,
 }
 
 struct Cookie {
@@ -120,6 +126,11 @@ fn path_match(path: &str, own: &str) -> bool {
 impl Cookie {
     fn covers(&self, url: &Url) -> bool {
         (if self.host_only { url.host == self.domain } else { domain_match(&url.host, &self.domain) }) && path_match(plain_path(url), &self.path)
+    }
+
+    /// Whether this only says how to reach the host.
+    fn is_rule(&self) -> bool {
+        self.path == SECURE_ONLY
     }
 
     fn site(&self) -> &str {
@@ -216,7 +227,7 @@ impl Jar {
     }
 
     pub fn sites(&mut self) -> usize {
-        self.open().list.iter().map(Cookie::site).collect::<HashSet<_>>().len()
+        self.open().list.iter().filter(|c| !c.is_rule()).map(Cookie::site).collect::<HashSet<_>>().len()
     }
 
     pub fn is_changed(&self) -> bool {
@@ -237,7 +248,7 @@ impl Jar {
             return;
         }
         let site = registrable(&url.host).unwrap_or(&url.host);
-        let gone: Vec<Cookie> = self.open().list.extract_if(.., |c| c.site() == site).collect();
+        let gone: Vec<Cookie> = self.open().list.extract_if(.., |c| c.site() == site && !c.is_rule()).collect();
         self.note(gone);
     }
 
@@ -250,6 +261,7 @@ impl Jar {
             (SameSite::None, _) | (_, Access::Same) => true,
             (SameSite::Strict, _) => false,
             (_, Access::CrossLink) => true,
+            (_, Access::CrossFrame) => false,
             (s, Access::CrossPost) => s == SameSite::Unset && now < c.created + LAX_GRACE,
         };
         let mut found: Vec<&mut Cookie> =
@@ -277,6 +289,33 @@ impl Jar {
         if let Some(c) = parse(url, line, now).filter(|c| !(script && c.http_only)) {
             self.insert(url, c, script, now);
         }
+    }
+
+    /// The same for the answer to a request that other sites may stand behind.
+    pub fn receive(&mut self, url: &Url, line: &str, access: Access, now: u64) {
+        if let Some(c) = parse(url, line, now).filter(|c| access != Access::CrossFrame || c.same_site == SameSite::None) {
+            self.insert(url, c, false, now);
+        }
+    }
+
+    /// Remembers what the server says about secure connections. `max-age=0` takes it back.
+    pub fn secure_only(&mut self, url: &Url, line: &str, now: u64) {
+        let mut words = line.split(';').map(|w| w.split_once('=').map_or((w.trim(), ""), |(k, v)| (k.trim(), v.trim().trim_matches('"'))));
+        let age = words.clone().find(|w| w.0.eq_ignore_ascii_case("max-age")).filter(|w| !w.1.is_empty() && w.1.bytes().all(|b| b.is_ascii_digit()));
+        let Some((_, age)) = age.filter(|_| url.scheme == "https" && !is_ip(&url.host)) else { return };
+        let expires = now + age.parse().unwrap_or(MAX_AGE).min(MAX_AGE);
+        let all = words.any(|w| w.0.eq_ignore_ascii_case("includesubdomains"));
+        let other = self.list.extract_if(.., |c| c.is_rule() && c.domain == url.host && (c.host_only == all || expires <= now)).collect();
+        self.note(other);
+        if expires > now {
+            let rule = Cookie { name: String::new(), value: String::new(), domain: url.host.clone(), host_only: !all, path: SECURE_ONLY.into(), secure: true, http_only: true, same_site: SameSite::Strict, expires: Some(expires), created: now, order: 0, used: 0 };
+            self.insert(url, rule, false, now);
+        }
+    }
+
+    /// Whether the host must not be asked over an open line.
+    pub fn is_secure_only(&self, url: &Url, now: u64) -> bool {
+        self.list.iter().any(|c| c.is_rule() && c.expires.is_some_and(|e| e > now) && if c.host_only { url.host == c.domain } else { domain_match(&url.host, &c.domain) })
     }
 
     fn insert(&mut self, url: &Url, mut c: Cookie, script: bool, now: u64) {
@@ -320,7 +359,7 @@ impl Jar {
     /// Gdy ciasteczek jest za dużo, usuwa najdawniej używane.
     fn trim(&mut self, limit: usize, of: impl Fn(&Cookie) -> bool) {
         if self.list.len() > limit && self.list.iter().filter(|c| of(c)).count() > limit {
-            let oldest = (0..self.list.len()).filter(|&i| of(&self.list[i])).min_by_key(|&i| self.list[i].used);
+            let oldest = (0..self.list.len()).filter(|&i| of(&self.list[i])).min_by_key(|&i| (self.list[i].is_rule(), self.list[i].used));
             let gone = oldest.map(|i| self.list.swap_remove(i));
             self.note(gone.into_iter().collect());
         }
@@ -328,7 +367,8 @@ impl Jar {
 }
 
 fn parse(url: &Url, line: &str, now: u64) -> Option<Cookie> {
-    if line.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7F) {
+    // Files and pages without an origin have no server that cookies could belong to.
+    if !url.is_http() || line.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7F) {
         return None;
     }
     let mut parts = line.split(';');
@@ -479,6 +519,35 @@ mod tests {
         assert_eq!(read(Access::CrossLink, 0), "l=1; u=1; n=1");
         assert_eq!(read(Access::CrossPost, 0), "u=1; n=1");
         assert_eq!(read(Access::CrossPost, 500), "n=1");
+    }
+
+    #[test]
+    fn a_host_that_wants_only_secure_connections() {
+        let now = date::now();
+        let mut jar = Jar::default();
+        let mut hears = |from: &str, line: &str, to: &str| {
+            jar.secure_only(&url(from), line, now);
+            (jar.is_secure_only(&url(to), now), jar.is_secure_only(&url(to), now + 200))
+        };
+        assert_eq!(hears("http://a.example/", "max-age=100", "http://a.example/"), (false, false), "anybody on the way could say so");
+        assert_eq!(hears("https://10.0.0.1/", "max-age=100", "http://10.0.0.1/"), (false, false));
+        assert_eq!(hears("https://a.example/", "max-age=x", "http://a.example/"), (false, false));
+        assert_eq!(hears("https://a.example/", "Max-Age=\"100\"", "http://a.example/x"), (true, false));
+        assert_eq!(hears("https://a.example/", "", "http://b.a.example/"), (false, false));
+        assert_eq!(hears("https://a.example/", "max-age=99999999999999999999 ; includeSubDomains; preload", "http://b.a.example/"), (true, true));
+        assert_eq!(hears("https://a.example/", "", "http://xa.example/"), (false, false));
+        // Nobody sees it among the cookies, and no flood of them pushes it out.
+        assert_eq!((jar.sites(), jar.read(&url("https://a.example/"), Access::Same, false, now)), (0, None));
+        (0..2 * PER_SITE).for_each(|i| jar.store(&url("http://a.example/"), &format!("c{i}=1; Path=https:"), false, now));
+        jar.forget(&url("https://a.example/"));
+        assert!(jar.is_secure_only(&url("http://a.example/"), now));
+        let file = jar.changes().unwrap().apply("", false);
+        let mut next = Jar::default();
+        next.load(&file, now);
+        assert!(next.is_secure_only(&url("http://b.a.example/"), now), "{file}");
+        next.secure_only(&url("https://a.example/"), "max-age=0", now);
+        assert!(!next.is_secure_only(&url("http://a.example/"), now));
+        assert_eq!(next.changes().unwrap().apply(&file, false), "");
     }
 
     #[test]

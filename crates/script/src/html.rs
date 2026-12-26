@@ -165,6 +165,8 @@ fn inner_text(vm: &mut Vm, a: Args) -> R {
     let mut todo: Vec<(NodeId, bool)> = w.doc(|d| std::iter::successors(d.last_child(n).filter(|_| !opaque(d.tag(n).unwrap_or_default())), |&c| d.prev(c)).map(|c| (c, true)).collect());
     let mut blocks: Vec<usize> = Vec::new();
     while let Some((c, open)) = todo.pop() {
+        // The styles of what has no boxes come from the top each time, which can take long.
+        vm.check_limits()?;
         if !open {
             lines = lines.max(blocks.pop().unwrap_or(0));
             continue;

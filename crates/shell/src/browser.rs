@@ -40,12 +40,16 @@ const BLINK: Duration = Duration::from_millis(530);
 const STEP: Duration = Duration::from_millis(250);
 /// How many files a page may download before the user touches something again.
 const FILES: u32 = 10;
+/// How many steps back a tab remembers. Chrome has the same limit. A script can add them without end.
+const PAST: usize = 50;
+/// How long a page that took the whole screen is named on it.
+const SIGN: Duration = Duration::from_secs(4);
 
 /// How many steps back and forward of every tab come back after a restart.
 const STEPS: usize = 10;
 
 #[derive(Clone)]
-struct Entry {
+pub struct Entry {
     request: Request,
     scroll: f32,
     /// Number of the navigation that loaded the document. Entries that differ only in the fragment share it.
@@ -62,8 +66,8 @@ pub struct Tab {
     by_page: bool,
     /// A navigation planned by `<meta http-equiv="refresh">`.
     refresh: Option<(Instant, Url)>,
-    history: Vec<Entry>,
-    at: usize,
+    pub history: Vec<Entry>,
+    pub at: usize,
     pub zoom: f32,
     /// The page is only loading, and leaves a lot of free memory behind.
     fresh: bool,
@@ -227,6 +231,8 @@ pub struct Browser {
     pressed: Option<String>,
     /// When the name of the button or tab under the still mouse appears, and whether it is there.
     tip: (Option<Instant>, bool),
+    /// Whose page has just taken the whole screen, and until when to say so. The page can't take it away.
+    pub sign: Option<(Instant, String)>,
     /// What the user typed into the address field, without the end that was filled in.
     pub own: String,
     /// The site the typed text was completed to.
@@ -424,6 +430,7 @@ impl Browser {
             ring: String::new(),
             pressed: None,
             tip: (None, false),
+            sign: None,
             own: String::new(),
             completed: None,
             buttons: false,
@@ -617,9 +624,17 @@ impl Browser {
     pub fn fill(&mut self, full: bool) {
         if self.full != full {
             (self.full, self.peek) = (full, false);
+            self.sign_full(full);
             self.stale = [true; 2];
             self.tell_full(full);
         }
+    }
+
+    /// Says whose page has taken the whole screen.
+    fn sign_full(&mut self, full: bool) {
+        let whose = self.page().filter(|p| full && p.is_full()).map(|p| if p.url.host.is_empty() { "This page".into() } else { ui::tail(&p.url.host, 300.0) });
+        self.sign = whose.map(|w| (Instant::now() + SIGN, format!("{w} fills the screen. Press Esc to leave.")));
+        self.refresh_status();
     }
 
     /// The page learns that the screen is all its own, or not any more.
@@ -806,6 +821,8 @@ impl Browser {
         let t = &mut self.tabs[i];
         t.history.truncate(t.at + 1);
         t.history.push(e);
+        let over = t.history.len().saturating_sub(PAST);
+        t.history.drain(..over);
         t.at = t.history.len() - 1;
     }
 
@@ -1079,7 +1096,7 @@ impl Browser {
                 match page.as_mut().and_then(|p| p.refresh.take()) {
                     // A page in between never appears on the screen or in the history.
                     Some((0.0, to)) => {
-                        t.history[t.at] = Entry { request: Request { from: page.map(|p| p.url), ..to.into() }, scroll: 0.0, doc: 0 };
+                        t.history[t.at] = Entry { request: Request { refer: page.as_ref().map(|p| p.refer).unwrap_or_default(), from: page.map(|p| p.url), ..to.into() }, scroll: 0.0, doc: 0 };
                         let by_page = t.by_page;
                         self.load(i);
                         self.tabs[i].by_page = by_page;
@@ -1091,7 +1108,7 @@ impl Browser {
                     let past = t.history.len();
                     let e = &mut t.history[t.at];
                     e.request.url = p.url.clone();
-                    p.join_tab(t.id, past, e.request.from.as_ref());
+                    p.join_tab(t.id, past, e.request.from.as_ref(), e.request.refer);
                     p.scroll_to((0.0, e.scroll));
                     // A reloaded page is not a new visit.
                     let new = t.page.as_ref().is_none_or(|old| old.url != p.url);
@@ -1291,6 +1308,8 @@ impl Browser {
             Some(Act::Copy(s)) => self.wants.push(Want::Copy(s)),
             Some(Act::Full(on)) if i == self.at => {
                 if self.full == on {
+                    // The reader may have made the window full before, and then only the bar is missing already.
+                    self.sign_full(on);
                     self.tell_full(on);
                 } else {
                     self.wants.push(Want::Fullscreen);
@@ -1920,13 +1939,15 @@ impl Browser {
         let page = self.tabs[self.at].page.as_ref();
         let link = || page.filter(|_| self.popup.is_none()).and_then(Page::hovered_link).map(|u| u.to_string());
         let old = self.status.as_ref().map(|o| (o.html.clone(), o.rect));
-        let text = self.note.as_ref().map(|n| n.text.clone()).or_else(link).map(|t| (t, String::new(), None));
+        let sign = self.sign.as_ref().map(|s| s.1.clone());
+        let text = sign.clone().or_else(|| self.note.as_ref().map(|n| n.text.clone())).or_else(link).map(|t| (t, String::new(), None));
         if let Some((text, more, under)) = text.or(tip.map(|(text, more, x)| (text, more, Some(x)))) {
             let spec = Spec { families: &["system-ui".into()], size: 12.0, weight: 400, italic: false, ..Spec::default() };
             let width = |s: &str| if s.is_empty() { 0.0 } else { self.fonts.width(s, &spec) + 8.0 };
             let w = (width(&text) + width(&more) + 13.0).min(size.0 * 0.6).ceil();
             let field = page.filter(|_| self.note.as_ref().is_some_and(|n| n.field)).and_then(Page::focus_rect);
             let (x, y) = match field {
+                _ if sign.is_some() => ((size.0 - w) / 2.0, top + 24.0),
                 _ if let Some(x) = under => (x.min(size.0 - w - 8.0).max(8.0), top + 4.0),
                 Some(r) => ((r.x0 * zoom).min(size.0 - w).max(0.0), (r.y1 * zoom + top + 4.0).clamp(top, size.1 - ui::NOTE)),
                 // The label makes way for the mouse by going to the other side of the window.
@@ -2629,7 +2650,7 @@ impl Browser {
         // A background tab doesn't move the picture, so only the visible one wakes us. What moves already is drawn when the screen
         // asks for a frame, and an alarm for "now" would only spin until then.
         let moves = self.page().filter(|p| p.ready() && !self.covered).and_then(Page::moves_in).filter(|d| !d.is_zero()).map(|d| now + d);
-        [sleep, refresh, scripts, moves, (self.flooded || self.is_behind()).then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.pinched, self.spare_until()].into_iter().flatten().min()
+        [sleep, refresh, scripts, moves, (self.flooded || self.is_behind()).then_some(now), self.next_blink(now), self.store.wake_at(), self.saving.map(|s| s.0), self.rest, self.tip.0, self.sign.as_ref().map(|s| s.0), self.pinched, self.spare_until()].into_iter().flatten().min()
     }
 
     fn next_blink(&self, now: Instant) -> Option<Instant> {
@@ -2677,6 +2698,10 @@ impl Browser {
         if self.rest.is_some_and(|r| r <= now) {
             self.rested();
         }
+        if self.sign.as_ref().is_some_and(|s| s.0 <= now) {
+            self.sign = None;
+            self.refresh_status();
+        }
         if self.tip.0.is_some_and(|t| t <= now) {
             self.tip = (None, true);
             self.refresh_status();
@@ -2689,8 +2714,8 @@ impl Browser {
                 self.remember(i);
                 self.load(i);
             } else {
-                let from = t.page.as_ref().map(|p| p.url.clone());
-                self.open_in(i, Request { from, ..url.into() }, true);
+                let (from, refer) = (t.page.as_ref().map(|p| p.url.clone()), t.page.as_ref().map(|p| p.refer).unwrap_or_default());
+                self.open_in(i, Request { from, refer, ..url.into() }, true);
             }
         }
         let n = (now - self.typed).as_millis() / BLINK.as_millis();

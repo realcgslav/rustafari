@@ -175,6 +175,25 @@ pub fn site(url: &str) -> Option<String> {
     }
 }
 
+/// The end of a name of a server that is too long for `room` pixels. The end says whose it is, and anybody can put a known name
+/// at the beginning of theirs. Letters count as wide as they get, so the end itself never falls off.
+pub fn tail(host: &str, room: f32) -> String {
+    let wide = |c: char| match c {
+        'i' | 'j' | 'l' | '.' | ':' | '-' => 5.0,
+        'm' | 'w' => 12.0,
+        _ => 8.5,
+    };
+    if host.chars().map(wide).sum::<f32>() <= room {
+        return host.to_owned();
+    }
+    let mut left = room - 12.0;
+    let from = host.char_indices().rev().take_while(|c| {
+        left -= wide(c.1);
+        left >= 0.0
+    }).last().map_or(host.len(), |c| c.0);
+    format!("…{}", &host[from..])
+}
+
 /// Whether anyone on the way can read what this page sends.
 fn open(url: &str) -> bool {
     Url::parse(url).is_some_and(|u| u.scheme == "http" && !local(&u.host))
@@ -236,7 +255,8 @@ fn current(t: &Tab, l: &Look) -> String {
     }
     // The site first, and after it what the page is about, or that the way to it is open to others. A scrap of a title tells nothing.
     let room = |s: &str| apart.is_none() && width - 72.0 - 7.0 * s.chars().count() as f32 > 56.0;
-    let name = match site(l.url) {
+    let fits = |s: String| tail(&s, width - 72.0);
+    let name = match site(l.url).map(fits) {
         Some(s) if open(l.url) => format!("{}<span class=dim>Not secure</span>", escape(&s)),
         Some(s) if t.title != l.url && room(&s) => format!("{}<span class=dim>{}</span>", escape(&s), escape(t.title)),
         Some(s) => escape(&s),
@@ -571,7 +591,7 @@ pub fn question(host: &str, text: &str, q: &Question, again: bool) -> String {
         #text {{ margin: 6px 0 16px; line-height: 20px; max-height: 45vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere }} #query {{ display: block; box-sizing: border-box; width: 100%; margin-bottom: 16px }}
         #foot {{ display: flex; gap: 8px; justify-content: flex-end }} #enough {{ margin: 0 auto 0 -12px; color: var(--dim) }}
         </style><body><div id=all><div id=who>{}</div><div id=text>{}</div>{field}<div id=foot>{}{}<button class=plain id=ok>{}</button></div></div>",
-        if host.is_empty() { "This page".into() } else { escape(host) },
+        if host.is_empty() { "This page".into() } else { escape(&tail(host, 370.0)) },
         escape(text),
         button(again, "<button id=enough>Stop asking</button>"),
         match q {
@@ -719,6 +739,14 @@ pub fn search(text: &str, engine: &str) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_shows_its_end() {
+        assert_eq!(tail("example.com", 120.0), "example.com");
+        assert!(tail("accounts.known-bank.example.session.evil.example", 150.0).ends_with(".evil.example"));
+        assert!(tail(&("known-bank-example-".repeat(9) + "evil.example"), 150.0).ends_with("evil.example"));
+        assert!(tail(&("w".repeat(60) + ".example"), 150.0).ends_with("ww.example"));
+    }
 
     #[test]
     fn typed_text() {

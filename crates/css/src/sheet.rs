@@ -1,7 +1,7 @@
 //! Arkusz stylów. Struktura reguł powstaje od razu, a ich ciała dopiero przy pierwszym trafieniu.
 
 use crate::{
-    lexer::{Lexer, Token, within},
+    lexer::{DEEP, Lexer, Token, within},
     selector::{self, Selector},
     style::{self, Context, Style},
     values::{Cur, Units},
@@ -192,8 +192,18 @@ fn sound(value: &str) -> bool {
         return true;
     }
     let mut l = Lexer::new(value);
+    // The brackets that are open here: how each one ends, and whether it is of a `var()`.
+    let mut open: Vec<(u8, bool)> = Vec::new();
     while let Some(t) = l.next() {
-        if !matches!(&t, Token::Function(f) if f.eq_ignore_ascii_case("var")) {
+        let var = matches!(&t, Token::Function(f) if f.eq_ignore_ascii_case("var"));
+        match t {
+            Token::Open(b) => open.push((if b == b'(' { b')' } else { b + 2 }, false)),
+            Token::Function(_) if !var => open.push((b')', false)),
+            Token::Close(b) if open.last().is_some_and(|o| o.0 == b) => _ = open.pop(),
+            Token::Delim('!') | Token::Semi if open.last().is_some_and(|o| o.1) => return false,
+            _ => {}
+        }
+        if !var {
             continue;
         }
         l.skip_ws();
@@ -201,17 +211,10 @@ fn sound(value: &str) -> bool {
             return false;
         }
         l.skip_ws();
-        if !matches!(l.next(), Some(Token::Comma | Token::Close(b')')) | None) {
-            return false;
-        }
-        let mut inner = l.clone();
-        loop {
-            match inner.next() {
-                Some(Token::Open(_) | Token::Function(_)) => { inner.skip_block(); }
-                Some(Token::Delim('!') | Token::Semi) => return false,
-                Some(Token::Close(_)) | None => break,
-                Some(_) => {}
-            }
+        match l.next() {
+            Some(Token::Comma) => open.push((b')', true)),
+            Some(Token::Close(b')')) | None => {}
+            _ => return false,
         }
     }
     true
@@ -348,6 +351,8 @@ impl Sheet {
             Some(p) => format!("{}.{name}", self.layers[p as usize]),
             None => name.to_owned(),
         };
+        // The order of layers needs all the names around each one, so their depth has a limit like that of brackets.
+        let full = full.match_indices('.').nth(DEEP).map_or(&*full, |(i, _)| &full[..i]);
         if let Some(i) = self.layers.iter().position(|l| **l == *full) {
             return i as u32;
         }

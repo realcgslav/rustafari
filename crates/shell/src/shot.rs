@@ -2,7 +2,6 @@
 
 use crate::ui;
 use rf_engine::{Act, Frame, Glyphs, Loader, Page, Request};
-use rf_net::Url;
 use rf_text::Fonts;
 use std::time::{Duration, Instant};
 
@@ -18,10 +17,10 @@ pub fn run(a: &[String]) {
     let fonts = Fonts::system();
     let mut page: Option<Page> = None;
     // A page may send us elsewhere at once: through `refresh` or from a script.
-    let mut next: Option<(Request, Option<Url>)> = Some((url.into(), None));
+    let mut next: Option<Request> = Some(url.into());
     for turn in 1..10 {
-        let Some((request, from)) = next.take() else { break };
-        let url = request.url.clone();
+        let Some(request) = next.take() else { break };
+        let (url, from, refer) = (request.url.clone(), request.from.clone(), request.refer);
         loader.open(turn, request);
         page = loop {
             match loader.events.recv_timeout(Duration::from_secs(25)) {
@@ -31,7 +30,7 @@ pub fn run(a: &[String]) {
             }
         };
         let Some(p) = &mut page else { break };
-        p.join_tab(1, 1, from.as_ref());
+        p.join_tab(1, 1, from.as_ref(), refer);
         p.ratio = scale;
         p.run((w, h), &fonts, &loader);
         let here = p.url.clone();
@@ -39,7 +38,7 @@ pub fn run(a: &[String]) {
             Act::Go { request, tab: false, .. } => Some(Request { from: Some(here.clone()), ..request }),
             _ => None,
         });
-        next = by_script.or_else(|| p.refresh.take().filter(|r| r.0 == 0.0).map(|r| r.1.into())).map(|r| (r, Some(here)));
+        next = by_script.or_else(|| p.refresh.take().filter(|r| r.0 == 0.0).map(|r| Request { from: Some(here), refer: p.refer, ..r.1.into() }));
     }
     let Some(mut page) = page else { return eprintln!("the page doesn't answer") };
     page.update((w, h), &fonts, None);

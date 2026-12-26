@@ -1,7 +1,10 @@
 //! Regular expressions: the parser, compilation to bytecode and matching with backtracking on its own stack.
 //!
-//! Rust recursion comes only with nested groups and has a constant limit. Matching counts its steps: a pattern with an
-//! exponential cost ends with an error, not with a hang.
+//! Rust recursion comes only with nested groups and has a constant limit. Matching counts its steps. When there are many,
+//! it starts to remember from where it has failed, and most patterns with an exponential cost become linear or quadratic.
+//! The rest end with an error, not with a hang.
+//! (Davis, Servant, Lee: Using Selective Memoization to Defeat Regular Expression Denial of Service, IEEE S&P 2021.
+//! Barriere, Pit-Claudel: Linear Matching of JavaScript Regexes, PLDI 2024, on what makes the empty turns of loops differ.)
 
 use crate::string::{JsStr, View, push_code_point};
 use crate::unicode::{self, Ranges};
@@ -1309,6 +1312,15 @@ impl Compiler {
             self.p.ops[head as usize] = split(head + 1, self.at());
             return;
         }
+        // The same with at least one turn needs no counting either.
+        if min == 1 && max == NONE && n.consumes() {
+            let head = self.at();
+            self.p.ops.extend(reset);
+            self.emit(n);
+            let end = self.at();
+            self.p.ops.push(split(head, end + 1));
+            return;
+        }
         let r = self.p.nregs as u16;
         self.p.nregs += 2;
         let k = self.p.loops.len() as u16;
@@ -1393,12 +1405,42 @@ pub enum Stop {
 /// The total limit of steps of one call, around a second.
 const MAX_STEPS: u64 = 300_000_000;
 const POLL: u32 = 1 << 16;
+/// After so many steps the matching remembers its failures. Ordinary patterns never get there and pay nothing.
+const DEAR: u64 = 1 << 20;
+/// The most memory for that, in bits: 32 MB.
+const MAX_MEMO: usize = 1 << 28;
+
+/// The choices already made and the places in the text where they were made. The same choice in the same place can only
+/// fail again.
+struct Memo {
+    /// The number of the choice for each operation, or `NONE`.
+    points: Vec<u32>,
+    seen: Vec<u64>,
+    /// How many places the text has.
+    places: usize,
+}
+impl Memo {
+    /// Counts first, with one test for every choice.
+    fn is_new(&mut self, pc: usize, pos: usize) -> bool {
+        let point = self.points[pc];
+        if point == NONE {
+            return true;
+        }
+        let i = point as usize * self.places + pos;
+        let bit = 1 << (i % 64);
+        let new = self.seen[i / 64] & bit == 0;
+        self.seen[i / 64] |= bit;
+        new
+    }
+}
 /// The limit of the stack of backtracking: 64 MB.
 const MAX_BT: usize = 4 << 20;
 
 /// Working memory, kept between matches.
 #[derive(Default)]
 pub struct Room {
+    /// Remember failures from the first step, for tests.
+    eager: bool,
     regs: Vec<u32>,
     bt: Vec<Bt>,
 }
@@ -1421,6 +1463,32 @@ impl Program {
             View::L(b) => self.search(b, start, room, poll),
             View::W(u) => self.search(u, start, room, poll),
         }
+    }
+    /// The memory of failures for a text of this length, when it can be told that the past of a choice doesn't matter:
+    /// not with references to groups, not inside of counted loops, which know where their turn began, and not inside of
+    /// lookarounds, where a choice may have succeeded.
+    fn memo(&self, len: usize) -> Option<Memo> {
+        let mut points = vec![0; self.ops.len()];
+        for (i, op) in self.ops.iter().enumerate() {
+            match *op {
+                Op::Back { .. } => return None,
+                Op::Look { next, .. } => points[i..next as usize].fill(NONE),
+                Op::LoopHead { k, .. } => {
+                    let l = self.loops[k as usize];
+                    points[i + usize::from(l.max == NONE)..l.exit as usize].fill(NONE);
+                }
+                Op::Split { .. } => {}
+                _ => points[i] = NONE,
+            }
+        }
+        let mut n = 0;
+        for p in points.iter_mut().filter(|p| **p != NONE) {
+            *p = n;
+            n += 1;
+        }
+        let places = len + 1;
+        let bits = places.checked_mul(n as usize).filter(|b| (1..=MAX_MEMO).contains(b))?;
+        Some(Memo { points, seen: vec![0; bits.div_ceil(64)], places })
     }
     fn may_start<T: Input>(&self, s: T, at: usize) -> bool {
         self.first.as_ref().is_none_or(|f| at < s.len() && f.has(s.at(at)))
@@ -1451,6 +1519,7 @@ impl Program {
             bt: &mut room.bt,
             fuel: POLL,
             total: 0,
+            memo: if room.eager { self.memo(s.len()) } else { None },
             poll,
         };
         let mut at = start;
@@ -1516,6 +1585,7 @@ struct Matcher<'a, T> {
     bt: &'a mut Vec<Bt>,
     fuel: u32,
     total: u64,
+    memo: Option<Memo>,
     poll: &'a mut dyn FnMut() -> bool,
 }
 impl<T: Input> Matcher<'_, T> {
@@ -1525,6 +1595,9 @@ impl<T: Input> Matcher<'_, T> {
         self.total += POLL as u64;
         if self.total > MAX_STEPS || self.bt.len() > MAX_BT {
             return Err(Stop::TooComplex);
+        }
+        if self.total == DEAR {
+            self.memo = self.p.memo(self.s.len());
         }
         if (self.poll)() { Err(Stop::Interrupted) } else { Ok(()) }
     }
@@ -1657,6 +1730,7 @@ impl<T: Input> Matcher<'_, T> {
                     }
                     _ => false,
                 },
+                Op::Split { .. } if self.memo.as_mut().is_some_and(|m| !m.is_new(pc - 1, pos)) => false,
                 Op::Split { a, b } => {
                     // The next character often decides at once, and then there is nothing to come back to.
                     let next = self.fwd(pos).map(|x| x.0);
@@ -1693,7 +1767,8 @@ impl<T: Input> Matcher<'_, T> {
                 Op::LoopHead { r, k } => {
                     let l = p.loops[k as usize];
                     let n = self.regs[r as usize];
-                    if n >= l.min {
+                    let known = n >= l.min && self.memo.as_mut().is_some_and(|m| !m.is_new(pc - 1, pos));
+                    if n >= l.min && !known {
                         if n >= l.max {
                             pc = l.exit as usize;
                         } else {
@@ -1702,7 +1777,7 @@ impl<T: Input> Matcher<'_, T> {
                             pc = a as usize;
                         }
                     }
-                    true
+                    !known
                 }
                 Op::LoopEnter { r } => {
                     self.set_reg(r + 1, pos as u32);
@@ -1839,5 +1914,76 @@ impl<T: Input> Matcher<'_, T> {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `short` gives up at the first poll.
+    fn exec(pat: &str, s: &str, eager: bool, short: bool) -> Result<Option<Caps>, Stop> {
+        let p = compile(View::L(pat.as_bytes()), 0).unwrap();
+        p.exec(View::L(s.as_bytes()), 0, &mut Room { eager, ..Room::default() }, &mut || short)
+    }
+
+    /// Patterns known for stopping servers and browsers.
+    #[test]
+    fn dear_patterns_get_an_answer() {
+        let a = "a".repeat(600);
+        for (pat, s) in [
+            ("^(a+)+$", a.clone() + "!"),
+            ("(a|a)*b", a.clone()),
+            ("(a|aa)+$", a.clone() + "!"),
+            ("^(a*)*$", a.clone() + "!"),
+            ("(?:a?)*?b", a.clone()),
+            (r"^(\w+\s?)*$", "word ".repeat(120) + "!"),
+            (r"^([a-z0-9]+[-.]?)+@x$", a.clone()),
+            ("(.*)*x", a.clone()),
+        ] {
+            assert_eq!(exec(pat, &s, false, false), Ok(None), "{pat}");
+        }
+        assert_eq!(exec("(?:(a+)+b|(a+)c)", &(a.clone() + "c"), false, false), Ok(Some(vec![0, 601, NONE, NONE, 0, 600])));
+    }
+
+    /// Remembering failures never changes an answer.
+    #[test]
+    fn the_same_answers_with_and_without_memory() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut roll = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        fn pattern(roll: &mut impl FnMut(u64) -> u64, depth: u32) -> String {
+            let mut out = String::new();
+            for _ in 0..1 + roll(3) {
+                let atom = match roll(if depth == 0 { 4 } else { 12 }) {
+                    0..=2 => ["a", "b", "[ab]"][roll(3) as usize].to_owned(),
+                    3 => [".", "^", "$", r"\b"][roll(4) as usize].to_owned(),
+                    4..=6 => format!("({})", pattern(roll, depth - 1)),
+                    7 | 8 => format!("(?:{}|{})", pattern(roll, depth - 1), pattern(roll, depth - 1)),
+                    9 => format!("(?:|{})", pattern(roll, depth - 1)),
+                    10 => format!("(?:{}{})", ["(?=", "(?!", "(?<=", "(?<!"][roll(4) as usize], pattern(roll, depth - 1) + ")"),
+                    _ => format!("({}){}", pattern(roll, depth - 1), if roll(4) == 0 { r"\1" } else { "" }),
+                };
+                out += &atom;
+                if !matches!(&*atom, "^" | "$" | r"\b") && !atom.ends_with(r"\1") {
+                    out += ["", "", "*", "+", "?", "*?", "+?", "??", "{2}", "{1,3}", "{2,}"][roll(11) as usize];
+                }
+            }
+            out
+        }
+        let mut found = 0;
+        for _ in 0..60_000 {
+            let pat = pattern(&mut roll, 3);
+            let s: String = (0..roll(9)).map(|_| ['a', 'b', 'a', ' '][roll(4) as usize]).collect();
+            // Some of these are too dear without the memory. There is nothing to compare then.
+            let Ok(plain) = exec(&pat, &s, false, true) else { continue };
+            found += u32::from(plain.is_some());
+            assert_eq!(exec(&pat, &s, true, true), Ok(plain), "/{pat}/ on {s:?}");
+        }
+        assert!(found > 10_000, "{found}");
     }
 }

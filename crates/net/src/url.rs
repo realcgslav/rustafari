@@ -106,10 +106,7 @@ impl Url {
             Some((h, p)) if !p.contains(']') => (h, if p.is_empty() { None } else { Some(p.parse().ok()?) }),
             _ => (authority, None),
         };
-        url.host = host.to_ascii_lowercase();
-        if url.is_http() && (url.host.is_empty() || !url.host.is_ascii() || url.host.contains(|c: char| c.is_ascii_whitespace() || c.is_ascii_control())) {
-            return None;
-        }
+        url.host = if url.is_http() { crate::host(host)? } else { host.to_ascii_lowercase() };
         url.port = port.filter(|&p| p != if url.scheme == "https" { 443 } else { 80 });
         url.path = normalize(&encode(&if path.starts_with('/') { path.to_owned() } else { format!("/{path}") }));
         Some(url)
@@ -120,6 +117,10 @@ impl Url {
         let s = s.trim_matches(|c| c <= ' ');
         if let Some(u) = Url::parse(s) {
             return Some(u);
+        }
+        // With a server that can't exist the address is wrong, not a path on this one.
+        if s.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+            return None;
         }
         if let Some(f) = s.strip_prefix('#') {
             return Some(Url { fragment: Some(encode(f)), ..self.clone() });
@@ -164,6 +165,23 @@ mod tests {
             assert_eq!(base.join(rel).unwrap().to_string(), want, "{rel}");
         }
         assert_eq!(Url::parse("https://bank.pl@evil.com/").unwrap().host, "evil.com");
+        // One server has one name, however a page writes it.
+        for (written, name) in [
+            ("bücher.example", "xn--bcher-kva.example"),
+            ("ПРИМЕР.example", "xn--e1afmkfd.example"),
+            ("例え。example", "xn--r8jz45g.example"),
+            ("аpple.example", "xn--pple-43d.example"),
+            ("ex%61mple.org", "example.org"),
+            ("2130706433", "127.0.0.1"),
+            ("0x7f.1", "127.0.0.1"),
+            ("[0:0::1]", "[::1]"),
+            ("9gag.com", "9gag.com"),
+        ] {
+            assert_eq!(base.join(&format!("https://{written}/x")).unwrap().to_string(), format!("https://{name}/x"));
+        }
+        for wrong in ["https://a%2Fb/", "https://a<b/", "https://1.2.3.400/", "http://%zz/", "https://[::1/"] {
+            assert_eq!(base.join(wrong), None, "{wrong}");
+        }
         assert!(Url::parse("https:///").is_none());
         assert!(Url::parse("https://a b/").is_none());
     }

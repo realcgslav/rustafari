@@ -183,6 +183,8 @@ pub struct Box {
     pub(crate) free: bool,
     /// Neither depends on counters and quotes from before the element nor changes them further on.
     pub(crate) alone: bool,
+    /// The element or something inside it is divided into columns.
+    pub(crate) striped: bool,
     /// Pushed by `clear` below a float, so its margins don't join those above.
     pub(crate) cleared: bool,
     /// The last pass gave the content its place on the page. It leaves out what `line-clamp` cuts off.
@@ -228,6 +230,7 @@ impl Box {
             leaks: false,
             free: false,
             alone: false,
+            striped: false,
             cleared: false,
             placed: false,
         }
@@ -482,6 +485,11 @@ pub struct Builder<'a> {
     fence: usize,
     /// Głębokość bieżącego elementu, od której zależy zasięg liczników.
     level: usize,
+    /// In how many elements the current one lies.
+    deep: usize,
+    /// In how many elements with columns the current one lies, and whether there are any in what was built of it.
+    strips: usize,
+    striped: bool,
     /// How many elements were begun. Tells whether a counter was started inside the current one.
     elements: usize,
     /// The earliest element whose counter was read or changed inside the current one, and by its own `count`.
@@ -507,6 +515,14 @@ pub struct Builder<'a> {
     rest: Option<(&'a mut Tree, Rest<'a>)>,
     behind: bool,
 }
+
+/// An element inside of so many others has no boxes. The layout and the painting go into the tree by calling themselves, so a page
+/// that a script builds deep enough would end the stack. The HTML parser doesn't go deeper than 512.
+const DEEPEST: usize = 640;
+
+/// Columns inside of so many others are not divided. Every container tries out several heights and lays out all inside it for each,
+/// so the time doubles with every level.
+const STRIPS: usize = 4;
 
 /// `Rest` is called every so many elements.
 const BREATH: usize = if cfg!(debug_assertions) { 1 } else { 32 };
@@ -598,6 +614,7 @@ pub(crate) fn rebuild(tree: &mut Tree, ask: &mut crate::Ask, changes: &Changes, 
     let item = tree.boxes[was].item;
     let mut b = Builder::over(tree, ask.doc, ask.cascade, ask.state, ask.natural, Some(kept));
     b.item = item;
+    b.deep = b.doc.flat_ancestors(n).count();
     let mut out = Vec::new();
     b.child(n, parent, &mut out);
     let made = b.made();
@@ -615,6 +632,13 @@ pub(crate) fn with_display(style: &Rc<Style>, display: Display) -> Rc<Style> {
     if style.display == display { style.clone() } else { Rc::new(Style { display, ..(**style).clone() }) }
 }
 
+fn undivided(style: &Style) -> Rc<Style> {
+    let mut s = style.clone();
+    let r = Rc::make_mut(&mut s.rare);
+    (r.column_count, r.column_width, r.column_height) = (None, None, None);
+    Rc::new(s)
+}
+
 /// What a builder leaves for the tree.
 type Made = (Vec<Box>, HashMap<Id, Vec<(Rc<str>, i32)>>, Odd, Leads, bool, bool, HashSet<NodeId>);
 
@@ -628,7 +652,7 @@ impl<'a> Builder<'a> {
     /// Takes the boxes out of the tree and builds behind them.
     fn over(tree: &mut Tree, doc: &'a Document, cascade: &'a mut Cascade, state: &'a State, natural: NaturalOf<'a>, kept: Option<Kept<'a>>) -> Self {
         let (boxes, counts) = (std::mem::take(&mut tree.boxes), std::mem::take(&mut tree.counts));
-        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
+        Builder { doc, cascade, state, natural, boxes, counts, leads: HashMap::new(), vertical: false, annotated: kept.is_some() && tree.annotated, boxless: std::mem::take(&mut tree.boxless), quotes: 0, counters: Vec::new(), fence: 0, level: 0, deep: 0, strips: 0, striped: false, elements: 0, touched: usize::MAX, counted: usize::MAX, split: Vec::new(), markers: Vec::new(), numbers: None, item: false, odd: tree.odd, grafts: kept.is_some(), kept, most: usize::MAX, rest: None, behind: true }
     }
 
     fn made(self) -> Made {
@@ -795,13 +819,27 @@ impl Builder<'_> {
         let (touched, counted) = (std::mem::replace(&mut self.touched, usize::MAX), std::mem::replace(&mut self.counted, usize::MAX));
         if let Some(id) = self.graft(n, &style) {
             self.count(Some(n), &style);
+            self.striped |= self.boxes[id].striped;
             for (name, v) in self.counts.get(&id).into_iter().flatten() {
                 self.counters.iter_mut().rfind(|c| c.name == *name).into_iter().for_each(|c| c.value = *v);
             }
             out.push(id);
         } else {
             let (first, own) = (out.len(), self.elements);
-            self.element(n, style, out);
+            if self.deep < DEEPEST {
+                let (columns, outer) = (style.multicol(), std::mem::take(&mut self.striped));
+                let style = if columns && self.strips >= STRIPS { undivided(&style) } else { style };
+                self.deep += 1;
+                self.strips += columns as usize;
+                self.element(n, style, out);
+                self.strips -= columns as usize;
+                self.deep -= 1;
+                self.striped |= columns;
+                out[first..].iter().for_each(|&id| self.boxes[id].striped = self.striped);
+                self.striped |= outer;
+            } else {
+                self.boxless.insert(n);
+            }
             if let [id] = out[first..]
                 && self.boxes[id].node == Some(n)
                 && self.touched >= own
@@ -824,7 +862,7 @@ impl Builder<'_> {
         let b = &self.boxes[id];
         // Text next to lines, parts of tables and what the layout itself changes are cheap to build again.
         let whole = matches!(b.kind, Kind::Block | Kind::Lines | Kind::Flex | Kind::Grid | Kind::Table | Kind::Replaced | Kind::Cell { .. }) && matches!(b.widget, Widget::None | Widget::Button | Widget::Fieldset | Widget::Legend);
-        if !whole || !b.alone || b.opened || b.captioned || b.item != self.item || style.display == Display::None {
+        if !whole || !b.alone || b.opened || b.captioned || b.item != self.item || b.striped && self.strips > 0 || style.display == Display::None {
             return None;
         }
         let style = self.fitted(n, style.clone());

@@ -502,7 +502,8 @@
       } else if (open !== undefined) {
         if (at === doc && doc.documentElement) throw new SyntaxError('Extra content at the end of the document');
         const list = [...attrs.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((a) => [a[1], plain(a[2] ?? a[3])]);
-        const ns = Object.create(spaces.at(-1));
+        // Only an element that names a space gets a list of its own, or looking one up would cost more with every level.
+        const ns = list.some(([k]) => k.startsWith('xmlns')) ? Object.create(spaces.at(-1)) : spaces.at(-1);
         for (const [k, v] of list) if (k === 'xmlns') ns[''] = v; else if (k.startsWith('xmlns:')) ns[k.slice(6)] = v;
         const space = (n, d) => { const i = n.indexOf(':'); if (i < 0) return d; const p = n.slice(0, i); if (!(p in ns)) throw new SyntaxError(`Namespace prefix ${p} on ${n} is not defined`); return ns[p]; };
         const el = doc.createElementNS(space(open, ns[''] || null), open);

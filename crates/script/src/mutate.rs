@@ -453,7 +453,9 @@ fn check(d: &Document, parent: NodeId, node: NodeId, before: Option<NodeId>, rep
     if !matches!(d.data(parent), NodeData::Document | NodeData::Fragment | NodeData::Element { .. }) {
         return hierarchy("This node type does not support this method.");
     }
-    if std::iter::successors(Some(parent), |&n| d.parent(n).or_else(|| d.host(n)).or_else(|| d.template_of(n))).any(|n| n == node) {
+    // Only what has something inside can hold the parent. The way to the top is long in a deep tree.
+    let holds = d.first_child(node).is_some() || d.shadow(node).is_some() || d.contents(node).is_some();
+    if node == parent || holds && std::iter::successors(Some(parent), |&n| d.parent(n).or_else(|| d.host(n)).or_else(|| d.template_of(n))).any(|n| n == node) {
         return hierarchy("The new child element contains the parent.");
     }
     if before.or(replaced).is_some_and(|b| d.parent(b) != Some(parent)) {

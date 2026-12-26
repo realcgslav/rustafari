@@ -1190,7 +1190,7 @@ impl Cascade {
         }
         if !custom.is_empty() {
             let (mut shared, mut own) = (Vec::new(), Vec::new());
-            let mut search = Search { here: Reader { cascade: self, here }, own: &custom, parent, units, late: false, path: Vec::new(), cyclic: Vec::new() };
+            let mut search = Search { here: Reader { cascade: self, here }, own: &custom, parent, units, late: false, path: Vec::new(), cyclic: Vec::new(), known: FastMap::default(), size: 0 };
             for name in custom.keys() {
                 let value = search.resolve(name);
                 let name = &**name;
@@ -1581,23 +1581,43 @@ struct Search<'a> {
     path: Vec<String>,
     /// Zmienne odwołujące się do siebie nawzajem. Nie ratuje ich nawet wartość zapasowa.
     cyclic: Vec<String>,
+    /// What has been found already. Sixty variables that each use the next one twice would be looked for 2^60 times.
+    known: FastMap<String, Option<Rc<str>>>,
+    /// The length of all the values put together from others.
+    size: usize,
 }
+
+/// How long the values of the variables of one element may be together, if they are put together from others.
+const TOTAL: usize = 16 << 20;
 
 impl Search<'_> {
     fn resolve(&mut self, name: &str) -> Option<Rc<str>> {
         let Some(raw) = self.own.get(name) else { return self.parent.vars.get(name).cloned() };
+        if let Some(known) = self.known.get(name) {
+            return known.clone();
+        }
+        let value = self.find(name, raw);
+        // A name on the way to itself has no answer yet.
+        if !self.path.iter().any(|p| p == name) {
+            self.known.insert(name.to_owned(), value.clone());
+        }
+        value
+    }
+
+    fn find(&mut self, name: &str, raw: &str) -> Option<Rc<str>> {
         if let Some(i) = self.path.iter().position(|p| p == name) {
             self.cyclic.extend_from_slice(&self.path[i..]);
             return None;
         }
         let value: Option<Rc<str>> = if !sheet::has_var(raw) {
-            Some((*raw).into())
-        } else if self.path.len() > 100 {
+            Some(raw.into())
+        } else if self.path.len() > 100 || self.size > TOTAL {
             return None;
         } else {
             self.path.push(name.to_owned());
             let value = { let here = self.here; substitute(raw, &here, &mut |n| self.resolve(n), 0) };
             self.path.pop();
+            self.size += value.as_ref().map_or(0, String::len);
             value.filter(|_| !self.cyclic.iter().any(|c| c == name)).map(|v| v.trim().into())
         };
         let c = self.here.cascade;
@@ -1744,7 +1764,8 @@ pub fn defined(sheets: &[Rc<Sheet>], kind: Kind, viewport: (f32, f32)) -> Vec<(&
 
 fn layer_ranks(sheets: &[Rc<Sheet>]) -> Vec<Vec<u32>> {
     let sorted = layer_names(sheets);
-    let rank = |n: String| sorted.iter().position(|s| *s == n).unwrap() as u32;
+    let ranks: FastMap<&str, u32> = sorted.iter().zip(0..).map(|(n, i)| (&**n, i)).collect();
+    let rank = |n: String| ranks[&*n];
     sheets.iter().map(|s| s.layers.iter().map(|l| rank(layer_name(s, l))).collect()).collect()
 }
 
@@ -1755,28 +1776,21 @@ fn layer_name(s: &Rc<Sheet>, layer: &str) -> String {
 
 /// All layers of the sheets, from the weakest.
 fn layer_names(sheets: &[Rc<Sheet>]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
+    let mut names: FastMap<String, usize> = FastMap::default();
     for s in sheets {
         for l in &s.layers {
             let l = layer_name(s, l);
             for (i, _) in l.match_indices('.').chain([(l.len(), "")]) {
-                if !names.iter().any(|n| *n == l[..i]) {
-                    names.push(l[..i].to_owned());
+                let next = names.len();
+                if !names.contains_key(&l[..i]) {
+                    names.insert(l[..i].to_owned(), next);
                 }
             }
         }
     }
-    let key = |n: &str| -> Vec<usize> {
-        let mut k: Vec<usize> = n
-            .match_indices('.')
-            .chain([(n.len(), "")])
-            .map(|(i, _)| names.iter().position(|m| *m == n[..i]).unwrap())
-            .collect();
-        k.push(usize::MAX);
-        k
-    };
-    let mut sorted = names.clone();
-    sorted.sort_by_key(|n| key(n));
+    let key = |n: &String| -> Vec<usize> { n.match_indices('.').chain([(n.len(), "")]).map(|(i, _)| names[&n[..i]]).chain([usize::MAX]).collect() };
+    let mut sorted: Vec<String> = names.keys().cloned().collect();
+    sorted.sort_by_cached_key(key);
     sorted
 }
 

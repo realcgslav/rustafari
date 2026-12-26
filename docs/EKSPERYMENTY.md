@@ -3737,6 +3737,53 @@ Every meeting of two edges has a first and a last moment, because a sticky box c
 
 WPT `scroll-animations`: 29 of 34 pictures (0 before) and 980 of 1059 assertions. What is missing: names of timelines kept apart between a shadow tree and the page, scrollers that scroll one way only and are passed over by the other axis, `ident()`, sums as `CSSMathSum`, and shorthands put together again in `style.cssText`.
 
+## 145. What a hostile page could do, part one: other sites and the line
+
+A review of our own code from the side of a page that means harm. Every fault below was found by reading, has a test, and is closed.
+
+**Between sites**
+
+- *A secure page took scripts over an open line.* Nothing stopped `http:` parts of an `https:` page, so anybody on the way could put a script into it. All its parts and frames now go to HTTPS. Other browsers refuse such scripts and move only pictures. One rule is as safe and mends more pages.
+- *A frame of another site could send the reader away.* `top.location` worked at any moment. Now the frame has to be touched first, or be of the same site, or have `allow-top-navigation`.
+- *A frame could act with the reader's login.* A foreign frame that moved itself to our server counted as a followed link, and cookies with `SameSite=Lax` went along. Now only those with `SameSite=None` do.
+- *A page saved on the disk could read other files* through a canvas, `cssRules` or a JSON module. It still shows them, but gets nothing from them.
+- *A picture could run as a script*, and `X-Content-Type-Options: nosniff` was ignored. A sheet from another server has to be called a sheet, or a private page could be read in pieces as CSS.
+- `Referrer-Policy`, in the header, in `<meta>`, on links and in `fetch`. It can only hide more than we do ourselves: `unsafe-url` counts as the usual policy.
+
+**The line**
+
+- `Strict-Transport-Security`. The rule lives among the cookies, under a path that no address can have, so it got the match of domains, the file and the merging of several windows for nothing. Only a page opened by the reader may set it, and third parties don't use it, because hosts that are or aren't in the list can carry a number that names the reader.
+- Two different `Content-Length` end the answer, and a connection with bytes left over is not used again. Before, the rest passed for the answer to the next request.
+- WebSocket: a length close to 2^64 after a first fragment got past the limit; pongs piled up for a server that sends pings and doesn't read; thousands of tiny frames in one read were each paid for with a copy of the rest.
+
+**Names of servers.** The network and the scripts read them in two ways. `http://2130706433/` was this computer for one and a stranger for the other, and a link to `bücher.example` led to a path on the page's own server. Now one function does it for both. Addresses always show Punycode, so letters of another alphabet can't pose as a known name.
+
+**Regular expressions.** A dear pattern ended with an error after 300 million steps. Now, after the first million, the matching remembers which choices have failed at which place, and doesn't try them again. That is right only when the past of a choice doesn't matter, so not with references to groups, inside of counted loops or inside of lookarounds. `^(a+)+$` on 3,000 letters gets its answer instead of an error. 60,000 random patterns give the same answers with the memory and without. Sources: Davis, Servant and Lee, *Using Selective Memoization to Defeat Regular Expression Denial of Service* (IEEE S&P 2021); Barrière and Pit-Claudel, *Linear Matching of JavaScript Regexes* (PLDI 2024).
+
+**Looked at and found sound:** HTTP/2 against floods and broken frames, HPACK, limits of unpacked data, CORS, names of downloads, files of the profile (rights, saving in one move, a lock between windows).
+
+**What a page can nest, part two.** Section 126 left more ways to end or hang the whole program, each a few lines long. A screenshot of the page, program start included, stopped after 30 s:
+
+| Page | Before | Now |
+|---|---:|---:|
+| 50,000 elements put into one another by a script | stack overflow, the program ends | 0.4 s |
+| `:has(` 50,000 times | over 30 s | 2.2 s |
+| `columns: 2` in 100 levels: every container tries several heights, and lays out all inside it for each | over 30 s | 0.6 s |
+| 60 variables, each `var(--next, var(--next))`, and the last one missing | over 30 s | 1.8 s |
+| 60 variables, each using the next one three times | 8.9 s | 0.3 s |
+| `var(--a,` 50,000 times | over 30 s | 0.5 s |
+| One tag with 100,000 attributes: each name was compared with all before it | over 30 s | 3.8 s |
+
+- An element inside of more than 640 others has no boxes. The HTML parser stops at 512, so only scripts and XHTML get that far. Firefox has a limit of the same kind (`MAX_REFLOW_DEPTH`). The deepest page allowed needs 2 to 4 MB of stack in 26 kinds of boxes, and a little over 4 in one; the window has 8. The linker is told to give as much on Windows too, where the default is 1 (not tried there).
+- Columns inside of four other columns aren't divided. This is less than other browsers do.
+- The value of a variable is remembered while the others are looked for, and all values of one element that are put together from others may have 16 MB.
+
+**The window**
+
+- A page could make the history of its tab grow for ever with `pushState`, and push everybody else out of the 10,000 places of the browser's history. A tab keeps 50 steps, as in Chrome, and one server gets at most a quarter of the places.
+- The name of a server too long for the tab or for a question lost its end, which is the part that tells whose it is. Now it loses its beginning.
+- A page that takes the whole screen could draw a browser with any address on it. It is named there for 4 seconds, and can't take that away.
+
 ## Do zbadania
 
 - Układ częściowy: wysokość w procentach w rozciągniętym elemencie siatki (`dynamic-grid-flex-abspos.html`) i SVG o zerowej wysokości wczytany do `<img>`.

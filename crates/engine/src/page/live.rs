@@ -3,7 +3,7 @@
 //! Na czas zadania skryptu cała strona leży w swojej komórce ([`Stage`]), więc skrypt widzi ją taką, jaka jest, a układ
 //! liczy się dopiero wtedy, gdy ktoś o niego zapyta po zmianie.
 
-use super::{Page, frames::referrer};
+use super::Page;
 use crate::{
     form,
     input::Act,
@@ -14,7 +14,7 @@ use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{R
 use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
 use rf_layout::{Frag, Id, Kind, Tree};
-use rf_net::{Credentials, Request, Url};
+use rf_net::{Credentials, Refer, Request, Url};
 use rf_render::{List, Matrix, Picture, Surface, css_transform};
 use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Order, Reply, Runtime, Socket, Travel, enter_window, forget_tab, window_moved, window_name};
 use rf_text::Fonts;
@@ -67,7 +67,7 @@ pub(super) struct Live {
     /// Ostatnie działanie użytkownika i to, czy odnośnik otworzyć w nowej karcie.
     gesture: Option<Instant>,
     /// Whether there has been one at any time.
-    acted: bool,
+    pub(super) acted: bool,
     pub(super) apart: bool,
     /// Pole z fokusem i jego wartość z chwili, gdy fokus dostało.
     before: Option<(NodeId, String)>,
@@ -166,7 +166,7 @@ impl Page {
     }
 
     /// Miejsce strony w przeglądarce: numer karty, długość historii i adres, z którego tu przyszliśmy.
-    pub fn join_tab(&mut self, tab: u64, past: usize, from: Option<&Url>) {
+    pub fn join_tab(&mut self, tab: u64, past: usize, from: Option<&Url>, refer: Refer) {
         if let Some(n) = self.nest() {
             n.tab.set((tab, past as u32));
         }
@@ -175,7 +175,7 @@ impl Page {
         }
         enter_window(tab, &self.url, &self.origin(), self.alone, self.runtime().as_ref());
         if let (Some(l), Some(f)) = (&mut self.live, from) {
-            l.referrer = referrer(f, &self.url);
+            l.referrer = refer.text(f, &self.url).unwrap_or_default();
         }
     }
 
@@ -626,7 +626,7 @@ impl Page {
     /// Pages load sheets through `rel=preload` with an `onload` that turns it into a sheet, so we report them at once.
     /// Files from links in the HTML are already on their way. Those that a script added start here.
     fn preloads(&mut self) {
-        let (doc, base, sender, within) = (&self.doc, self.base().clone(), self.sender(), self.within());
+        let (doc, base, sender, within, refer) = (&self.doc, self.base().clone(), self.sender(), self.within(), self.refer);
         let mut wanted = Vec::new();
         let Some(l) = self.live.as_mut() else { return };
         let parsed = l.run.as_ref().is_some_and(|r| !r.is_parsing());
@@ -639,7 +639,7 @@ impl Page {
                     && let Some((_, Some((href, (cors, credentials), rank, dest)))) = lookahead::link(|a| doc.attr(n, a))
                     && let Some(url) = base.join(href.trim()).filter(Url::is_http)
                 {
-                    wanted.push(Request { cors, credentials, rank, dest, awaited: rank == rf_net::Rank::Now, within: within.clone(), ..Request::part(url, &sender) });
+                    wanted.push(Request { cors, credentials, rank, dest, awaited: rank == rf_net::Rank::Now, within: within.clone(), refer, ..Request::part(url, &sender) });
                 }
             }
         }
@@ -1107,7 +1107,7 @@ impl Host for Stage {
     }
     fn net(&self, worker: &Url) -> Option<Arc<dyn Net>> {
         let p = &self.0;
-        Some(p.live.as_ref()?.loader.net(&p.sender(), &p.within(), worker))
+        Some(p.live.as_ref()?.loader.net(&p.sender(), &p.within(), p.refer, worker))
     }
     fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
         self.0.live.as_ref().map_or_else(|| Arc::new(|| {}) as _, |l| l.loader.waker(self.0.id))
@@ -1245,6 +1245,9 @@ impl Host for Stage {
     }
     fn base(&self) -> &Url {
         self.0.base()
+    }
+    fn refer(&self) -> Refer {
+        self.0.refer
     }
     fn referrer(&self) -> String {
         self.live().referrer.clone()
@@ -1634,7 +1637,7 @@ impl Host for Stage {
         let of = |j: &mut Job| matches!(j, Job::Sheet { url: u, .. } | Job::Image(u, _) | Job::Font(u, _) if u.to_string() == url);
         let jobs: Vec<Job> = l.blobs.extract_if(.., of).collect();
         for j in jobs {
-            loader.push(p.id, &p.sender(), &p.within(), Job::Given(Box::new(j), content.clone()));
+            loader.push(p.id, &p.sender(), &p.within(), p.refer, Job::Given(Box::new(j), content.clone()));
         }
     }
     fn selected_text(&mut self) -> Option<String> {
@@ -1717,7 +1720,7 @@ impl Host for Stage {
         if here && url.fragment.is_some() && bare(&url) == bare(&self.0.url) {
             return Some(url);
         }
-        self.leave(url.into(), target.as_deref(), apart, false);
+        self.leave(self.0.follows(link, url), target.as_deref(), apart, false);
         None
     }
     fn save(&mut self, link: NodeId, kind: String, data: Vec<u8>) {
@@ -1739,7 +1742,7 @@ impl Host for Stage {
         }
         let loader = l.loader.clone();
         let (id, urgent, flow) = (f.id, f.urgent, f.flow.clone());
-        p.push(&loader, Job::Fetch { id, request: f.request(&p.sender(), p.within()), urgent, flow });
+        p.push(&loader, Job::Fetch { id, request: f.request(&p.sender(), p.within(), p.refer), urgent, flow });
     }
     fn abort(&mut self, id: u64) {
         let page = self.0.id;
@@ -1783,7 +1786,8 @@ impl Host for Stage {
                     return;
                 }
                 let (target, apart) = (target.map(str::to_owned), self.live().apart);
-                return self.leave(request, target.as_deref(), apart, false);
+                let refer = p.follows(form, request.url.clone()).refer;
+                return self.leave(Request { refer, ..request }, target.as_deref(), apart, false);
             }
             Travel::Pick(n) => {
                 // Okienko też wymaga działania użytkownika, żeby strona nie wyskakiwała z nim sama.
@@ -1794,7 +1798,7 @@ impl Host for Stage {
             }
             Travel::Copy(text) => Act::Copy(text),
             Travel::Window(id, order) => {
-                let to = |p: &Page, url: Url| Request { from: Some(p.sender()), ..url.into() };
+                let to = |p: &Page, url: Url| Request { from: Some(p.sender()), refer: p.refer, ..url.into() };
                 let order = match order {
                     // Like any tab, it takes an action of the user.
                     Order::Open(url) if self.0.may_open() && self.live_mut().gesture.take().is_some_and(|t| t.elapsed() <= GESTURE) => Order::Open(Request { activated: true, ..to(&self.0, url) }),
@@ -1806,12 +1810,13 @@ impl Host for Stage {
                 };
                 Act::Window(id, order)
             }
-            Travel::Open(url) => {
+            Travel::Open(url, silent) => {
                 // Kartę otwiera tylko niedawne działanie użytkownika, a każde najwyżej jedną.
                 if self.live_mut().gesture.take().is_none_or(|t| t.elapsed() > GESTURE) {
                     return;
                 }
-                return self.leave(Request { activated: true, ..url.into() }, None, true, false);
+                let refer = if silent { Refer::Nothing } else { Refer::default() };
+                return self.leave(Request { activated: true, refer, ..url.into() }, None, true, false);
             }
         };
         self.live_mut().acts.push(act);

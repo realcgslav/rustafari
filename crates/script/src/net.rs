@@ -9,7 +9,7 @@ use crate::{
     world::{R, World, arg_opt, arg_text, world},
 };
 use rf_js::{Args, Value, Vm};
-use rf_net::{Credentials, News, REFUSED, Redirects, Response, Url, is_simple, listed};
+use rf_net::{Credentials, News, REFUSED, Refer, Redirects, Response, Url, is_simple, listed};
 use std::{
     cell::Cell,
     sync::{
@@ -127,7 +127,7 @@ pub(crate) fn blob(vm: &mut Vm, url: &Url) -> Option<Response> {
 }
 
 fn get(vm: &Vm, url: Url, dest: &'static str, (cors, credentials): (bool, Credentials), urgent: bool) -> Fetch {
-    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, own: false, dest, credentials, asks: false, redirects: Redirects::Follow, urgent, flow: None }
+    Fetch { id: world(vm).new_id(), url, method: "GET".into(), headers: vec![], body: vec![], cors, own: false, dest, credentials, asks: false, redirects: Redirects::Follow, refer: Refer::default(), urgent, flow: None }
 }
 
 /// Skrypt z atrybutu `src`. `consent` is what its attribute `crossorigin` means.
@@ -213,7 +213,7 @@ fn forbidden(name: &str) -> bool {
 const EXPOSED: &[&str] = &["cache-control", "content-language", "content-length", "content-type", "expires", "last-modified", "pragma"];
 
 /// `$.fetch(function, address, method, headers, content, mode, whether the content may come in parts, credentials,
-/// what to do with redirects, whether the script is going to stop for it in $.wait)`. The function gets
+/// what to do with redirects, whether the script is going to stop for it in $.wait, the policy for `Referer`)`. The function gets
 /// `(error, whether asking again makes no sense)` albo `(null, status, adres, nagłówki, bufor, rodzaj, numer dla $.pull)`.
 pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
     let call = a.at(vm, 0);
@@ -257,13 +257,14 @@ pub(crate) fn fetch(vm: &mut Vm, a: Args) -> R {
         Some("error") => Redirects::Never,
         _ => Redirects::Follow,
     };
+    let refer = arg_opt(vm, &a, 10)?.and_then(|p| Refer::read(&p)).unwrap_or_default();
     if blind && cross && !is_simple(&method, &headers) {
         return refuse(vm, "The request is not allowed in \"no-cors\" mode.");
     }
     // What the browser asks for by itself in `EventSource` needs no permission in advance.
     let asks = !blind && mode != "events";
     let tap = flow.clone().map(Tap);
-    let f = Fetch { id, url: u, method, headers, body, cors: !blind, own: mode == "same-origin", dest: "empty", credentials, asks, redirects, urgent: false, flow };
+    let f = Fetch { id, url: u, method, headers, body, cors: !blind, own: mode == "same-origin", dest: "empty", credentials, asks, redirects, refer, urgent: false, flow };
     let who = Waiting::Js { call, blind, strict: credentials == Credentials::Include, tap };
     if sync && w.worker.get().is_none() {
         let agent = w.agent.upgrade().expect("the engine runs");

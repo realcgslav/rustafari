@@ -12,6 +12,7 @@ use crate::{
     date,
     h2::{Again, Connection},
     login::Logins,
+    metadata::Refer,
     site::{same_site, site},
     trace,
 };
@@ -70,6 +71,7 @@ pub struct Request {
     pub own: bool,
     /// What the answer is for, in the words of `Sec-Fetch-Dest`.
     pub dest: &'static str,
+    pub refer: Refer,
     /// Whether an action of the reader started this navigation.
     pub activated: bool,
     /// The parser stands still until it comes, so a server that says nothing gets less time.
@@ -103,6 +105,9 @@ impl Mark {
     pub fn is_on(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
+    pub fn raise(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl PartialEq for Mark {
@@ -125,7 +130,7 @@ pub enum Rank {
 
 impl From<Url> for Request {
     fn from(url: Url) -> Self {
-        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, own: false, dest: "document", activated: false, awaited: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, abroad: false, lost: false, foreign: Mark::default(), reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
+        Request { url, method: "GET".into(), headers: vec![], body: Body::default(), from: None, navigation: true, cors: false, own: false, dest: "document", refer: Refer::default(), activated: false, awaited: false, credentials: Credentials::default(), asks: false, redirects: Redirects::default(), strayed: false, abroad: false, lost: false, foreign: Mark::default(), reload: false, rank: Rank::default(), ahead: false, within: Arc::default() }
     }
 }
 
@@ -188,7 +193,16 @@ impl Request {
         self.askers().next().unwrap_or(&self.url)
     }
 
-    /// Czy wolno wysłać i przyjąć ciasteczka. Ciasteczka stron trzecich są zablokowane.
+    /// A page that came over a secure connection takes nothing over an open one, where anybody on the way could read the
+    /// request or put a script into the answer. Other browsers refuse such scripts and move only pictures to HTTPS. One rule
+    /// for everything is as safe, and mends more pages.
+    fn stay_secure(&mut self) {
+        if self.url.scheme == "http" && !trusted(&self.url) && self.askers().any(|u| u.scheme == "https") {
+            self.url.scheme = "https".into();
+        }
+    }
+
+    /// Whether cookies may be sent and taken. Those of third parties are blocked.
     fn access(&self) -> Option<Access> {
         if !self.is_personal() {
             return None;
@@ -199,6 +213,8 @@ impl Request {
         match &self.from {
             Some(f) if !same_site(f, &self.url) => match self.navigation {
                 false => None,
+                // The reader hasn't gone anywhere: some frame of another site sends itself or its neighbour to this address.
+                true if !self.within.is_empty() => Some(Access::CrossFrame),
                 true if self.reads() => Some(Access::CrossLink),
                 true => Some(Access::CrossPost),
             },
@@ -225,6 +241,35 @@ pub struct Response {
 impl Response {
     pub fn header(&self, name: &str) -> Option<&str> {
         find(&self.headers, name)
+    }
+
+    /// The type of the content without its parameters.
+    pub fn kind(&self) -> String {
+        self.header("content-type").unwrap_or_default().split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
+    }
+
+    /// Whether the server calls the content a script.
+    pub fn is_script(&self) -> bool {
+        self.kind().split_once('/').is_some_and(|(a, b)| matches!(a, "text" | "application") && (b.starts_with("javascript") || matches!(b, "x-javascript" | "ecmascript" | "x-ecmascript" | "jscript" | "livescript")))
+    }
+
+    /// Whether the server forbids to take the content for anything but what it says.
+    fn is_strict(&self) -> bool {
+        self.header("x-content-type-options").is_some_and(|o| o.split(',').next().unwrap_or_default().trim().eq_ignore_ascii_case("nosniff"))
+    }
+
+    /// Whether the content may run as a script. Many servers give scripts a wrong type, but a picture or a table that somebody
+    /// sent to a server must not become one.
+    pub fn may_run(&self) -> bool {
+        let kind = self.kind();
+        !(kind == "text/csv" || ["image/", "audio/", "video/"].iter().any(|k| kind.starts_with(k)) || self.is_strict() && !self.is_script())
+    }
+
+    /// Whether the content may be a sheet of the page at `page`. Read as one, a private page of another server would give parts of
+    /// its text away.
+    pub fn may_style(&self, page: &Url) -> bool {
+        let kind = self.kind();
+        !self.url.is_http() || kind == "text/css" || !self.is_strict() && (kind.is_empty() || self.url.origin() == page.origin())
     }
 }
 
@@ -436,9 +481,19 @@ impl Client {
         let _ = self.clearer.set(Box::new(f));
     }
 
+    /// Moves the request to HTTPS when the page or the server wants nothing else. Third parties have no say as servers, or they
+    /// could read a sign that they left for themselves in the names of hosts.
+    fn secure(&self, req: &mut Request) {
+        req.stay_secure();
+        if req.url.scheme == "http" && !trusted(&req.url) && req.access().is_some() && self.jar().open().is_secure_only(&req.url, date::now()) {
+            req.url.scheme = "https".into();
+        }
+    }
+
     /// Fetches into the cache something the page is about to ask for. What the server doesn't let us keep stays only
     /// for a moment and for one use.
-    pub fn prefetch(&self, req: Request, cancel: &Cancel) {
+    pub fn prefetch(&self, mut req: Request, cancel: &Cancel) {
+        self.secure(&mut req);
         self.ahead.lock().unwrap().insert(spot(&req), None);
         let r = self.send(Request { ahead: true, ..req.clone() }, cancel);
         let mut ahead = self.ahead.lock().unwrap();
@@ -492,9 +547,10 @@ impl Client {
             return Err(bad("an invalid request"));
         }
         for _ in 0..=MAX_REDIRECTS {
+            self.secure(&mut req);
             let by = req.reader();
             if req.url.is_http() && req.crosses() {
-                req.foreign.0.store(true, Ordering::Relaxed);
+                req.foreign.raise();
             }
             if let Some(by) = by.as_ref().filter(|_| req.asks) {
                 self.permit(&req, by, cancel)?;
@@ -608,14 +664,13 @@ impl Client {
         add("Accept-Language", "pl,en;q=0.8".into());
         // Brotli tylko przez HTTPS, jak w Chrome. Stare serwery pośredniczące psują nieznaną kompresję.
         add("Accept-Encoding", if req.url.scheme == "https" { "gzip, deflate, br" } else { "gzip, deflate" }.into());
-        if let Some(f) = req.from.as_ref().filter(|f| f.is_http()) {
-            // Domyślna zasada przeglądarek: pełny adres tylko dla własnego serwera, a po zejściu z HTTPS nic.
-            if !(f.scheme == "https" && req.url.scheme == "http") {
-                add("Referer", if req.crosses() { format!("{}/", f.origin()) } else { Url { fragment: None, ..f.clone() }.to_string() });
-            }
-        }
+        let told = req.from.as_ref().and_then(|f| req.refer.text(f, &req.url));
         if req.from.is_some() && (!req.reads() || req.reader().is_some()) {
-            add("Origin", req.origin());
+            // A form says no more about the page than the page allows. A server asked for its consent has to know.
+            add("Origin", if told.is_none() && !req.cors { "null".into() } else { req.origin() });
+        }
+        if let Some(t) = told {
+            add("Referer", t);
         }
         req.metadata().into_iter().for_each(|(k, v)| add(k, v.into()));
         if let Some(c) = self.cookies_for(req) {
@@ -643,14 +698,17 @@ impl Client {
                 self.cache.lock().unwrap().clear(&site(req.top()).1, &origin);
             }
         }
-        if req.access().is_some() {
+        if let Some(access) = req.access() {
             let mut jar = self.jar();
             if clears(headers, "cookies") {
                 jar.forget(&req.url);
                 self.logins.lock().unwrap().remove(&req.url.origin());
             }
             for (_, v) in headers.iter().filter(|h| h.0.eq_ignore_ascii_case("set-cookie")) {
-                jar.store(&req.url, v, false, date::now());
+                jar.receive(&req.url, v, access, date::now());
+            }
+            if req.navigation && req.within.is_empty() && let Some(v) = find(headers, "strict-transport-security") {
+                jar.secure_only(&req.url, v, date::now());
             }
         }
     }
@@ -908,10 +966,11 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share,
     };
     conn.sock.set_read_timeout(None)?;
     let get = |n: &str| find(&headers, n);
-    let length = get("content-length").and_then(|v| v.trim().parse::<u64>().ok());
+    let length = length(&headers)?;
+    let chunked = get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
     let mut left = if req.method == "HEAD" || matches!(status, 204 | 304) {
         Left::Length(0)
-    } else if get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+    } else if chunked {
         Left::Chunk(0)
     } else {
         length.map_or(Left::Close(true), Left::Length)
@@ -937,8 +996,20 @@ fn exchange(mut conn: Conn, req: &Request, headers: &Headers, share: &mut Share,
             return Err(large());
         }
     }
+    // More than was announced, or announced in two ways: the rest would pass for the answer to the next request.
+    keep &= conn.io.buffer().is_empty() && !(chunked && length.is_some());
     conn.used = Moment::now();
     Ok((Raw { status, headers, body: raw.into() }, keep.then_some(conn)))
+}
+
+/// The announced length of the content. Two different ones mean that somebody on the way has added an answer of their own.
+fn length(headers: &Headers) -> io::Result<Option<u64>> {
+    let mut all = headers.iter().filter(|h| h.0.eq_ignore_ascii_case("content-length")).flat_map(|h| h.1.split(',')).map(str::trim);
+    let first = all.next();
+    if all.any(|l| Some(l) != first) {
+        return Err(bad("the answer has two different lengths"));
+    }
+    Ok(first.filter(|l| l.bytes().all(|b| b.is_ascii_digit())).and_then(|l| l.parse().ok()))
 }
 
 /// Ile treści jeszcze przyjdzie.
@@ -1247,6 +1318,114 @@ pub(crate) mod tests {
         assert!(seen[2].contains("Cookie: a=1; b=2; c=3\r\n"));
         assert!(!seen[3].contains("Cookie") && seen[3].contains("Referer: http://inna-strona.pl/\r\n"));
         assert!(seen[4].contains("Cookie: a=1; b=2; c=3\r\n"), "zwykły odnośnik działa jak Lax");
+    }
+
+    #[test]
+    fn a_secure_page_takes_nothing_over_an_open_line() {
+        // The computer itself in a form that isn't known to be it.
+        let first = |page: &str, within: &[&str], navigation: bool| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let to = Url::parse(&format!("http://[::ffff:127.0.0.1]:{}/x.js", l.local_addr().unwrap().port())).unwrap();
+            let seen = std::thread::spawn(move || {
+                let mut b = Vec::new();
+                _ = l.accept().unwrap().0.take(3).read_to_end(&mut b);
+                b
+            });
+            let within = within.iter().map(|u| Url::parse(u).unwrap()).collect();
+            _ = Client::default().send(Request { within, navigation, ..Request::part(to, &Url::parse(page).unwrap()) }, &Cancel::default());
+            seen.join().unwrap() == b"GET"
+        };
+        assert!(first("http://a.pl/", &[], false));
+        assert!(first("https://a.pl/", &[], true), "a link may lead anywhere");
+        assert!(!first("https://a.pl/", &[], false));
+        assert!(!first("http://a.pl/", &["https://b.pl/"], false));
+        assert!(!first("https://a.pl/", &["https://a.pl/"], true), "a frame is a part of the page");
+        // This computer is as good as a secure line.
+        let mut r = Request::part(url(1, "/"), &Url::parse("https://a.pl/").unwrap());
+        r.stay_secure();
+        assert_eq!(r.url.scheme, "http");
+    }
+
+    #[test]
+    fn a_server_that_wants_only_secure_connections() {
+        let client = Client::default();
+        let at = |u: &str| Url::parse(u).unwrap();
+        let goes = |r: Request| {
+            let mut r = r;
+            client.secure(&mut r);
+            r.url.scheme
+        };
+        let rule = vec![("Strict-Transport-Security".to_owned(), "max-age=1000".to_owned())];
+        client.keep(&Request::part(at("https://a.example/x"), &at("https://a.example/")), &rule);
+        client.keep(&Request { within: [at("https://b.example/")].into(), ..at("https://a.example/").into() }, &rule);
+        assert_eq!(goes(at("http://a.example/").into()), "http", "only a page that the reader opened may ask for it");
+        client.keep(&at("https://a.example/").into(), &rule);
+        assert_eq!(goes(at("http://a.example/").into()), "https");
+        assert_eq!(goes(Request { from: Some(at("http://b.example/")), ..at("http://a.example/").into() }), "https", "a link");
+        assert_eq!(goes(Request::part(at("http://a.example/1.gif"), &at("http://b.example/"))), "http", "a third party");
+    }
+
+    #[test]
+    fn what_may_run_and_what_may_style() {
+        let own = Url::parse("https://a.example/").unwrap();
+        for (url, kind, strict, runs, styles) in [
+            ("https://a.example/x", "text/javascript; charset=utf-8", true, true, false),
+            ("https://a.example/x", "text/css", true, false, true),
+            ("https://a.example/x", "text/plain", false, true, true),
+            ("https://a.example/x", "text/plain", true, false, false),
+            ("https://a.example/x", "", true, false, false),
+            ("https://a.example/x", "image/png", false, false, true),
+            ("https://a.example/x", "Text/CSV", false, false, true),
+            ("https://b.example/x", "text/html", false, true, false),
+            ("https://b.example/x", "", false, true, true),
+            ("https://b.example/x", "text/css;charset=x", true, false, true),
+        ] {
+            let headers = [("Content-Type", kind), ("X-Content-Type-Options", if strict { " NoSniff , x" } else { "" })].iter().filter(|h| !h.1.is_empty()).map(|h| (h.0.into(), h.1.into())).collect();
+            let r = Response { url: Url::parse(url).unwrap(), status: 200, headers, body: Arc::default() };
+            assert_eq!((r.may_run(), r.may_style(&own)), (runs, styles), "{url} {kind} {strict}");
+        }
+    }
+
+    #[test]
+    fn an_answer_too_many_is_nobodys() {
+        let (extra, two) = ("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\naHTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nforged", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n");
+        for bad in [extra, two] {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            // Every connection gets one answer, and the good one comes only over the second.
+            std::thread::spawn(move || {
+                let held: Vec<_> = [bad.to_owned(), answer("200 OK", "", "good")].into_iter().map(|a| {
+                    let mut s = l.accept().unwrap().0;
+                    _ = s.read(&mut [0; 4096]);
+                    s.write_all(a.as_bytes()).unwrap();
+                    s
+                }).collect();
+                std::thread::sleep(Duration::from_secs(9));
+                drop(held);
+            });
+            let client = Client::default();
+            let get = |p: &str| client.send(Request { awaited: true, ..url(port, p).into() }, &Cancel::default()).unwrap().body.to_vec();
+            assert_eq!((get("/1"), get("/2")), (b"a".to_vec(), b"good".to_vec()));
+        }
+        for (lengths, want) in [(&["5"][..], Ok(Some(5))), (&["5", "5"], Ok(Some(5))), (&["5, 5"], Ok(Some(5))), (&["5", "6"], Err(())), (&["5,6"], Err(())), (&["+5"], Ok(None)), (&["x"], Ok(None)), (&[], Ok(None))] {
+            let headers = lengths.iter().map(|l| ("Content-Length".into(), l.to_string())).collect();
+            assert_eq!(length(&headers).map_err(drop), want, "{lengths:?}");
+        }
+    }
+
+    #[test]
+    fn a_frame_of_another_site_acts_without_cookies() {
+        let ok = || answer("200 OK", "Set-Cookie: session=forged\r\n", "");
+        let (port, server) = serve(vec![ok(), ok(), ok()]);
+        let (client, own, evil) = (Client::default(), url(port, "/"), Url::parse("https://evil.example/").unwrap());
+        client.set_cookie(&own, "session=1; SameSite=Lax");
+        let from = |f: &Url, within: &[Url]| Request { from: Some(f.clone()), within: within.into(), ..url(port, "/pay").into() };
+        for r in [from(&evil, std::slice::from_ref(&own)), from(&own, std::slice::from_ref(&own)), from(&evil, &[])] {
+            client.send(r, &Cancel::default()).unwrap();
+        }
+        let seen = server.join().unwrap();
+        assert!(!seen[0].contains("Cookie"), "{}", seen[0]);
+        assert!(seen[1].contains("Cookie: session=1\r\n") && seen[2].contains("Cookie: session=forged\r\n"));
     }
 
     #[test]
