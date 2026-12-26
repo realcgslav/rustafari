@@ -41,6 +41,10 @@ pub(crate) enum Code {
     /// Never run: the bits belong to the operation before.
     Data,
     Unreachable,
+    /// Goes back to the loop. See `probe.rs`.
+    Yield,
+    /// Stops and says how deep the stack is.
+    Mark,
     /// Jumps to the operation `c`.
     Br,
     /// Takes the jump number `a` (a register) of the `c` + 1 that follow, the last one for all greater numbers.
@@ -270,6 +274,15 @@ pub(crate) enum Code {
     Atomic,
     /// Operations on 128 bits. `x` is the number that the standard gives them. See `simd.rs`.
     Simd,
+}
+
+impl Code {
+    /// Whether the last field is the place of an operation of the same function.
+    pub fn is_jump(self) -> bool {
+        use Code::*;
+        let c = self as u16;
+        [(Br, Br), (BrEq32, BrGtUI64), (BrEqF32, BrNotLeF64)].iter().any(|r| (r.0 as u16..=r.1 as u16).contains(&c))
+    }
 }
 
 /// Numbers of the operations of [`Code::Slow`]. Two words with 32 bits each follow.

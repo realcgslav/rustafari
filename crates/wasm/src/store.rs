@@ -15,10 +15,12 @@ use std::sync::Arc;
 pub(crate) struct Slab<T> {
     pub items: Vec<T>,
     free: Vec<u32>,
+    /// Which places are taken.
+    used: Vec<bool>,
 }
 impl<T> Default for Slab<T> {
     fn default() -> Self {
-        Slab { items: Vec::new(), free: Vec::new() }
+        Slab { items: Vec::new(), free: Vec::new(), used: Vec::new() }
     }
 }
 impl<T> Slab<T> {
@@ -26,11 +28,28 @@ impl<T> Slab<T> {
         match self.free.pop() {
             Some(i) => {
                 self.items[i as usize] = v;
+                self.used[i as usize] = true;
                 i
             }
             None => {
                 self.items.push(v);
+                self.used.push(true);
                 self.items.len() as u32 - 1
+            }
+        }
+    }
+}
+impl<T> Slab<T> {
+    fn has(&self, i: u32) -> bool {
+        self.used.get(i as usize) == Some(&true)
+    }
+    /// Frees what isn't marked. `end` turns it into something that takes no memory.
+    fn sweep(&mut self, marks: &[bool], mut end: impl FnMut(&mut T)) {
+        for (i, v) in self.items.iter_mut().enumerate() {
+            if self.used[i] && marks.get(i) != Some(&true) {
+                end(v);
+                self.used[i] = false;
+                self.free.push(i as u32);
             }
         }
     }
@@ -105,6 +124,49 @@ pub enum Extern {
     Memory(u32),
     Global(u32),
     Tag(u32),
+}
+
+/// Something in a store that lives as long as somebody needs it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Thing {
+    Instance(u32),
+    Table(u32),
+    Memory(u32),
+    Global(u32),
+    Tag(u32),
+    Exn(u32),
+}
+/// What is needed, as far as it is known. The embedder adds what it needs, and [`Store::trace`] what follows from that.
+#[derive(Default)]
+pub struct Marks {
+    marked: [Vec<bool>; 6],
+    todo: Vec<Thing>,
+}
+impl Marks {
+    fn place(t: Thing) -> (usize, usize) {
+        match t {
+            Thing::Instance(i) => (0, i as usize),
+            Thing::Table(i) => (1, i as usize),
+            Thing::Memory(i) => (2, i as usize),
+            Thing::Global(i) => (3, i as usize),
+            Thing::Tag(i) => (4, i as usize),
+            Thing::Exn(i) => (5, i as usize),
+        }
+    }
+    pub fn has(&self, t: Thing) -> bool {
+        let (kind, i) = Marks::place(t);
+        self.marked[kind].get(i) == Some(&true)
+    }
+    pub fn add(&mut self, t: Thing) {
+        let (kind, i) = Marks::place(t);
+        let list = &mut self.marked[kind];
+        if i >= list.len() {
+            list.resize(i + 1, false);
+        }
+        if !std::mem::replace(&mut list[i], true) {
+            self.todo.push(t);
+        }
+    }
 }
 
 /// An import that doesn't fit: which one, and why.
@@ -371,6 +433,86 @@ impl Store {
         (e.tag, &e.values)
     }
 
+    // ----- what is still needed -----
+
+    /// Marks what a reference to a function or an exception needs. Other numbers may look like one by accident, so it is
+    /// checked first. `false`: this is neither.
+    pub fn trace_ref(&self, r: u64, marks: &mut Marks) -> bool {
+        match r & 0xFFFF << 48 {
+            FUNC if self.instances.has(func_of(r).0) => marks.add(Thing::Instance(func_of(r).0)),
+            EXN if self.exns.has(r as u32) => marks.add(Thing::Exn(r as u32)),
+            FUNC | EXN => {}
+            _ => return false,
+        }
+        true
+    }
+    /// Marks what the calls going on need. `see` gets every number in their registers, dead ones too.
+    pub fn trace_calls(&self, marks: &mut Marks, see: &mut dyn FnMut(u64)) {
+        self.trace().for_each(|(i, _)| marks.add(Thing::Instance(i)));
+        for &v in self.stack.iter().take(self.top as usize) {
+            if !self.trace_ref(v, marks) {
+                see(v);
+            }
+        }
+    }
+    /// Marks everything that marked things need. `see` gets the values of the embedder in them: what it gave as
+    /// functions and as references.
+    pub fn trace_marked(&self, marks: &mut Marks, see: &mut dyn FnMut(u64)) {
+        while let Some(t) = marks.todo.pop() {
+            match t {
+                Thing::Instance(i) => {
+                    let i = self.inst(i);
+                    for f in &i.funcs {
+                        match *f {
+                            Function::Wasm(r) => marks.add(Thing::Instance(func_of(r).0)),
+                            Function::Host(h) => see(h),
+                        }
+                    }
+                    i.tables.iter().for_each(|&t| marks.add(Thing::Table(t)));
+                    i.memory.iter().for_each(|&m| marks.add(Thing::Memory(m)));
+                    i.globals.iter().for_each(|&g| marks.add(Thing::Global(g)));
+                    i.tags.iter().for_each(|&t| marks.add(Thing::Tag(t)));
+                }
+                Thing::Table(t) => {
+                    for &v in &self.tables[t].items {
+                        if !self.trace_ref(v, marks) {
+                            see(v);
+                        }
+                    }
+                }
+                Thing::Global(g) => {
+                    let g = &self.globals[g];
+                    if g.ty.ty.is_ref() && !self.trace_ref(g.value[0], marks) {
+                        see(g.value[0]);
+                    }
+                }
+                Thing::Exn(e) => {
+                    let e = &self.exns[e];
+                    marks.add(Thing::Tag(e.tag));
+                    // Its types say which are references, but numbers do no harm.
+                    for &v in &e.values {
+                        if !self.trace_ref(v, marks) {
+                            see(v);
+                        }
+                    }
+                }
+                Thing::Memory(_) | Thing::Tag(_) => {}
+            }
+        }
+    }
+    /// Frees everything that isn't marked.
+    pub fn sweep(&mut self, marks: &Marks) {
+        let m = &marks.marked;
+        let mut freed = 0;
+        self.instances.sweep(&m[0], |i| *i = None);
+        self.tables.sweep(&m[1], |t| freed += std::mem::take(&mut t.items).len() * 8);
+        self.memories.sweep(&m[2], |t| freed += std::mem::take(t).pages as usize * PAGE);
+        self.globals.sweep(&m[3], |_| {});
+        self.tags.sweep(&m[4], |_| {});
+        self.exns.sweep(&m[5], |e| e.values = Box::default());
+        self.used -= freed;
+    }
+
     // ----- instances -----
 
     /// Makes an instance. The start function, if there is one, is up to the caller: see [`Store::start`].
@@ -607,37 +749,42 @@ impl Store {
         self.enter(func, at);
         Ok(None)
     }
+    /// Runs functions of one instance until something else has to be done.
+    pub(crate) fn step(&mut self, fuel: &mut i32) -> Exit {
+        let inst = self.instances[self.at.inst].as_deref().expect("a living instance");
+        let mem = match inst.memory {
+            Some(m) => &mut self.memories[m].data[..],
+            None => &mut [],
+        };
+        let table = inst.tables.first().map_or(&[][..], |&t| &self.tables[t].items);
+        let stack = Cell::from_mut(&mut self.stack[..]).as_slice_of_cells();
+        let mut c = Context::new(self.at, *fuel, self.depth, stack, &mut self.frames, &inst.module, inst, table, &mut self.globals.items);
+        let exit = c.run(mem);
+        (self.at, *fuel, self.depth) = (c.at, c.fuel, c.depth);
+        exit
+    }
     /// Runs until something is needed from outside. `fuel` is the number of jumps and calls until the next pause.
     pub fn resume(&mut self, mut fuel: i32) -> Outcome {
         loop {
             if self.at.inst == NOBODY {
                 return Outcome::Done;
             }
-            let inst = self.instances[self.at.inst].as_deref().expect("a living instance");
-            let mem = match inst.memory {
-                Some(m) => &mut self.memories[m].data[..],
-                None => &mut [],
-            };
-            let table = inst.tables.first().map_or(&[][..], |&t| &self.tables[t].items);
-            let stack = Cell::from_mut(&mut self.stack[..]).as_slice_of_cells();
-            let mut c = Context::new(self.at, fuel, self.depth, stack, &mut self.frames, &inst.module, inst, table, &mut self.globals.items);
-            let exit = c.run(mem);
-            (self.at, fuel, self.depth) = (c.at, c.fuel, c.depth);
+            let exit = self.step(&mut fuel);
             let step = match exit {
-                Exit::Return => Ok(None),
+                Exit::Return | Exit::Mark(_) => Ok(None),
                 Exit::Fuel => {
                     let regs = self.inst(self.at.inst).module.code(self.at.func).map_or(0, |c| c.regs);
                     self.top = self.at.base + regs;
                     return Outcome::Pause;
                 }
                 // Only a call from outside leads here: an import has no code of its own.
-                Exit::Write(f) if (f as usize) < inst.module.func_imports => {
+                Exit::Write(f) if (f as usize) < self.inst(self.at.inst).module.func_imports => {
                     let (func, base) = (self.func(self.at.inst, f), self.at.base);
                     self.leave();
                     self.invoke(func, base)
                 }
                 Exit::Write(f) => {
-                    if inst.module.write_code(f) { Ok(None) } else { Err(Trap::TooLarge) }
+                    if self.inst(self.at.inst).module.write_code(f) { Ok(None) } else { Err(Trap::TooLarge) }
                 }
                 Exit::Import(a, f) => {
                     let func = self.func(self.at.inst, f);

@@ -12,6 +12,7 @@ use crate::code::{Catch, Code, FuncCode, Op, slow};
 use crate::exec::Instr;
 use crate::module::Module;
 use crate::num::atomic_size;
+use crate::probe;
 use crate::simd::{self, Kind as Field};
 use crate::types::*;
 
@@ -218,6 +219,9 @@ pub(crate) fn check(m: &Module, f: u32, room: &mut Room) -> Res<()> {
 pub(crate) fn translate(m: &Module, f: u32) -> Option<FuncCode> {
     let mut w = Walk::<true>::new(m, f, &mut Room::default());
     w.run(f).ok()?;
+    if !probe::jumps() {
+        probe::spread(&mut w.ops, &mut w.catches);
+    }
     (!w.too_big).then(|| FuncCode { ops: w.ops.iter().map(Instr::new).collect(), regs: w.highest + 2, catches: w.catches.into() })
 }
 
@@ -1620,7 +1624,7 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
             self.op(Op::new(Code::BrTable, a, 0, n));
             let table = self.here();
             for _ in &targets {
-                self.op(Op::new(Code::Br, 0, 0, 0u32));
+                self.op(Op::data(0));
             }
             let mut done: Vec<(u32, u32)> = Vec::new();
             for (k, &t) in targets.iter().enumerate() {

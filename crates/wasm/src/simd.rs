@@ -569,7 +569,6 @@ pub(crate) fn handler(n: u16) -> Handler {
     HANDLERS[n as usize]
 }
 /// How many words of data follow an operation.
-#[cfg(test)]
 pub(crate) fn words(n: u16) -> usize {
     match n {
         0x0C | 0x0D => 2,
@@ -577,7 +576,6 @@ pub(crate) fn words(n: u16) -> usize {
         _ => 0,
     }
 }
-#[cfg(test)]
 pub(crate) const ALL: std::ops::Range<u16> = 0..COUNT as u16;
 /// The arguments and the result of an operation. `None`: there is no such operation, or it isn't one of numbers only.
 pub(crate) fn shape(n: u32) -> Option<&'static Shape> {
