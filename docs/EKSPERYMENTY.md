@@ -3639,7 +3639,9 @@ Files, links, pictures and selected text can be dragged into pages, out of them,
 
 **Dark controls.** `<meta name="color-scheme">` now counts, and showed at once that a dark page had blue links on black and white fields. Links, fields, buttons, bars and the names of the system's colours have their dark variants, measured in Chromium. Side by side the two pictures differ in the drawing of dates, the arrow of lists and the corner of `<textarea>`, as in light.
 
-MEASURED
+**What it costs.** Nothing measurable. First frame of an empty window: 13.8 ms without dragging and 13.9 with it. Memory: 26.6 and 26.9 MB, with the program's own pages the same to within 20 kB. The program is 15 KB smaller, since `smithay-clipboard` and what it brought are gone. A paste of 200,000 letters into a field takes 0.1 s in both. Medians of 10 starts in turns, on one loaded computer.
+
+**A false alarm worth knowing.** The first comparison said 2 MB more. All of it was clean pages of the program's file, which the system maps from its cache in larger or smaller pieces depending on how the file got there. Two copies made at the same moment take the same. Whoever compares memory of two builds should copy both afresh first, or look at `Private_Dirty`.
 
 ## Do zbadania
 
