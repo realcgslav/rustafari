@@ -122,8 +122,10 @@ impl Shape {
     /// Zmniejsza promienie, które nie mieszczą się na wspólnej krawędzi.
     pub fn normalize(mut self) -> Shape {
         let (w, h, r) = (self.rect.w(), self.rect.h(), self.radii);
-        let k = [(w, r[0].0 + r[1].0), (w, r[3].0 + r[2].0), (h, r[0].1 + r[3].1), (h, r[1].1 + r[2].1)]
+        // `calc(infinity * 1px)` is the largest number there is, and two of them have no sum. Halves do.
+        let k = [(w, r[0].0, r[1].0), (w, r[3].0, r[2].0), (h, r[0].1, r[3].1), (h, r[1].1, r[2].1)]
             .into_iter()
+            .map(|(size, a, b)| (size / 2.0, a / 2.0 + b / 2.0))
             .map(|(size, sum)| if sum > size { size / sum } else { 1.0 })
             .fold(1.0, f32::min);
         self.radii.iter_mut().for_each(|r| *r = (r.0 * k, r.1 * k));

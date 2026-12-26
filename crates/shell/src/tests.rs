@@ -3090,7 +3090,7 @@ fn cookies_by_way_of_asking() {
                     seen.lock().unwrap().insert(path, get("Cookie: ").contains("id=7"));
                     let body = if kind.starts_with("text/html") { "<!doctype html><script></script>" } else { "" };
                     let who = get("Origin: ");
-                    _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: {who}\r\nAccess-Control-Allow-Credentials: true\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    _ = write!(s, "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: {who}\r\nAccess-Control-Allow-Credentials: true\r\nAccess-Control-Allow-Headers: content-type\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
                 });
             }
         });
@@ -3101,6 +3101,7 @@ fn cookies_by_way_of_asking() {
         format!("(() => {{ const at = (x) => '{base}/{side}-' + x, tag = (n, x, how, module) => {{ const e = document.createElement(n); if (how !== undefined) e.crossOrigin = how; if (module) e.type = 'module'; e.src = at(x); document.head.append(e); }};
             for (const c of ['omit', 'same-origin', 'include']) fetch(at(c), {{ credentials: c }});
             fetch(at('default')); fetch(at('blind'), {{ mode: 'no-cors', credentials: 'include' }});
+            navigator.sendBeacon(at('beacon'), 'a'); navigator.sendBeacon(at('beacon-json'), new Blob(['1'], {{ type: 'application/json' }}));
             for (const w of [false, true]) {{ const x = new XMLHttpRequest(); x.open('GET', at('xhr-' + w)); x.withCredentials = w; x.send(); const e = new EventSource(at('events-' + w), {{ withCredentials: w }}); e.onerror = () => e.close(); }}
             tag('script', 'script'); tag('script', 'script-anonymous', 'anonymous'); tag('script', 'script-use', 'use-credentials');
             tag('script', 'module', undefined, true); tag('script', 'module-use', 'use-credentials', true);
@@ -3111,8 +3112,9 @@ fn cookies_by_way_of_asking() {
     run(&mut d, &format!("js {}", ask(&own, "own")));
     run(&mut d, &format!("js {}", ask(&far, "far")));
     for _ in 0..400 {
-        // The page, its icon and 20 on each side.
-        if seen.lock().unwrap().len() > 41 {
+        // The page, its icon and 22 on each side. The JSON is asked about first, without a cookie.
+        let seen = seen.lock().unwrap().clone();
+        if seen.len() > 45 && seen["/far-beacon-json"] {
             break;
         }
         run(&mut d, "js 0");
@@ -3121,7 +3123,7 @@ fn cookies_by_way_of_asking() {
     let seen = seen.lock().unwrap();
     let with = |side: &str, sent: bool| seen.iter().filter(|(p, s)| **s == sent && p.starts_with(side)).map(|(p, _)| &p[side.len()..]).collect::<Vec<_>>().join(" ");
     assert_eq!(with("/own-", false), "omit worker-omit");
-    assert_eq!(with("/far-", true), "blind events-true img img-use include module-use script script-use worker-include xhr-true");
+    assert_eq!(with("/far-", true), "beacon beacon-json blind events-true img img-use include module-use script script-use worker-include xhr-true");
     assert_eq!(with("/far-", false), "default events-false img-anonymous module omit same-origin script-anonymous worker-omit worker-same-origin xhr-false");
 }
 

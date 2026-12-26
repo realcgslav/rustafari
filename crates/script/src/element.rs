@@ -598,6 +598,7 @@ fn set_html(vm: &mut Vm, a: Args) -> R {
     set_inner_html(vm, a)
 }
 
+pub(crate) const SHADOW_METHODS: &[Method] = &[("setHTMLUnsafe", 1, set_html), ("getHTML", 0, get_html)];
 pub(crate) const INNER: &[Attr] = &[("innerHTML", inner_html, Some(set_inner_html))];
 
 fn outer_html(vm: &mut Vm, a: Args) -> R {

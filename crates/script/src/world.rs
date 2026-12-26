@@ -65,6 +65,8 @@ pub(crate) struct Keys {
     pub length: PropKey,
     pub handle_event: PropKey,
     pub prototype: PropKey,
+    /// Fields of a `MutationRecord`, see [`crate::mutate::RECORD`].
+    pub record: [PropKey; 9],
 }
 
 /// Zachowania obiektów gospodarza. Wspólne dla wszystkich obiektów rodzaju.
@@ -126,6 +128,8 @@ pub struct World {
     pub(crate) worker: OnceCell<Inside>,
     /// Workers started here, by the numbers of their ports.
     pub(crate) workers: RefCell<HashMap<u32, Outside>>,
+    /// Shared workers that run at least as long as this page.
+    pub(crate) shared: RefCell<Vec<Arc<Outside>>>,
     /// Addresses of scripts from other servers that the page may not read. Their errors say nothing.
     pub(crate) muted: RefCell<HashSet<String>>,
     /// Obiekt JS każdego węzła, który go ma. Numer węzła jest indeksem.
@@ -226,6 +230,7 @@ impl World {
             length: vm.key("length"),
             handle_event: vm.key("handleEvent"),
             prototype: vm.key("prototype"),
+            record: crate::mutate::RECORD.map(|n| crate::window::attribute(vm, n)),
         };
         World {
             host,
@@ -242,6 +247,7 @@ impl World {
             inbox: OnceCell::new(),
             worker: OnceCell::new(),
             workers: RefCell::default(),
+            shared: RefCell::default(),
             muted: RefCell::default(),
             wrappers: RefCell::default(),
             ifaces: RefCell::default(),
@@ -447,7 +453,8 @@ impl Embedder for World {
         if let Some(agent) = self.agent.upgrade() {
             agent.ports.borrow().values().filter(|p| std::ptr::eq(p.world.as_ptr(), self) && messages::expects(&agent, p)).for_each(|p| m.obj(p.object));
         }
-        self.awaited.borrow().iter().chain(self.made.borrow().iter()).for_each(|&k| m.key(k));
+        // The other `keys` live anyway: as names of the engine or as pinned symbols.
+        self.awaited.borrow().iter().chain(self.made.borrow().iter()).chain([&self.keys.handle_event]).for_each(|&k| m.key(k));
 
         // Objects of the nodes of one tree live together: from each of them a script can get to the others.
         let wrappers = self.wrappers.borrow();

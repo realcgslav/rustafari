@@ -67,15 +67,6 @@ struct Condition {
     parent: Option<u32>,
 }
 
-/// Zmienna zarejestrowana przez `@property`.
-#[derive(PartialEq)]
-pub struct Property {
-    pub name: Box<str>,
-    pub inherits: bool,
-    pub syntax: Rc<str>,
-    pub initial: Option<Rc<str>>,
-}
-
 pub struct Sheet {
     src: String,
     /// Czy były już reguły, po których `@import` nie działa.
@@ -86,7 +77,6 @@ pub struct Sheet {
     pub layers: Vec<Box<str>>,
     /// Adres i nagłówki bloków, w których ma się znaleźć importowany arkusz.
     pub imports: Vec<(String, String)>,
-    pub properties: Vec<Property>,
     definitions: Vec<Definition>,
 }
 
@@ -101,6 +91,7 @@ pub enum Kind {
     CounterStyle,
     Keyframes,
     PositionTry,
+    Property,
 }
 
 struct Definition {
@@ -230,7 +221,7 @@ impl Sheet {
     pub fn parse(src: String) -> Sheet {
         assert!(src.len() <= u32::MAX as usize, "arkusz większy niż 4 GB");
         let mut sheet =
-            Sheet { src: String::new(), begun: false, rules: vec![], conditions: vec![], layers: vec![], imports: vec![], properties: vec![], definitions: vec![] };
+            Sheet { src: String::new(), begun: false, rules: vec![], conditions: vec![], layers: vec![], imports: vec![], definitions: vec![] };
         sheet.block(&src, 0..src.len(), &Scope::default());
         sheet.src = src;
         sheet.rules.shrink_to_fit();
@@ -386,12 +377,6 @@ impl Sheet {
                     under(self, Test::Scope(root.clone(), limit), body, Scope { parent: None, root: Some(root), ..scope.clone() });
                 }
             }
-            ("property", Some(body)) if head.starts_with("--") => {
-                let text = &src[body];
-                let decls = declarations(text, 0);
-                let get = |n: &str| decls.iter().find(|d| d.name.of(text).eq_ignore_ascii_case(n)).map(|d| d.value.of(text));
-                self.properties.push(Property { name: head.into(), inherits: get("inherits") == Some("true"), syntax: get("syntax").unwrap_or_default().into(), initial: get("initial-value").map(Into::into) });
-            }
             ("supports", Some(body)) if supports(head) => self.block(src, body, scope),
             ("layer", Some(body)) => {
                 let anonymous = format!("\0{}", self.layers.len());
@@ -438,6 +423,7 @@ impl Sheet {
                     "counter-style" => Kind::CounterStyle,
                     "keyframes" | "-webkit-keyframes" => Kind::Keyframes,
                     "position-try" => Kind::PositionTry,
+                    "property" => Kind::Property,
                     _ => return,
                 };
                 self.definitions.push(Definition { kind, mark: mix(mark, &src[body.clone()]), head: Span::new(prelude), body: Span::new(body), condition: scope.condition, layer: scope.layer });

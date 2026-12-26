@@ -405,7 +405,21 @@ impl Edges {
         }
     }
 
+    /// Whether the path lies whole on one side of the clip, so that nothing of it can be seen. Curves stay between their
+    /// control points. A page with a sheet of a thousand icons draws all of them for every single one it shows.
+    fn misses(&self, path: &Path, m: &Matrix, reach: f32) -> bool {
+        let mut b = EMPTY;
+        for &p in &path.points {
+            let (x, y) = apply(m, p);
+            b = Rect { x0: b.x0.min(x), y0: b.y0.min(y), x1: b.x1.max(x), y1: b.y1.max(y) };
+        }
+        b.x1 + reach <= self.clip.x0 || b.x0 - reach >= self.clip.x1 || b.y1 + reach <= self.clip.y0 || b.y0 - reach >= self.clip.y1
+    }
+
     pub fn fill(&mut self, path: &Path, m: &Matrix) {
+        if self.misses(path, m, 0.0) {
+            return;
+        }
         for l in path.flatten(m, TOLERANCE, false) {
             self.polygon(l.points.iter().map(|p| p.0));
         }
@@ -415,6 +429,10 @@ impl Edges {
     pub fn stroke(&mut self, path: &Path, s: &Stroke, m: &Matrix) {
         let scale = (m[0].hypot(m[1])).max(m[2].hypot(m[3]));
         if !(s.width > 0.0 && scale > 0.0 && scale.is_finite()) {
+            return;
+        }
+        // The longest thing that stands out of the line is the tip of a corner, or else the corner of a square end.
+        if self.misses(path, m, s.width * scale * s.miter.max(1.5)) {
             return;
         }
         let tolerance = TOLERANCE / scale;
@@ -743,6 +761,18 @@ mod tests {
         near(area(&filled(&Path::ellipse(10.0, 10.0, 8.0, 5.0))), PI * 40.0, "elipsa");
         near(area(&filled(&line(&[(1.0, 1.0), (19.0, 4.0), (6.0, 18.5)]))), 0.5 * (18.0 * 17.5 - 5.0 * 3.0), "trójkąt");
         near(area(&filled(&Path::rect(1.0, 1.0, 18.0, 18.0, 4.0, 4.0))), 324.0 - 16.0 * (4.0 - PI), "zaokrąglenie");
+    }
+
+    /// A path is left out only when nothing of it can be seen.
+    #[test]
+    fn a_path_beside_the_clip() {
+        for (x, y) in [(-9.0, 5.0), (25.0, 5.0), (5.0, -9.0), (5.0, 25.0)] {
+            assert!(filled(&Path::rect(x, y, 4.0, 4.0, 1.0, 1.0)).list.is_empty());
+            // Half of the line reaches a pixel into the clip.
+            let side = stroked(&Path::rect(x, y, 4.0, 4.0, 0.0, 0.0), pen(12.0, LineCap::Butt, LineJoin::Miter));
+            assert!(area(&side) > 9.0, "{x} {y}: {}", area(&side));
+        }
+        near(area(&filled(&Path::rect(-5.0, -5.0, 30.0, 30.0, 0.0, 0.0))), 400.0, "around the clip");
     }
 
     #[test]

@@ -201,7 +201,7 @@ impl Page {
         let (tree, _) = self.view.as_ref()?;
         let (t, data) = (self.texts().into_iter().find(|&t| tree.boxes[t].node == Some(p.node))?, self.doc.text(p.node)?);
         let shown = text_of(tree, t);
-        Some((p.node, data[..carry(shown, p.at.min(shown.len()), data)].encode_utf16().count()))
+        Some((p.node, data[..carry(shown, shown.floor_char_boundary(p.at), data)].encode_utf16().count()))
     }
 
     /// Finds the words of a text directive, e.g. `:~:text=from,to`, and remembers them. The place of the first ones.

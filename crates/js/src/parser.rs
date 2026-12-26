@@ -774,11 +774,7 @@ impl<'a> Parser<'a> {
                 let direct = [atoms::this, atoms::new_target, atoms::active_fn].contains(&name);
                 if direct && !crossed {
                     // Zwykłe `this` kod czyta wprost z ramki, bez zmiennej.
-                    let mut i = 0;
-                    self.refs.retain(|r| {
-                        i += 1;
-                        i <= from || r.name != name
-                    });
+                    self.retain_refs(from, |r| r.name != name);
                     continue;
                 }
                 self.push_decl(scope, name, kind, crossed);
@@ -793,15 +789,24 @@ impl<'a> Parser<'a> {
         }
         self.cross(from);
     }
+    /// Drops uses, but only from those since `from`. The list holds the uses of all functions around this one, and a program
+    /// packed into one function has hundreds of thousands of them, so nobody may walk it whole for every function inside.
+    fn retain_refs(&mut self, from: usize, mut keep: impl FnMut(&Ref) -> bool) {
+        let mut w = from;
+        for r in from..self.refs.len() {
+            if keep(&self.refs[r]) {
+                self.refs[w] = self.refs[r];
+                w += 1;
+            }
+        }
+        self.refs.truncate(w);
+    }
+
     /// Pozostałe użycia wychodzą poza funkcję: oznaczamy je i usuwamy powtórki.
     fn cross(&mut self, from: usize) {
         if self.refs.len() - from > 24 {
             let mut seen = FxMap::default();
-            let mut i = 0;
-            self.refs.retain(|r| {
-                i += 1;
-                i <= from || seen.insert(r.name, ()).is_none()
-            });
+            self.retain_refs(from, |r| seen.insert(r.name, ()).is_none());
         } else {
             let mut w = from;
             for r in from..self.refs.len() {
