@@ -224,3 +224,46 @@ impl Player {
         size.or_else(|| Some(self.poster.as_ref()?.natural())).unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn film(due: impl Iterator<Item = u64>, start: Instant) -> Film {
+        let f = Film::default();
+        due.for_each(|ms| f.show((1, 1), ms as i64, Some(start + Duration::from_millis(ms)), Arc::new(Pixels { w: 1, h: 1, data: vec![0] })));
+        f
+    }
+
+    /// Two pictures that came between two frames are shown in this one and the next.
+    #[test]
+    fn uneven_pictures_all_get_a_frame() {
+        let start = Instant::now();
+        let f = film([0, 17].into_iter(), start);
+        let at = |ms| {
+            f.turn(start + Duration::from_millis(ms));
+            f.paint(1.0, 1.0).unwrap().time
+        };
+        assert_eq!((at(20), at(37), f.missed(), f.waits()), (0, 17, 0, false));
+    }
+
+    #[test]
+    fn a_slow_page_misses_pictures_and_says_so() {
+        let start = Instant::now();
+        let f = film([0, 17, 33, 50].into_iter(), start);
+        f.turn(start + Duration::from_millis(95));
+        assert_eq!((f.paint(1.0, 1.0).unwrap().time, f.missed()), (50, 3));
+        // The same again while nobody was looking.
+        let f = film([0, 17, 33, 50].into_iter(), start);
+        f.turn(start + Duration::from_millis(95));
+        f.forgive();
+        assert_eq!((f.paint(1.0, 1.0).unwrap().time, f.missed()), (50, 0));
+    }
+
+    /// The decoder needs the memory of its pictures, so only a few wait for a page that paints nothing.
+    #[test]
+    fn a_page_that_stands_still_keeps_few_pictures() {
+        let f = film((0..60).map(|i| i * 17), Instant::now());
+        assert_eq!(f.reel.lock().unwrap().next.len(), QUEUE);
+    }
+}

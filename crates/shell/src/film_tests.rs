@@ -676,3 +676,23 @@ fn the_bar_learns_that_a_film_has_come() {
     run(&mut d, "size 800 601\nsize 800 600");
     assert!(before == d.px);
 }
+
+/// Pictures that came while the page was too busy to paint are dropped ones, and players choose a worse film when there are many.
+/// Those of a film that nobody sees are not.
+#[test]
+fn a_busy_page_admits_what_it_dropped() {
+    if !able() {
+        return;
+    }
+    let mut d = open(page!("<video id=v src=a.mp4 muted loop autoplay width=160></video>"));
+    until(&mut d, "v.currentTime > 0.2");
+    run(&mut d, "watch 0.2");
+    let dropped = |d: &mut Driver| run(d, "js v.getVideoPlaybackQuality().droppedVideoFrames").parse::<u32>().unwrap();
+    let before = dropped(&mut d);
+    run(&mut d, "js { const t = performance.now(); while (performance.now() - t < 600); }\nwatch 0.1");
+    let busy = dropped(&mut d);
+    assert!(busy > before + 4, "{before} and {busy}");
+    run(&mut d, "cover on\nwatch 0.6\ncover off");
+    let hidden = dropped(&mut d);
+    assert!(hidden < busy + 4, "{busy} and {hidden}");
+}

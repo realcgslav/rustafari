@@ -324,6 +324,14 @@ impl State {
         if whole || far - now > 5_000_000 || self.ended { Ready::Enough } else { Ready::Next }
     }
 
+    fn wake(&mut self) {
+        if self.asleep && self.seek.is_none() {
+            // The decoder has to find its place again.
+            self.seek = Some(self.at);
+            self.again = self.primed;
+        }
+    }
+
     fn say(&mut self, a: Ask) {
         if self.line.is_some() {
             self.outbox.push(a);
@@ -1303,10 +1311,15 @@ impl Player {
         self.change(|s| {
             s.playing = true;
             s.progress.iter().for_each(|p| p.ahead(AHEAD));
-            if s.asleep && s.seek.is_none() {
-                // The decoder has to find its place again.
-                s.seek = Some(s.at);
-                s.again = s.primed;
+            s.wake();
+        });
+    }
+
+    /// Somebody may press play in a moment, so a decoder that was sent away comes back. Without that it is sent away again.
+    pub fn expect(&self) {
+        self.change(|s| {
+            if s.size != (0, 0) && !s.ended {
+                s.wake();
             }
         });
     }

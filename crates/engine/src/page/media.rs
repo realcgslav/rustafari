@@ -1044,7 +1044,10 @@ impl Page {
         for n in self.films() {
             let here = under == Some(n);
             let part = self.mouse.filter(|_| here).and_then(|at| self.film_part(n, at));
+            // Also under the controls that a page has made itself. Starting a decoder takes longer than a click.
+            let near = self.mouse.zip(self.window_rect(n)).is_some_and(|((x, y), r)| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1);
             let r = self.reel(n);
+            r.player.iter().filter(|_| near && r.paused).for_each(Player::expect);
             if here {
                 r.until = Some(Instant::now() + LINGER);
             } else if r.until.is_some() && r.hover.is_some() {
