@@ -642,6 +642,18 @@ mod tests {
         assert_eq!((p.cursor(), p.eval("document.querySelector('#under:hover') != null").unwrap()), (rf_css::style::Cursor::Default, "true".into()));
     }
 
+    /// A drawing that is put off while a script asks for places still tells what moves in it.
+    #[test]
+    fn motion_in_a_drawing_that_was_put_off() {
+        const PAGE: &str = "<!doctype html><style>@keyframes cut { to { clip-path: circle(20%) } } .cut { animation: cut 20s -5s }</style><body><script></script>";
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted(PAGE, &loader);
+        p.run(SIZE, &fonts, &loader);
+        let code = "document.body.innerHTML = '<svg id=s width=100 height=100><circle id=c class=cut r=40 /></svg>'; const high = s.getBoundingClientRect().height;
+            const [a] = document.getAnimations(); [high, a?.effect.target.id, a?.effect.getComputedTiming().progress >= .25, c.getAnimations()[0] === a].join()";
+        assert_eq!(p.eval(code).as_deref(), Ok("100,c,true,true"));
+    }
+
     /// Whatever scripts and the reader do to a page between two layouts, nothing may look for a box or a letter of the old one.
     /// `FROM` and `SEEDS` choose the seeds.
     #[test]
