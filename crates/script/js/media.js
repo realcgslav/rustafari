@@ -25,12 +25,14 @@
   ['MEDIA_ERR_ABORTED', 'MEDIA_ERR_NETWORK', 'MEDIA_ERR_DECODE', 'MEDIA_ERR_SRC_NOT_SUPPORTED'].forEach((k, i) => { for (const o of [MediaError, MediaError.prototype]) Object.defineProperty(o, k, { value: i + 1, enumerable: true }); });
   // Subtitles are not drawn yet, but players add them without asking.
   class TextTrack extends EventTarget {
-    #cues = []; #about;
-    constructor(key, kind, label, language) { if (key !== $) throw new TypeError('Illegal constructor'); super(); this.#about = { kind, label, language }; this.mode = 'hidden'; }
+    #cues = []; #about; #mode = 'hidden';
+    constructor(key, kind, label, language) { if (key !== $) throw new TypeError('Illegal constructor'); super(); this.#about = { kind, label, language }; }
     get kind() { return this.#about.kind; }
     get label() { return this.#about.label; }
     get language() { return this.#about.language; }
     get id() { return ''; }
+    get mode() { return this.#mode; }
+    set mode(v) { if (['disabled', 'hidden', 'showing'].includes(`${v}`)) this.#mode = `${v}`; }
     get cues() { return this.mode === 'disabled' ? null : this.#cues; }
     get activeCues() { return this.mode === 'disabled' ? null : []; }
     addCue(cue) { this.#cues.push(cue); }

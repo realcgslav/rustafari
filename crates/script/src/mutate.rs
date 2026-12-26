@@ -112,6 +112,9 @@ fn index(vm: &Vm, n: NodeId) -> usize {
     world(vm).doc(|d| std::iter::successors(d.prev(n), |&p| d.prev(p)).count())
 }
 
+/// Attributes of a `MutationRecord`, in the order in which [`record`] writes them. Their getters are in core.js.
+pub(crate) const RECORD: [&str; 9] = ["type", "target", "addedNodes", "removedNodes", "previousSibling", "nextSibling", "attributeName", "attributeNamespace", "oldValue"];
+
 fn record(vm: &mut Vm, target: NodeId, what: What) -> R<()> {
     let w = world(vm);
     if w.observers.borrow().list.is_empty() {
@@ -165,19 +168,10 @@ fn record(vm: &mut Vm, target: NodeId, what: What) -> R<()> {
                 }
             }
         }
-        let fields = [
-            ("type", vm.string(kind)),
-            ("target", wrap(vm, target)),
-            ("addedNodes", lists::fixed(vm, added.to_vec())),
-            ("removedNodes", lists::fixed(vm, removed.to_vec())),
-            ("previousSibling", wrap_opt(vm, prev)),
-            ("nextSibling", wrap_opt(vm, next)),
-            ("attributeName", name),
-            ("attributeNamespace", space),
-            ("oldValue", old),
-        ];
-        for (k, v) in fields {
-            vm.define_value(o, k, v, true);
+        let (added, removed) = (lists::fixed(vm, added.to_vec()), lists::fixed(vm, removed.to_vec()));
+        let fields = [vm.string(kind), wrap(vm, target), added, removed, wrap_opt(vm, prev), wrap_opt(vm, next), name, space, old];
+        for (k, v) in w.keys.record.into_iter().zip(fields) {
+            vm.set_hidden(o, k, v);
         }
         let mut obs = w.observers.borrow_mut();
         if let Some(p) = obs.pending.iter_mut().find(|p| p.0 == observer) {

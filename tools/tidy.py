@@ -3,7 +3,8 @@
 
 Cargo never deletes an old version of our crates, and each worktree has its own build folder, so a day of work left 90 GB.
 Of everything built from the same crate this keeps the newest two versions, and all that was touched in the last HOURS (3).
-Dependencies stay. At worst a crate is built once more. Works on all worktrees."""
+Dependencies stay. At worst a crate is built once more. Works on all worktrees except those where cargo is running: a round of
+tests needs also what it built long before."""
 import collections, os, re, shutil, subprocess, sys, time
 
 args = sys.argv[1:]
@@ -34,8 +35,25 @@ def folders(path):
     return [e.path for e in os.scandir(path) if e.is_dir(follow_symlinks=False)] if os.path.isdir(path) else []
 
 
+
+def busy():
+    """The folders in which a cargo is running (Linux only)."""
+    found = set()
+    for p in os.listdir("/proc") if os.path.isdir("/proc/self") else []:
+        try:
+            if p.isdigit() and open(f"/proc/{p}/comm").read() in ("cargo\n", "rustc\n"):
+                found.add(os.readlink(f"/proc/{p}/cwd"))
+        except OSError:
+            continue
+    return found
+
+
+working = busy()
 total = 0
 for tree in trees:
+    # Other worktrees may lie inside the main one.
+    if any(max((t for t in trees if (w + "/").startswith(t + "/")), key=len, default="") == tree for w in working):
+        continue
     freed = 0
     for profile in folders(f"{tree}/target/build-dir"):
         groups = collections.defaultdict(list)

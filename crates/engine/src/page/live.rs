@@ -13,9 +13,9 @@ use crate::{
 use rf_css::{Len, Pseudo, State, Style, cascade::{Known, blockify}, selector::{Reach, stir}, style::{Display, Float, Overflow, Position, Size}};
 use rf_dom::{Control, Document, FastMap, NodeId, Ns};
 use rf_html::HIDDEN;
-use rf_layout::{Frag, Id, Kind};
+use rf_layout::{Frag, Id, Kind, Tree};
 use rf_net::{Credentials, Request, Url};
-use rf_render::{Picture, Surface, css_transform};
+use rf_render::{List, Picture, Surface, css_transform};
 use rf_script::{Change, Fetch, Fit, Frame, Host, Metrics, Net, Note, Order, Reply, Runtime, Socket, Travel, enter_window, forget_tab, window_moved, window_name};
 use rf_text::Fonts;
 use std::{
@@ -714,6 +714,15 @@ impl Page {
         l.preloaded.retain(alive);
         l.before = l.before.take().filter(|b| alive(&b.0));
         l.boxes = None;
+    }
+
+    /// Takes the layout away together with what is known by its numbers of boxes. The rest that holds such numbers is made
+    /// anew after every layout (`marks`, `find`), belongs to the list of commands (clips) or goes when the list does (`lazy`).
+    pub(super) fn take_view(&mut self) -> Option<(Tree, List)> {
+        if let Some(l) = &mut self.live {
+            l.boxes = None;
+        }
+        self.view.take()
     }
 
     fn boxes(&mut self) -> &FastMap<NodeId, Id> {

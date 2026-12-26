@@ -97,6 +97,8 @@ struct FnState {
     labels: Vec<(u32, Vec<u32>)>,
     consts: Vec<Value>,
     const_map: FxMap<u64, u32>,
+    /// Which registers hold variables of the open scopes. Asked for every literal, so nobody may search the scopes for it.
+    locals: Vec<bool>,
     ics: Vec<PropKey>,
     funcs: Vec<Rc<Template>>,
     handlers: Vec<Handler>,
@@ -200,6 +202,7 @@ impl FnState {
             labels: Vec::new(),
             consts: Vec::new(),
             const_map: FxMap::default(),
+            locals: Vec::new(),
             ics: Vec::new(),
             funcs: Vec::new(),
             handlers: Vec::new(),
@@ -294,7 +297,7 @@ impl Compiler<'_> {
         self.jump_op(Op::Jump { to: 0 }, l);
     }
     fn err<T>(&self, msg: &str) -> CResult<T> {
-        Err(SyntaxError { msg: msg.into(), pos: self.fs.pos })
+        Err(Box::new(SyntaxError { msg: msg.into(), pos: self.fs.pos }))
     }
     fn guard(&self) -> CResult {
         if stack_addr() < self.stack_limit { self.err("Maximum call stack size exceeded") } else { Ok(()) }
@@ -451,7 +454,7 @@ impl Compiler<'_> {
         self.fs.scopes.iter().rev().find_map(|s| s.info.clone()).or_else(|| self.fs.outer.clone())
     }
     fn push_dynamic(&mut self, kind: EnvKind) {
-        let info = Rc::new(ScopeInfo { parent: self.cur_info(), kind, vars: Vec::new(), is_fn: false, marked: Cell::new(0) });
+        let info = ScopeInfo::new(self.cur_info(), kind, Vec::new(), false);
         let next_reg = self.fs.next;
         self.fs.scopes.push(CScope { binds: Vec::new(), index: None, info: Some(info), is_fn: false, next_reg });
         self.fs.envs += 1;
@@ -496,18 +499,17 @@ impl Compiler<'_> {
             binds.push(Bind { name: d.name, loc, kind: d.kind, tdz: d.tdz && d.kind != DeclKind::Var });
         }
         let index = (binds.len() > 8).then(|| binds.iter().enumerate().map(|(i, b)| (b.name, i as u32)).collect());
-        let info =
-            (total > 0).then(|| Rc::new(ScopeInfo { parent: self.cur_info(), kind: EnvKind::Vars, vars, is_fn, marked: Cell::new(0) }));
+        let info = (total > 0).then(|| ScopeInfo::new(self.cur_info(), EnvKind::Vars, vars, is_fn));
         if total > 0 {
             self.emit(Op::PushEnv { n: total as u16, undef: undef as u16 });
             self.fs.envs += 1;
         }
         for b in &binds {
-            if let Loc::Reg(r) = b.loc
-                && b.tdz
-                && !(simple_params && b.kind == DeclKind::Param)
-            {
-                self.load(r, Lit::Empty);
+            if let Loc::Reg(r) = b.loc {
+                self.set_local(r);
+                if b.tdz && !(simple_params && b.kind == DeclKind::Param) {
+                    self.load(r, Lit::Empty);
+                }
             }
         }
         self.fs.scopes.push(CScope { binds, index, info, is_fn, next_reg });
@@ -528,6 +530,7 @@ impl Compiler<'_> {
                 self.fs.envs -= 1;
             }
             self.fs.next = s.next_reg;
+            self.fs.locals.truncate(s.next_reg as usize);
         }
     }
     /// Finds a variable; `only_fn` skips block scopes. The second result are the depths of dynamic environments
@@ -570,7 +573,7 @@ impl Compiler<'_> {
                 }
             } else {
                 skip &= !i.is_fn;
-                if !skip && let Some(k) = i.vars.iter().rposition(|v| v.name == name) {
+                if !skip && let Some(k) = i.find(name) {
                     return (Res::Env(depth, k as u16, i.vars[k].kind), dynamic);
                 }
             }
@@ -806,7 +809,7 @@ impl Compiler<'_> {
     fn eval_conflict(&self, name: PropKey) -> (bool, bool) {
         let mut info = self.fs.outer.as_ref();
         while let Some(i) = info {
-            if self.in_params && i.is_fn && i.vars.iter().any(|v| v.name == name) {
+            if self.in_params && i.is_fn && i.find(name).is_some() {
                 return (true, false);
             }
             if i.kind == EnvKind::EvalVars {
@@ -1175,6 +1178,7 @@ impl Compiler<'_> {
         let list = self.tmp()?;
         self.emit(Op::NewArray { dst: list, first: 0, n: 0 });
         let name = self.using_name();
+        self.set_local(list);
         if let Some(s) = self.fs.scopes.last_mut() {
             s.add(Bind { name, loc: Loc::Reg(list), kind: DeclKind::Private, tdz: false });
         }
@@ -1618,6 +1622,7 @@ impl Compiler<'_> {
             | Node::This
             | Node::Function(_)
             | Node::Regex { .. }
+            | Node::Data { .. }
             | Node::Member { opt: false, .. }
             | Node::Index { opt: false, .. }
             | Node::Call { opt: false, .. }
@@ -2241,6 +2246,10 @@ impl Compiler<'_> {
                 let k = self.fs.regexes.len() as u32 - 1;
                 self.emit(Op::RegExp { dst, k });
             }
+            Node::Data { start, end } => {
+                self.emit(Op::Data { dst, start });
+                self.emit(Op::Ext(end - start));
+            }
             Node::Null => self.load(dst, Lit::Null),
             Node::True => self.load(dst, Lit::True),
             Node::False => self.load(dst, Lit::False),
@@ -2416,7 +2425,12 @@ impl Compiler<'_> {
     }
     /// Whether the register belongs to a variable: then intermediate results must not be written there.
     fn is_local(&self, r: R) -> bool {
-        self.fs.scopes.iter().any(|s| s.binds.iter().any(|b| matches!(b.loc, Loc::Reg(x) if x == r)))
+        self.fs.locals.get(r as usize) == Some(&true)
+    }
+    fn set_local(&mut self, r: R) {
+        let l = &mut self.fs.locals;
+        l.resize(l.len().max(r as usize + 1), false);
+        l[r as usize] = true;
     }
     fn opt_check(&mut self, opt: bool, c: R) {
         if opt && let Some(&l) = self.fs.chain.last() {

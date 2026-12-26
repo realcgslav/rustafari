@@ -61,6 +61,8 @@ struct P<'a, T> {
     s: &'a [T],
     at: usize,
     snaps: bool,
+    /// The text comes from a script and [`data_end`] has seen it, so there may be things that JSON doesn't have.
+    script: bool,
     /// Values of the objects and arrays being read. The finished one takes its own from the end.
     vals: Vec<Value>,
 }
@@ -80,9 +82,170 @@ fn parse(vm: &mut Vm, a: Args) -> JsResult {
 }
 fn parse_text(vm: &mut Vm, s: &JsStr, snaps: bool) -> JsResult<(Value, Option<Snap>)> {
     match s.view() {
-        View::L(s) => P { s, at: 0, snaps, vals: Vec::new() }.whole(vm),
-        View::W(s) => P { s, at: 0, snaps, vals: Vec::new() }.whole(vm),
+        View::L(s) => P { s, at: 0, snaps, script: false, vals: Vec::new() }.whole(vm),
+        View::W(s) => P { s, at: 0, snaps, script: false, vals: Vec::new() }.whole(vm),
     }
+}
+
+/// Looks for literals that are nothing but data from the one that begins at `at` in a script. Gives its end, or else the
+/// first place that is something else.
+/// Data is JSON with two things that minifiers write: names without quotes and `!0`, `!1`. What JSON understands
+/// differently than scripts do (`__proto__`) isn't data, nor are keys with escapes, which could hide that name.
+/// `long` gets the beginnings and ends of the longest finished literals of at least `least` bytes. Those without a single
+/// string or number are left out, because `[[], {}]` may also be what an assignment writes to.
+pub(crate) fn data_end(s: &[u8], mut at: usize, least: usize, long: &mut Vec<(u32, u32)>) -> Result<usize, usize> {
+    const DEEP: usize = 100;
+    let peek = |at: usize| s.get(at).copied().unwrap_or(0);
+    let space = |mut at: usize| {
+        while matches!(peek(at), 9 | 10 | 13 | 32) {
+            at += 1;
+        }
+        at
+    };
+    // The end of a string and whether it has an escape.
+    let string = |from: usize| -> Result<(usize, bool), usize> {
+        let (mut at, mut escaped) = (from + 1, false);
+        loop {
+            match peek(at) {
+                b'"' => return Ok((at + 1, escaped)),
+                b'\\' => {
+                    escaped = true;
+                    let digits = if peek(at + 1) == b'u' { 4 } else { 0 };
+                    let known = matches!(peek(at + 1), b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' | b'u');
+                    if !known || !(0..digits).all(|i| peek(at + 2 + i).is_ascii_hexdigit()) {
+                        return Err(at);
+                    }
+                    at += 2 + digits;
+                }
+                0..32 => return Err(at),
+                _ => at += 1,
+            }
+        }
+    };
+    // What is open: true for an object, and where it began.
+    let (mut open, mut depth) = ([(false, 0); DEEP], 0);
+    let mut last_plain = 0;
+    loop {
+        at = space(at);
+        // A key, unless this is an array.
+        if depth > 0 && open[depth - 1].0 && peek(at) != b'}' {
+            let from = at;
+            let name = if peek(at) == b'"' {
+                let (end, escaped) = string(at)?;
+                if escaped {
+                    return Err(at);
+                }
+                at = end;
+                &s[from + 1..at - 1]
+            } else {
+                while is_name(peek(at)) {
+                    at += 1;
+                }
+                &s[from..at]
+            };
+            at = space(at);
+            let number = name.first().is_some_and(u8::is_ascii_digit) && s[from] != b'"';
+            let whole = !number || name.iter().all(u8::is_ascii_digit) && name.len() < 10 && (name.len() == 1 || name[0] != b'0');
+            if name == b"__proto__" || at == from || !whole || peek(at) != b':' {
+                return Err(at);
+            }
+            at = space(at + 1);
+        }
+        let from = at;
+        match peek(at) {
+            c @ (b'{' | b'[') => {
+                if depth == DEEP {
+                    return Err(at);
+                }
+                open[depth] = (c == b'{', at);
+                depth += 1;
+                at = space(at + 1);
+                if peek(at) != if c == b'{' { b'}' } else { b']' } {
+                    continue;
+                }
+            }
+            b'"' => at = string(at)?.0,
+            b'!' if matches!(peek(at + 1), b'0' | b'1') => at += 2,
+            b'-' | b'0'..=b'9' => {
+                let digits = |mut at: usize| {
+                    let from = at;
+                    while peek(at).is_ascii_digit() {
+                        at += 1;
+                    }
+                    if at > from { Ok(at) } else { Err(at) }
+                };
+                at += usize::from(peek(at) == b'-');
+                let from = at;
+                at = digits(at)?;
+                if peek(from) == b'0' && at > from + 1 {
+                    return Err(at);
+                }
+                if peek(at) == b'.' {
+                    at = digits(at + 1)?;
+                }
+                if peek(at) | 32 == b'e' {
+                    at = digits(at + 1 + usize::from(matches!(peek(at + 1), b'+' | b'-')))?;
+                }
+            }
+            _ => match [&b"true"[..], b"false", b"null"].into_iter().find(|w| s[at..].starts_with(w)) {
+                Some(w) => at += w.len(),
+                // Also a comma at the end of a list, which the caller reads as code.
+                None => return Err(at),
+            },
+        }
+        if !matches!(peek(from), b'{' | b'[') {
+            last_plain = from;
+        }
+        // Whatever this value was the last piece of ends too.
+        loop {
+            at = space(at);
+            match peek(at) {
+                b',' if depth > 0 => {
+                    at += 1;
+                    break;
+                }
+                c @ (b'}' | b']') if depth > 0 && open[depth - 1].0 == (c == b'}') => {
+                    at += 1;
+                    depth -= 1;
+                    let from = open[depth].1;
+                    if at - from >= least && last_plain > from {
+                        let inner = long.partition_point(|x| x.0 < from as u32);
+                        long.truncate(inner);
+                        long.push((from as u32, at as u32));
+                    }
+                    if depth == 0 {
+                        return Ok(at);
+                    }
+                }
+                _ => return Err(at),
+            }
+        }
+    }
+}
+
+impl Vm {
+    /// The value of a literal for which [`data_end`] gave an end, from the script of the current function.
+    pub(crate) fn data_literal(&mut self, start: usize, len: usize) -> JsResult {
+        let Kind::Function(c) = &self.heap.objs[self.cur.func.0].kind else { unreachable!() };
+        let src = c.tpl.script.src.clone();
+        let text = &src[start..start + len];
+        let wide;
+        let s = if text.is_ascii() {
+            View::L(text)
+        } else {
+            wide = crate::lexer::raw_text(text);
+            wide.view()
+        };
+        let v = match s {
+            View::L(s) => P { s, at: 0, snaps: false, script: true, vals: Vec::new() }.whole(self)?.0,
+            View::W(s) => P { s, at: 0, snaps: false, script: true, vals: Vec::new() }.whole(self)?.0,
+        };
+        self.root(v);
+        Ok(v)
+    }
+}
+fn is_name(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$')
 }
 fn plain(c: u32) -> bool {
     c >= 32 && c != 34 && c != 92
@@ -154,6 +317,10 @@ impl<T: Unit> P<'_, T> {
             b't' => self.word(vm, "true", Value::TRUE)?,
             b'f' => self.word(vm, "false", Value::FALSE)?,
             b'n' => self.word(vm, "null", Value::NULL)?,
+            b'!' if self.script => {
+                self.at += 2;
+                Value::bool(self.s[self.at - 1].into() == b'0' as u32)
+            }
             _ => return Err(self.error(vm)),
         };
         let snap = self.snaps.then(|| Snap { value: v, text: Some((start, self.at)), parts: Vec::new() });
@@ -205,13 +372,22 @@ impl<T: Unit> P<'_, T> {
         if !self.eat(b'}') {
             loop {
                 self.space();
-                if self.peek() != b'"' as u32 {
+                let bare = self.peek() != b'"' as u32;
+                if bare && !self.script {
                     return Err(self.error(vm));
                 }
                 // Objects of one array have the same fields in the same order, so the next name is known in advance.
-                let next = vm.heap.next_field(shape).filter(|(k, _)| self.skip_name(vm.heap.peek(k.str())));
+                let next = vm.heap.next_field(shape).filter(|(k, _)| self.skip_name(vm.heap.peek(k.str()), bare));
                 let k = match next {
                     Some((k, _)) => k,
+                    None if bare => {
+                        let from = self.at;
+                        while u8::try_from(self.peek()).is_ok_and(is_name) {
+                            self.at += 1;
+                        }
+                        let k = vm.heap.intern(T::view(&self.s[from..self.at]));
+                        vm.heap.key_of(k)
+                    }
                     None => {
                         let k = match self.plain_string() {
                             Some(s) => vm.heap.intern(s),
@@ -265,19 +441,20 @@ impl<T: Unit> P<'_, T> {
         self.vals.truncate(start);
         vm.heap.new_obj_shaped(shape, slots, Kind::Ordinary)
     }
-    /// Skips a quoted name if it is `name`, written without escapes.
+    /// Skips a name, quoted or `bare`, if it is `name`, written without escapes.
     #[inline]
-    fn skip_name(&mut self, name: View) -> bool {
-        let from = self.at + 1;
+    fn skip_name(&mut self, name: View, bare: bool) -> bool {
+        let from = self.at + usize::from(!bare);
         let Some(s) = self.s.get(from..from + name.len()) else { return false };
         let same = match name {
             View::L(n) => s.iter().zip(n).all(|(&a, &b)| a.into() == b as u32 && plain(b as u32)),
             View::W(n) => s.iter().zip(n).all(|(&a, &b)| a.into() == b as u32 && plain(b as u32)),
         };
-        if !same || self.s.get(from + name.len()).is_none_or(|&c| c.into() != 34) {
+        let ends = |c: u32| if bare { !u8::try_from(c).is_ok_and(is_name) } else { c == 34 };
+        if !same || self.s.get(from + name.len()).is_none_or(|&c| !ends(c.into())) {
             return false;
         }
-        self.at = from + name.len() + 1;
+        self.at = from + name.len() + usize::from(!bare);
         true
     }
     /// A string without escapes, which is a piece of the source. Otherwise nothing is skipped.

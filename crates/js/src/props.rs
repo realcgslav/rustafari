@@ -1077,29 +1077,33 @@ impl Vm {
         }
         Ok(Some(f))
     }
+    /// A copy of an ordinary object to an empty one: the same fields and the same class.
+    pub(crate) fn copy_whole(&mut self, to: ObjId, from: ObjId) -> bool {
+        let a = &self.heap.objs[from.0];
+        let b = &self.heap.objs[to.0];
+        let same = b.slots.is_empty()
+            && matches!((&a.kind, &b.kind), (Kind::Ordinary, Kind::Ordinary))
+            && !self.heap.shapes[a.shape].dict
+            && !self.heap.shapes[b.shape].dict
+            && self.heap.shapes[a.shape].proto == self.heap.shapes[b.shape].proto
+            && b.flags & (Obj::IS_PROTO | Obj::EXTENSIBLE) == Obj::EXTENSIBLE
+            && self.heap.props(from).all(|p| p.2 == WEC);
+        if same {
+            let (shape, slots) = (a.shape, a.slots.clone());
+            self.heap.charge(slots.heap_bytes());
+            let b = &mut self.heap.objs[to.0];
+            b.shape = shape;
+            b.slots = slots;
+        }
+        same
+    }
     /// Copies own enumerable properties of `src` without the keys `skip`.
     pub(crate) fn copy_props(&mut self, to: ObjId, src: Value, skip: &[PropKey]) -> JsResult<()> {
         if src.is_nullish() {
             return Ok(());
         }
         let from = self.to_object(src)?;
-        // A copy of an ordinary object to an empty one: the same fields and the same class.
-        let a = &self.heap.objs[from.0];
-        let b = &self.heap.objs[to.0];
-        if skip.is_empty()
-            && b.slots.is_empty()
-            && matches!((&a.kind, &b.kind), (Kind::Ordinary, Kind::Ordinary))
-            && !self.heap.shapes[a.shape].dict
-            && !self.heap.shapes[b.shape].dict
-            && self.heap.shapes[a.shape].proto == self.heap.shapes[b.shape].proto
-            && b.flags & Obj::IS_PROTO == 0
-            && self.heap.props(from).all(|p| p.2 == WEC)
-        {
-            let (shape, slots) = (a.shape, a.slots.clone());
-            self.heap.charge(slots.heap_bytes());
-            let b = &mut self.heap.objs[to.0];
-            b.shape = shape;
-            b.slots = slots;
+        if skip.is_empty() && self.copy_whole(to, from) {
             return Ok(());
         }
         for k in self.own_keys(from)? {
