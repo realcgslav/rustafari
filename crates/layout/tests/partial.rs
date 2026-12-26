@@ -67,6 +67,12 @@ fn colours_where_trees_are_not_joined() {
     for more in ["p{writing-mode:vertical-rl}", "body{writing-mode:vertical-lr}", "p+p::first-line{color:green}", "p::first-line{background:lime}"] {
         assert_eq!(hover(&format!("{link} {more}"), text), Some(4), "{more}");
     }
+    // The layout gives lines between columns their colour.
+    assert_eq!(hover("div{columns:2;column-rule:2px solid;height:20px} div:hover{color:red} b{writing-mode:vertical-rl;display:block}", "<div id=x>a<br>b<br>c</div><b>c</b>"), None);
+    // Something that goes away, or comes back as another kind of box, isn't a new colour.
+    for display in ["none", "inline", "flex"] {
+        assert_eq!(hover(&format!("div:hover p{{display:{display}}} b{{writing-mode:vertical-rl;display:block}}"), "<div id=x>a<p>b</p></div><b>c</b>"), None, "{display}");
+    }
     assert_eq!(hover(".r:hover b{background:red} p{writing-mode:vertical-rl}", "<div class=r><i id=x>x</i> <b>y</b></div><p>z"), Some(2));
     // Generated content takes part, when it is clear which style is whose.
     let vertical = "p+p{writing-mode:vertical-rl}";
@@ -114,6 +120,36 @@ fn uklad_fragmentu() {
     let html = "<div><table><tr><td id=x>a<td>b</table></div>";
     hover(&format!("{table} td:hover{{border-color:red}}"), html);
     hover(&format!("{table} td:hover{{font-size:20px}}"), html);
+}
+
+/// The width of a box across all columns goes to their container past the boxes between them, also when those keep their size.
+#[test]
+fn boxes_across_columns_keep_their_width() {
+    let css = "b{columns:2;position:absolute;top:anchor(bottom)} q{display:block;width:70px;column-span:all} #x:hover{color:red}";
+    hover(css, "<div><b><span><q></q></span></b></div><p id=x>a");
+    hover(css, "<div><b><span><q></q></span><i id=x>a</i></b></div>");
+    // The columns can come after the width was first asked for.
+    hover("div{float:left} b{display:block} #x:hover{columns:2} q{display:block;width:70px;column-span:all}", "<div>a<b id=x><span><q></q></span></b></div>");
+}
+
+/// A new `::after` isn't there yet just because a child without a box has the same one.
+#[test]
+fn generated_content_of_a_child_without_a_box() {
+    let css = "s{display:contents} s::after{content:'!'}";
+    assert_eq!(hover(&format!("{css} #x:hover::after{{content:'!'}}"), "<div id=x>a<s>b</s></div>"), None);
+    assert_eq!(hover(&format!("{css} #x:hover{{color:red}}"), "<div><p id=x>a</p><s>b</s></div>"), Some(2));
+}
+
+/// One change stays in its element and another turns out to need the whole page, where it makes no difference.
+/// The whole page is then equal to the tree at hand, but not to what was painted.
+#[test]
+fn half_done_changes_are_not_only_colours() {
+    let css = ".t{text-box:trim-both cap alphabetic} b{position:absolute;top:50px;left:0} section{width:80px;height:60px;overflow:hidden} .r:hover section{color:black}";
+    let html = "<div class=r><i id=x>x</i> <b>one <u>u</u></b><div class=t><section>two</section></div></div>";
+    assert_eq!(hover(css, html), Some(0));
+    for one in ["u{letter-spacing:9px}", "i{color:red}", "b{color:red}"] {
+        assert_eq!(hover(&format!("{css} .r:hover {one}"), html), None, "{one}");
+    }
 }
 
 /// Zwykły blok, który nie zmienia rozmiaru, też układa się sam. Marginesy i elementy pływające sięgają poza niego.
@@ -232,14 +268,14 @@ fn letters_alignment_and_baselines() {
     }
 }
 
-/// The width of a box across all columns goes to their container past the boxes between them, also when those keep their size.
+/// A part of a table or a line that is an item of a grid is a block, however its style puts it.
 #[test]
-fn boxes_across_columns_keep_their_width() {
-    let css = "b{columns:2;position:absolute;top:anchor(bottom)} q{display:block;width:70px;column-span:all} #x:hover{color:red}";
-    hover(css, "<div><b><span><q></q></span></b></div><p id=x>a");
-    hover(css, "<div><b><span><q></q></span><i id=x>a</i></b></div>");
-    // The columns can come after the width was first asked for.
-    hover("div{float:left} b{display:block} #x:hover{columns:2} q{display:block;width:70px;column-span:all}", "<div>a<b id=x><span><q></q></span></b></div>");
+fn items_are_blocks_whatever_they_were() {
+    for part in ["table-cell", "table-row", "table-row-group", "table-column", "table-caption", "inline", "inline-block"] {
+        for inside in ["", "text", "<p>a</p>", "a<p>b</p>", "<s></s>a"] {
+            hover(&format!("div{{display:grid}} #x{{display:{part}}} #x:hover{{display:block}} s{{display:table-cell}}"), &format!("<div><b id=x>{inside}</b></div>"));
+        }
+    }
 }
 
 /// A marker in a box hidden by `line-clamp` stays hidden when the box is laid out after that. A box moved by a percentage

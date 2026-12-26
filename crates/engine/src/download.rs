@@ -216,7 +216,7 @@ fn clean(name: &str) -> String {
 }
 
 /// The name taken from the address.
-fn name_in(url: &Url) -> String {
+pub(crate) fn name_in(url: &Url) -> String {
     let path = if url.is_http() || url.scheme == "file" { url.path.split(['?', '#']).next().unwrap_or_default() } else { "" };
     let last = path.rsplit('/').next().unwrap_or_default();
     let name = clean(&String::from_utf8_lossy(&percent_decode(last)));
@@ -266,12 +266,18 @@ pub(crate) fn is_html(headers: &Headers) -> bool {
     matches!(&*essence(find(headers, "content-type").unwrap_or("text/html")), "text/html" | "application/xhtml+xml")
 }
 
+/// Whether this type means a PDF file.
+pub(crate) fn is_pdf(kind: &str) -> bool {
+    matches!(&*essence(kind), "application/pdf" | "application/x-pdf")
+}
+
 /// Whether we can show content of this type in a tab.
 pub(crate) fn is_shown(headers: &Headers) -> bool {
     let kind = essence(find(headers, "content-type").unwrap_or_default());
     match kind.split_once('/') {
         Some(("image", k)) => matches!(k, "png" | "x-png" | "apng" | "jpeg" | "jpg" | "pjpeg" | "gif" | "webp" | "bmp" | "x-ms-bmp" | "svg+xml" | "x-icon" | "vnd.microsoft.icon"),
         Some(("text", _)) | None => true,
+        Some(_) if is_pdf(&kind) => true,
         Some((_, k)) => ["html", "xml", "json", "javascript", "ecmascript"].iter().any(|t| k.contains(t)) && !k.contains("officedocument"),
     }
 }
@@ -377,10 +383,10 @@ mod tests {
     #[test]
     fn what_can_be_shown() {
         let shown = |k: &str| is_shown(&[("Content-Type".into(), k.into())]);
-        for k in ["", "text/html; charset=utf-8", "text/x-cokolwiek", "application/xhtml+xml", "application/json", "image/PNG", "image/svg+xml"] {
+        for k in ["", "text/html; charset=utf-8", "text/x-cokolwiek", "application/xhtml+xml", "application/json", "application/pdf", "image/PNG", "image/svg+xml"] {
             assert!(shown(k), "{k}");
         }
-        for k in ["application/octet-stream", "application/pdf", "application/zip", "video/mp4", "image/tiff", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"] {
+        for k in ["application/octet-stream", "application/zip", "video/mp4", "image/tiff", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"] {
             assert!(!shown(k), "{k}");
         }
         assert!(is_attachment(&[("content-disposition".into(), "Attachment;filename=x".into())]));

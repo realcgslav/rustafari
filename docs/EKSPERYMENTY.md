@@ -3067,7 +3067,118 @@ Now the check gets to its end and shows the box for a person to click. We didn't
 
 **YouTube's minute is another matter.** Its check loads the same files here as in Chromium, starts, leaves the same objects on the page and reports no error. Still the server sends 60 s of a film and no more, before and after the changes above. So what is left is what the check finds and how the server judges it. We don't take the check apart to please it. Members and interfaces that Chromium has and we don't are being added for all pages, and the film gets tried again after that. Headless Chromium was no use for comparison: its film stopped at the fourth second.
 
-## 130. Ten pages from around the world, next to Chromium
+## 130. PDF files in a tab
+
+Until now a PDF was only saved to disk. Now it opens in the tab: pages under each other, text to select, find and copy, links, zoom, and saving.
+
+**What others went through.** *pdf.js* turns the fonts of a file into web fonts, and the sanitizer of the browser refuses some of them (its issues 10665, 11955 and 14843, Firefox bugs 1146106 and 1252420). We draw outlines straight by the number of the letter, so there is nothing to convert. *PDFium* has a long history of memory errors that a file from a stranger could use (CVE-2017-5108, CVE-2017-5127, CVE-2019-5820). *MuPDF* is under the AGPL, which our licence can't take. `lopdf` is an editor and draws nothing. `pdf-writer` and `krilla` only write.
+
+**Our own, or a crate.** The painter, the page, the text over the picture and everything around them are ours. The file is taken apart by `hayro-interpret` (Apache-2.0 or MIT, 2026): it reads the objects, the fonts and the content of a page, and calls our painter for every path, letter and picture. This is more than a parser, so it is a decision to look at once more: the `hayro` crates are 66 thousand lines, 23 new packages in the lock file with what they need. Reading fonts of four kinds, CMaps, JBIG2, CCITT, JPEG 2000 and encryption ourselves would be about as much again, without the 1500 files on which they are tested. The renderer of the same project isn't used.
+
+Our side is about 2700 lines with the unit tests in them: 2146 for reading and painting, 581 for the page.
+
+**A closed process.** The file is read and painted in a process of its own, the same program started once more in the sandbox of the film decoder: no files, no network, no other programs. Where there is no sandbox, no PDF opens. It gets 20 seconds for an answer, then it is ended and started again, and it leaves by itself after 20 seconds without a question. JavaScript, starting of programs, sending of forms and links to other files are thrown away inside it. Of links only `http`, `https`, `mailto` and places in the same file are left.
+
+**The page is an ordinary page.** Every sheet is a `<section>` with a `<canvas>` and transparent text over it, so scrolling, going back, `#page=3`, selection and the search bar are those of all pages. Only sheets near the window are drawn. A sheet that would be larger than 4 million pixels when enlarged gets a rough picture and a sharp one of the part in the window.
+
+**1111 files from the tests of pdf.js**, first pages, none of them in this repository:
+
+| | files |
+|---|---:|
+| ended with a crash | 0 |
+| refused as damaged (most are damaged on purpose) | 10 |
+| refused for a password | 9 |
+| no picture within 20 seconds (`issue16263`) | 1 |
+
+The reading process takes 14 MB in the middle case at its peak, 23 MB in 95 of 100, and 216 MB at worst. The files in `tests/files.rs` are our own, damaged ones among them. Of 1500 damaged copies of the pdf.js files 890 still opened and were painted, and no process ended.
+
+**Next to Chromium.** 1045 of the first pages could be compared (others are wider than its window, or didn't open). The mean difference of 255, after a blur over 8 pixels that hides how letters are smoothed:
+
+| difference | files |
+|---|---:|
+| under 0.5 | 524 |
+| 0.5 to 2 | 295 |
+| 2 to 5 | 149 |
+| over 5 | 77 |
+
+Chromium got under two seconds for a page, and 21 pages were taken once more with 4.5 seconds because it seemed not to be ready. Five of them then came close and are counted so. About ten others it never showed at all, and two open its print dialog. In other files it puts the page in another place, or shows its own marks on form fields. So the last row is not a count of our mistakes, but some of them are: they are in the list of what is missing. The rest of the row wasn't looked at file by file.
+
+**Fonts that others forgive.** Two files lost letters. In one, a bank statement, the letters of the font lie in another order than their numbers, and `skrifa` refuses every letter whose end is before its start. In the other the size of the numbers in that table is written with its bytes swapped. Such a font is now put in order once (`mend.rs`) and read again. The differences to Chromium went from 6.1 to 1.0 and from 8.9 to 1.0.
+
+**A thousand pages.** The first version laid out the text of the whole file as soon as somebody searched in it. With 1000 pages of 55 lines the browser went to 580 MB and 89% of a core. Now the search goes through plain text, and only pages near the window have text that is laid out: 48 MB for the same search, 59 MB after stepping through 81,533 matches. The word on page 701 is found after about 5 seconds on a busy computer.
+
+**The way back.** Going back to a PDF, or loading it again, always led to its start. The first layout ran before the page knew the width of the window, so its sheets were a few pixels high, and the place in the history was cut to that height. The test of the way back in the same file had not shown it. Now the first layout is right, and there is one less.
+
+**What it costs.** Release builds of `main` and of this work by turns, `--drive`, a small local page, the middle of five:
+
+| | `main` | first version | now |
+|---|---:|---:|---:|
+| program on disk | 32.4 MB | 40.0 MB | 38.7 MB |
+| memory (PSS) without a PDF | 23.9 MB | 25.1 MB | 23.7 MB |
+| instructions to start and show the page | 44.7 M | 45.0 M | 45.1 M |
+
+The first version took 1.2 MB from everybody, also from those who never open a PDF. The code itself isn't loaded until it is needed, but the crates have large tables of pointers, and the loader of the system has to fill in every one of them at start: 0.4 MB of tables and 0.5 MB of records that say where. Now these records are packed (`-z pack-relative-relocs` in `crates/shell/build.rs`). In a test build they went from 1.4 MB to 23 kB, those of the rest of the browser too, so this would help without any PDF as well. Such a program needs glibc 2.36, from 2022. The tables themselves are still filled in.
+
+The disk is where it does cost: 6.3 MB, a fifth more.
+
+With a PDF of 14 pages open (`tracemonkey.pdf`) the browser takes 34.5 MB and the reading process 18 MB more, until it leaves after 20 seconds. Enlarged three times and scrolled to the end it is 56 MB.
+
+**What is missing.** Forms can't be filled in, and fields and notes without a picture of their own aren't shown. Knockout groups are painted as ordinary ones. Chinese, Japanese and Korean fonts that aren't in the file are replaced badly. A replaced font isn't squeezed to the widths in the file. Brotli with predictors, which is not in the standard yet, doesn't open. The search doesn't see a phrase that goes on in the next line. The whole file is loaded before the first page shows. Select all works on files up to 100 pages. Vertical text and text from right to left are painted, but selecting them is rough.
+
+## 131. What portals left open keep in memory, and helpers that came too late
+
+**Question.** gazeta.pl and onet.pl took 390 to 480 MB after ten minutes, and wp.pl kept growing. Is that bad, and whose memory is it?
+
+**Next to the others**, PSS of all processes in MB, one run each, a real window of 1280 × 860 on a hidden screen, two fingers down and up every 30 s. Consent refused on gazeta.pl and onet.pl; the dialog of wp.pl, which can't be refused for free, taken out by a local script:
+
+| after 10 minutes | Rustafari | Chrome 159 | Firefox 162 |
+|---|---|---|---|
+| wp.pl | 129 | 538 | 751 |
+| gazeta.pl | 411 | 835 | 1161 |
+| onet.pl | 333 | 812 (after 1.5 minutes) | 1357 |
+
+So it only looks bad. Chrome's figure for onet.pl is from a shorter run, because the first one broke off.
+
+**By kind**, MB. One allocation in every 128 KB is kept with its stack, and the innermost frame that tells decides:
+
+| | wp.pl: 0, 2, 5, 10 min | gazeta.pl | onet.pl |
+|---|---|---|---|
+| PSS | 103, 112, 117, 129 | 176, 297, 406, 412 | 198, 325, 325, 334 |
+| script heap, reserved | 45, 44, 45, 44 | 109, 219, 238, 231 | 77, 131, 239, 250 |
+| code of scripts | 2, 1, 2, 1 | 19, 39, 46, 32 | 23, 21, 16, 14 |
+| styles and sheets | 5, 8, 18, 21 | 5, 6, 7, 7 | 14, 8, 10, 10 |
+| layout and display lists | 2, 3, 5, 6 | 5, 5, 5, 5 | 5, 5, 6, 6 |
+| DOM | 4, 4, 4, 4 | 4, 9, 10, 9 | 1, 3, 3, 3 |
+| decoded pictures | 3, 5, 6, 6 | 5, 8, 9, 8 | 19, 22, 8, 9 |
+| glyphs and frames of the window | 8, 8, 8, 8 | 4, 5, 5, 5 | 4, 5, 5, 5 |
+| network and its cache | 1, 1, 1, 1 | 3, 9, 9, 9 | 3, 9, 14, 14 |
+| free, kept by the allocator (partly not resident) | 22, 24, 15, 23 | 4, 13, 47, 78 | 17, 80, 30, 91 |
+| `malloc_trim` gives back at the end | 10 | 12 | 1 |
+
+The guesses were wrong: neither documents of replaced adverts, nor pictures out of sight, nor fragmentation weigh much. It is the heap of scripts.
+
+**Do we keep objects that the page has let go?** No. After a forced collection we hold about 100 to 107 MB on gazeta.pl and 102 to 111 on onet.pl. Chrome holds 106 and 98 at the same moment. The rest was garbage waiting for a collection, and holes: the table of objects had 1.37 million places for 400 thousand living objects.
+
+**wp.pl grew because of styles.** The cascade keeps computed styles under a key with the parent's style. When a parent changes in every frame and the child comes out the same, the child keeps its old object, and the table gets one more entry with a dead parent and a living result. Cleaning asked only about the result. 870 styles were in use, the table had 4,700 after four minutes. Now an entry stays only if somebody outside the table has both the parent and the result. That also replaces the repeated passes of section 126. By turns with the old version, wp.pl after 10 minutes: 131 MB and rising before, 120 now and level since 5.5 minutes.
+
+**A collection when it pays.** The heap was allowed to double before the next collection, which on a page that allocates 4 MB/s came every 10 to 25 s. Now a collection also starts when garbage reaches a quarter of the living data and the last one cost less than 2% of the time since. Scripts that allocate fast still meet the old rule first. Old and new side by side, one pair each, after 6 minutes: gazeta.pl 444 and 364 MB, onet.pl 390 and 368. The second difference is close to what two runs of one version differ by.
+
+**Late helpers.** The gaps of 0.2 to 0.4 s in the ten-minute runs, and the 65 to 100 ms on onet.pl, turned out to be mostly the computer's: with the time in which the main thread waited for a processor subtracted, 7 of the 190 gaps over 33 ms on onet.pl are left. But much of what is left was ours. A picture is painted in strips by five helpers started for it, and it is ready when the last of them is, also when that one has only waited for its turn. Now their number follows from experience: if the main thread waited longer than it painted, half of them go, and after eight calm pictures one comes back. Both ways inside the same ride, 20 pictures by turns, time of one painting in ms, load 20 to 24:
+
+| | always five: mean / 95% | learning | always two | alone |
+|---|---|---|---|---|
+| onet.pl | 3.1 / 6.0 | 2.2 / 4.7 | 2.3 / 4.5 | 2.4 / 5.6 |
+| gazeta.pl | 3.0 / 5.5 | 2.5 / 4.8 | 2.7 / 4.9 | 2.6 / 6.1 |
+| onet.pl, `nice 15` | 7.3 / 20.9 | 6.5 / 20.3 | 7.2 / 21.8 | 5.7 / 23.2 |
+| gazeta.pl, `nice 15` | 9.6 / 25.5 | 6.5 / 23.8 | 6.0 / 16.0 | 5.4 / 17.8 |
+
+With that, gazeta.pl in seven rides at normal priority: longest wait for the wheel or a held arrow 41 ms.
+
+**What measured nothing.** Whole rides by turns, six on gazeta.pl and five on onet.pl, said that learning helpers are twice as good on one page and half as good on the other. Only turns inside one ride showed the difference. Two first versions of tests passed also without the change they were for. A third one timed the collector by the clock, passed by accident and failed on a busy computer; now it checks the decision itself.
+
+**What is left.** Wikipedia's long article lays itself out again while it scrolls, about 45 ms each time, 92 times in half a minute. On a busy computer the collector's cost is measured by the clock on the wall, so it comes more rarely than it could. The holes in the tables of objects stay as they are.
+
+## 132. Ten pages from around the world, next to Chromium
 
 A shop, a map, a drawing editor, a WordPress blog, two sites with documentation, the weather, a news site with a live blog, a booking site, a forum. Same size of window in both browsers; the computer was busy (load 25), so this section counts instructions, not seconds, unless it says otherwise.
 
@@ -3100,6 +3211,66 @@ Smaller: form controls name `Arial`, `performance.navigation` has its interface.
 **Broken in WPT:** `white-space-trim-block-in-inline`. We don't have `white-space-trim`; the test passed only because of the wrong line break.
 
 **Wrong tracks.** yr.no never finished loading, which looked like our fault, since two older builds loaded it. It was one tracker's server that had just stopped answering; minutes later the older builds waited too. A freehand line in Excalidraw ended before the pointer did; in Chrome it ends at the same pixel. Differences in `currentSrc` on the Guardian were pictures that Chrome had not loaded yet.
+
+**A page that couldn't stop its own worker.** Messages nobody has taken count as the sender's memory. A page that flooded a worker
+was interrupted at its limit of 512 MB, and because the messages still lay there, so was its next script, even one that only wanted to
+call `terminate()`. Whether that happened depended on how fast the worker took them: `greedy_workers` failed 2 times out of 6 on one
+tree and 0 out of 4 on another. Now `postMessage` throws a `DataCloneError` once 256 MB are waiting, and `terminate()` throws the
+messages away itself. The test takes 3 s instead of 49 and passed 20 times out of 20.
+
+## 133. Changes that can't get out of their element
+
+A letter typed in Wikipedia's search on "Polska" laid out 36,500 boxes, although the field is a fixed box and nothing around it can tell what is written there. A script that moved a hidden element of its own (`div.imeselector`, several times per letter) cost as much.
+
+**What others tripped over.** Chromium and WebKit decide by the style of an element whether a change stops at it ("relayout boundary"), and had to take cases back one by one: widths in percent that a shrinking ancestor reads from the content ([Chromium](https://codereview.chromium.org/2643703002), [WebKit](https://lists.webkit.org/pipermail/webkit-changes/2022-November/278956.html), whose fix was itself [reverted](https://lists.webkit.org/pipermail/webkit-changes/2022-December/279685.html) because pages loaded slower), heights in percent that turn into `auto`, [baselines](https://bugs.webkit.org/show_bug.cgi?id=288421), [lines](https://bugs.webkit.org/show_bug.cgi?id=290359). About Servo nothing was found.
+
+**Here the style only proposes, and the result decides.** `layout/src/local.rs` takes boxes out of the flow, text fields, and boxes of a fixed size with a context of their own. It lays out the inside, then compares what the surroundings read from it: both baselines and the height of the text. When they differ, the page goes the usual way. So it does with columns, vertical text, anchors, first letters and clamped lines. The plan of the display list is mended for that box too, and a page that shrinks because of it gets a new plan. A change of the list alone no longer makes a new plan either, unless something that moves has changed its style meanwhile: commands are filled into the old one.
+
+"War" and then "sza" typed in the search on "Polska", five pairs in turns, `pomiar`, load average 6 to 11, against main with 117 in it; median and largest layout in ms:
+
+| | before | after |
+|---|---:|---:|
+| a letter in the field | 58.1 (112) | 6.3 (9) |
+| styles only | 40.9 (64) | 2.3 (61) |
+| suggestions coming and changing, and mixed changes | 48.4 (92) | 14.1 (49) |
+| list only, about once in a run | 27.7 (29) | 21.1 (26) |
+| all layouts from the first letter on, median of the sums | 1449 | 360 |
+
+Chromium needs about 0.5 ms for a letter and 148 to 197 ms for all of it. The two are not quite the same work: our figures include the plan of the list, and Chromium's are its counters of layout and style. What we have left per letter is mostly walks over all boxes to find a few. The menu that appears still takes the usual way, up to 49 ms, because the element around it gets a new child.
+
+**Random changes** compared with a layout from nothing, as in 97, now also inside such elements, with letters typed into fields, and the mended list compared by pixels. The first searches, with 3,600 documents, were not enough (see below). The last ones, on the final code, are at the end of this section. On the way there were, among others:
+
+- `display: none` taken for a new colour. The quick way for colours put the old `display` into the new style before comparing, so a menu that closed stayed open. That was possible before on pages with vertical text; the new code would have brought it to all pages.
+- A `::first-letter` that goes away leaves no trace in the new style.
+- An element with `display: contents` has no box, but what it generates does.
+- Lines between columns get their colour from the layout, so a new `currentColor` didn't reach them. WPT found this one (two tests), not the random changes: they didn't compare those colours, and now they do.
+- A block with `text-box: trim-both` cuts the last line even deep inside an element of a fixed size. It showed only in the last search, once in 900 documents.
+- `<img style="display: contents">` and controls were still drawn. By the specification nothing is left of them.
+
+A search on other seeds, run before the merge, still found two differences, so 3,600 documents were too few:
+
+- Two changes at once, one of which stayed in its element while the other turned out to need the whole page. The first was then already in the tree, the new tree came out equal to it, and equal means that only colours are to be repainted. What had changed was never painted. It depended on the random order of a set, so the same seed failed in 25 of 60 runs. The order is now fixed, and a tree changed halfway counts as different.
+- An element that moved into a `@container` kept the old styles inside. That was the test, on main too: it said of the moved element that what is in it stays as it was, while the browser has always looked at all of it again. The browser's own test now has such a move.
+
+While these were checked, a third one turned up, once in about 10,000 documents: an element whose `::after` appeared was taken for one that already had it, because a child with `display: contents` had the same one, and what such a child generates lies in the parent's box.
+
+Wider and wider searches followed, with tens of thousands of documents. Most of what they found was on main too, and section 128 lists it. Two more came with this work. A `<td>` in a grid became `display: block`. Items of a grid are blocks anyway, so the styles were equal and nothing seemed to have changed, but the box was still built as a cell of a table. Now an item is built as a block from the start, and the code that turned rows back into blocks afterwards is gone.
+
+The other was a `<body>` with `position: absolute`. It counted as an element that nothing around can look into, but the page takes its background and scrolling from it, so a new background stayed inside. Now `<html>` and `<body>` are never such elements.
+
+The pixel test used to compare the list only after a change inside an element. Now it does so after changes of colours alone too, and that showed a fault that main has too: a `<body>` that got its first background between the plan of the list and its commands left the page white.
+
+**The first whole layout** of the same article (saved without scripts and pictures, loaded four times): 12.71 to 12.84 billion instructions before, 11.13 to 11.14 after, for the whole program, so 12.5 % fewer.
+
+- Of 1.13 million rules tried, 845,000 were turned down because of the ancestors, with the same answer for each of the siblings. Mostly rules without names, like `.wikiflex > *`. A long list is now sifted once per parent.
+- Quick conditions of a selector go first: `a:not([role=button]):hover` asks for the mouse before the attribute.
+- A font remembers its glyphs for the characters below U+0250.
+
+Wall time wasn't fit for judging this: under the same load the medians of one program differed by a third between rounds, and the first of these steps once looked like 20 % when it was 2 to 3.
+
+**The last searches, on the final code.** 6,000 seeds compared by pixels (51000000 to 51005999) and 6,000 compared by layout, with three documents to a seed (52000000 to 52005999): no difference and no hang. The round before it, on almost the same code, had other seeds, as many of them, and was clean too. The round before that still had three faults in 12,000 seeds, so a clean round means rare, not none.
+
+**Two of these faults were in the idea itself**, not beside it: the change that stopped halfway, and the `<body>` out of the flow. Both let something out of an element that was said to keep it in.
 
 ## Do zbadania
 

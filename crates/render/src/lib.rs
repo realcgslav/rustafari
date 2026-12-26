@@ -1,5 +1,6 @@
 //! Malowanie: układ strony → lista poleceń w pikselach CSS → piksele ekranu.
 
+mod crew;
 mod damage;
 mod data;
 mod effect;

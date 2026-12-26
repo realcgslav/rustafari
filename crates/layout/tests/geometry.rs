@@ -903,3 +903,13 @@ fn inner_margins_of_a_list() {
 fn hidden_inputs_stay_hidden() {
     check("<style>input,noscript{display:block;height:50px}</style><input type=hidden><input type=HIDDEN style='display:flex'><noscript>x</noscript><p id=a style='margin:0;height:10px'>", &[("a", [0., 0., 800., 10.])]);
 }
+
+/// Without a box there is nothing left of what is replaced or of a control, while other elements leave their content.
+#[test]
+fn contents_of_replaced_elements() {
+    for tag in ["img", "input", "canvas", "svg", "select", "textarea", "progress"] {
+        check(&format!("<{tag} style='display:contents;counter-reset:n 4'></{tag}><p id=a style='margin:0;height:10px'>"), &[("a", [0., 0., 800., 10.])]);
+    }
+    check("<br style='display:contents'><p id=a style='margin:0;height:10px'>", &[("a", [0., 0., 800., 10.])]);
+    check("<div style='display:contents'>x</div><p id=a style='margin:0;height:10px'>", &[("a", [0., 20., 800., 10.])]);
+}
