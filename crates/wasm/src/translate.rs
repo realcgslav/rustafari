@@ -1057,7 +1057,8 @@ impl<'m, const WRITE: bool> Walk<'m, WRITE> {
                 if op == 0x13 {
                     self.tail_types(&ty.results)?;
                     self.slow(slow::TAIL_INDIRECT, [a, b, n], t, table);
-                    return Ok(self.unreachable());
+                    self.unreachable();
+                    return Ok(());
                 }
                 if table == 0 {
                     self.op(Op::new(Code::CallIndirect, a, b, t));

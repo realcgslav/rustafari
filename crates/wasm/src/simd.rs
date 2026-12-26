@@ -88,6 +88,7 @@ macro_rules! vectors {
                 each(|i| $t::from_le_bytes(each(|k| b[i * (16 / $n) + k])))
             }
             #[inline(always)]
+            #[allow(clippy::modulo_one)]
             fn write(self, regs: &Regs, r: u16) {
                 let b: [u8; 16] = each(|i| self[i / (16 / $n)].to_le_bytes()[i % (16 / $n)]);
                 u128::from_le_bytes(b).write(regs, r);
@@ -257,7 +258,7 @@ numeric! {
     0x70 add_sat_u8x16(x: u8x16, y: u8x16) -> u8x16 = each(|i| x[i].saturating_add(y[i]));
     0x72 sub_sat_i8x16(x: i8x16, y: i8x16) -> i8x16 = each(|i| x[i].saturating_sub(y[i]));
     0x73 sub_sat_u8x16(x: u8x16, y: u8x16) -> u8x16 = each(|i| x[i].saturating_sub(y[i]));
-    0x7B avgr_u8x16(x: u8x16, y: u8x16) -> u8x16 = each(|i| ((x[i] as u16 + y[i] as u16 + 1) / 2) as u8);
+    0x7B avgr_u8x16(x: u8x16, y: u8x16) -> u8x16 = each(|i| (x[i] as u16 + y[i] as u16).div_ceil(2) as u8);
     0x76 min_i8x16(x: i8x16, y: i8x16) -> i8x16 = each(|i| x[i].min(y[i]));
     0x77 min_u8x16(x: u8x16, y: u8x16) -> u8x16 = each(|i| x[i].min(y[i]));
     0x78 max_i8x16(x: i8x16, y: i8x16) -> i8x16 = each(|i| x[i].max(y[i]));
@@ -273,7 +274,7 @@ numeric! {
     0x90 add_sat_u16x8(x: u16x8, y: u16x8) -> u16x8 = each(|i| x[i].saturating_add(y[i]));
     0x92 sub_sat_i16x8(x: i16x8, y: i16x8) -> i16x8 = each(|i| x[i].saturating_sub(y[i]));
     0x93 sub_sat_u16x8(x: u16x8, y: u16x8) -> u16x8 = each(|i| x[i].saturating_sub(y[i]));
-    0x9B avgr_u16x8(x: u16x8, y: u16x8) -> u16x8 = each(|i| ((x[i] as u32 + y[i] as u32 + 1) / 2) as u16);
+    0x9B avgr_u16x8(x: u16x8, y: u16x8) -> u16x8 = each(|i| (x[i] as u32 + y[i] as u32).div_ceil(2) as u16);
     0x95 mul_i16x8(x: i16x8, y: i16x8) -> i16x8 = each(|i| x[i].wrapping_mul(y[i]));
     0x96 min_i16x8(x: i16x8, y: i16x8) -> i16x8 = each(|i| x[i].min(y[i]));
     0x97 min_u16x8(x: u16x8, y: u16x8) -> u16x8 = each(|i| x[i].min(y[i]));
@@ -456,12 +457,12 @@ memory! {
     0x00 load |op, rest, regs, mem| u128::from_le_bytes(bytes(op, regs, mem)?).write(regs, op.a);
     0x01 load_i8x8 |op, rest, regs, mem| {
         let b: [u8; 8] = bytes(op, regs, mem)?;
-        let v: i16x8 = each(|i| i8::from_le_bytes(each(|k| b[1 * i + k])) as i16);
+        let v: i16x8 = each(|i| i8::from_le_bytes(each(|k| b[i + k])) as i16);
         v.write(regs, op.a);
     };
     0x02 load_u8x8 |op, rest, regs, mem| {
         let b: [u8; 8] = bytes(op, regs, mem)?;
-        let v: u16x8 = each(|i| u8::from_le_bytes(each(|k| b[1 * i + k])) as u16);
+        let v: u16x8 = each(|i| u8::from_le_bytes(each(|k| b[i + k])) as u16);
         v.write(regs, op.a);
     };
     0x03 load_i16x4 |op, rest, regs, mem| {

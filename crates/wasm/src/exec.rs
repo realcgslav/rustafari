@@ -456,7 +456,7 @@ operations! {
         store!(r!(regs[op.b]) as u32 as usize + op.imm as usize, 4, r!(regs[op.a]) as u32, rest, mem, ctx);
     }
     Store64 |op, rest, regs, mem, ctx| {
-        store!(r!(regs[op.b]) as u32 as usize + op.imm as usize, 8, r!(regs[op.a]) as u64, rest, mem, ctx);
+        store!(r!(regs[op.b]) as u32 as usize + op.imm as usize, 8, r!(regs[op.a]), rest, mem, ctx);
     }
     Store8I |op, rest, regs, mem, ctx| {
         store!(r!(regs[op.b]) as u32 as usize + op.imm as usize, 1, op.a as i16 as u8, rest, mem, ctx);
@@ -540,7 +540,7 @@ operations! {
     }
     Store64At |op, rest, regs, mem, ctx| {
         let at = (r!(regs[op.b]) as u32).wrapping_add(r!(regs[op.c()]) as u32) as usize + op.d() as usize;
-        store!(at, 8, r!(regs[op.a]) as u64, rest, mem, ctx);
+        store!(at, 8, r!(regs[op.a]), rest, mem, ctx);
     }
 
     // The low half of the first results doesn't depend on the high halves, so those operations serve `i32` too.

@@ -234,7 +234,7 @@ impl<'a> Reader<'a> {
         let n = self.u32()? as usize;
         let at = self.at;
         let b = self.take(n)?;
-        std::str::from_utf8(b).or_else(|_| Err(Error { message: "malformed UTF-8 encoding".into(), offset: at }))
+        std::str::from_utf8(b).map_err(|_| Error { message: "malformed UTF-8 encoding".into(), offset: at })
     }
     pub fn val_type(&mut self) -> Res<ValType> {
         let b = self.byte()?;
