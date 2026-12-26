@@ -3643,7 +3643,7 @@ For the first two the last step is inside the noise of the clock, so instruction
 | busy computer | 27.9 / 89 ms | 23.5 / 123 ms | 22.5 / 114 ms |
 | half idle or less busy | 22.1 / 74 ms | 18.2 / 47 ms | 18.9 / 39 ms |
 
-So the plan did not make scrolling itself more even than counters and floats had. The article only makes a dozen plans in such a ride. What is left in the worst gaps isn't layout.
+So the plan did not make scrolling itself more even than counters and floats had. The article only makes a dozen plans in such a ride. In the calmer ride four of the five longest gaps (33 to 39 ms) are still the moment when a new section gets marked in the contents: 16 to 21 ms of layout, 6 to 7 of commands and 3 to 5 of painting, all in one frame. The fifth is one slow painting.
 
 **What went wrong on the way.** The first version of the plan passed all tests and did nothing on the real page: it gave up on pages with columns, where the sources are, and was slower than before. Only a count of the boxes it looked at showed that, and a test now holds that count. In the notes about counters, an element that touched one counter twice, once its own way and once through `counters()`, kept only the nearer origin, and old numbers would have stayed on the page. A test found it. The random search couldn't have, because its rules used `counters()` only where the counter was started; now they don't.
 
