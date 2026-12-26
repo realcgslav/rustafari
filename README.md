@@ -151,6 +151,7 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - **Interaction:** `:hover`, `:focus` and `:active`, text selection in the page's own colours (`::selection`), highlights from scripts (`CSS.highlights`), links to words on a page (`#:~:text=`), the clipboard, scrollable areas, `position: sticky`. On a touchpad the page speeds up with the fingers and keeps rolling after they lift.
 - **JavaScript engine:** the modern language with modules, classes, `async` and generators, its own regular expressions, no dependencies and no `unsafe`. It passes 99.9% of the test262 tests we run. The garbage collector works in small steps: scrolling through wp.pl and gazeta.pl, its longest stop is about 4 ms of CPU time, where it was 57 and 45. It runs lodash, prettier and the TypeScript compiler, among others.
 - **Scripts on pages:** the DOM, events, modules, `fetch`, history, observers, custom elements and Shadow DOM from script. A page without scripts doesn't start the JavaScript engine and pays no memory for it. Set `RUSTAFARI_KONSOLA=1` in the environment to print console messages.
+- **WebAssembly:** our own interpreter, without `unsafe` and without machine code made at run time. SIMD and exceptions are in. Doom runs at about its full 35 frames a second, and SQLite, OpenCV, Graphviz and ffmpeg work. A page that doesn't use it pays nothing for it.
 - **What pages keep and share:** `localStorage` and IndexedDB stay after the program closes, apart for each site and in your own folder. Tabs and workers of one site share them, with locks between them. Editors in pages have undo, bold and italic, and a page with unsaved changes asks before it is left. WebSocket and `EventSource` lines that may be silent for hours, requests with cookies to other servers of the same site when they agree (cookies of other sites are blocked), `crypto.subtle`, dialogs of scripts, and writing in `contenteditable` (undo and bold there are still missing). A page may write to the clipboard only right after you do something, and may never read it unless you paste. Position, camera, microphone and notifications are always refused.
 - **Embedded pages:** `<iframe>`, `<object>` and `<embed>` with scripts, `postMessage`, `sandbox` and history. One site can't look inside another, but our code enforces that, not a separate process. A page with one frame takes 28 MB, with ten 69 MB.
 - **Canvas:** 2D `canvas` and `OffscreenCanvas`, on the same rasterizer as the rest of the page.
@@ -177,7 +178,8 @@ The third measure is real pages. [`tools/geometria.py`](tools/geometria.py) give
 - portals left open for ten minutes take 120 MB (wp.pl), 330 MB (onet.pl) and 410 MB (gazeta.pl), part of it garbage of their scripts. Chrome takes 540 MB on wp.pl and 840 MB on gazeta.pl, Firefox 750 and 1160 (one run each)
 - Google Docs opens a document and saves what is typed, under a notice that the browser isn't supported. Google Sheets opens too. In Google Slides words overlap, because positions inside `<svg>` can't be asked for yet
 - isolating sites in separate processes. A memory bug in the engine wouldn't stop at a frame's boundary, so the protection is weaker than in Chrome
-- in scripts: `OffscreenCanvas` in workers (Web Workers and `SharedWorker` work, at about 0.24 MB for an idle one), WebAssembly, WebGL, and positions and sizes inside `<svg>`
+- in scripts: `OffscreenCanvas` in workers (Web Workers and `SharedWorker` work, at about 0.24 MB for an idle one), WebGL, and positions and sizes inside `<svg>`
+- in WebAssembly: threads with shared memory, types with a garbage collector, and calls that wait for a promise. It is interpreted, so heavy work is slow: Squoosh needs 18 to 29 s for a photo
 - in the JavaScript engine: compiling to machine code (JIT), `Temporal` and full `Intl`
 - shadows and underlines in `::selection` and `::highlight()`, and `caret-shape`
 - `corner-shape`, `border-shape` and `offset-path: url()`
@@ -229,7 +231,7 @@ What a person waits for is a different question from a finished screenshot, so t
 | [WPT](https://wpt.fyi), scripts | subtests: `dom` 95.5%, `html/dom` 99.0%, `css/selectors` 90.8%. Only subtests that reported in are counted: 1066 of 1229 files ran to the end |
 | [test262](https://test262.fyi), the JavaScript language | 44,555 of 54,111 (82.3%), or 99.9% without the skipped ones. Most of those are `Temporal`, which we don't have |
 | [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | runs unmodified, all 32 suites. The score is 4.45 ± 0.36, measured without a window, before the latest work on the engine. Not yet compared with Chrome and Firefox |
-| [JetStream 3](https://browserbench.org/JetStream/), JavaScript tests only | losing: 21.2, against 31.7 for V8 without its JIT and 117.3 with it. All 62 tests run, in a third of the memory V8 takes. The tests with WebAssembly don't run. Our own shell comparison with 5 iterations, not an official score |
+| [JetStream 3](https://browserbench.org/JetStream/), JavaScript tests only | losing: 21.2, against 31.7 for V8 without its JIT and 117.3 with it. All 62 tests run, in a third of the memory V8 takes. The tests with WebAssembly aren't measured yet. Our own shell comparison with 5 iterations, not an official score |
 | [MotionMark](https://browserbench.org/MotionMark/) | not run yet |
 | JavaScript microbenchmarks, interpreter only | losing: 721 ms against 589 ms for V8 without its JIT and 138 ms with it, on the same computer |
 
@@ -292,6 +294,7 @@ cargo run --release -p rf-engine --example obok -- target/obok tools/wyglad/*.ht
 | `crates/net` | URLs and HTTP |
 | `crates/engine` | loading and putting a page together |
 | `crates/js` | the JavaScript engine |
+| `crates/wasm` | the WebAssembly engine |
 | `crates/script` | the DOM and other browser APIs for scripts |
 | `crates/shell` | the window and the interface |
 

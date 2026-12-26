@@ -195,7 +195,12 @@ impl Packer<'_> {
                 self.view(vm, buf, None, offset, len)?
             }
             Kind::Arguments(_) => Part::Object(self.fields(vm, o)?),
-            Kind::WasmModule(m) => Part::Module(m.clone()),
+            Kind::WasmModule(m) => {
+                let m = m.clone();
+                // The host may refuse it, because a module can't be kept on the disk.
+                (self.host)(vm, o)?;
+                Part::Module(m)
+            }
             Kind::Wasm(_) => return Err(refuse(vm)),
             _ => match (self.host)(vm, o)? {
                 Some(i) => Part::Host(i),

@@ -283,7 +283,7 @@
     constructor(title, o) {
       if (!arguments.length) throw new TypeError("Failed to construct 'Notification': 1 argument required, but only 0 present.");
       super();
-      keepNotice(this, `${title}`, `${o?.dir ?? 'auto'}`, `${o?.lang ?? ''}`, `${o?.body ?? ''}`, `${o?.tag ?? ''}`, `${o?.icon ?? ''}`, o?.data ?? null);
+      keepNotice(this, `${title}`, `${o?.dir ?? 'auto'}`, `${o?.lang ?? ''}`, `${o?.body ?? ''}`, `${o?.tag ?? ''}`, `${o?.icon ?? ''}`, o?.data == null ? null : $.cloneKept(o.data));
       // Nobody has given a permission, so none is ever shown.
       $.task(() => $.fire(this, 'Event', 'error'));
     }

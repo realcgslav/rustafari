@@ -2,7 +2,7 @@
 //!
 //! If one weren't, each time it runs would leave something on the stack, and a long loop would end the program. The
 //! language promises nothing here, so before the first function gets its code every operation runs twice, and an
-//! operation behind it says how deep the stack is. That takes some tens of microseconds, once in the life of the
+//! operation behind it says how deep the stack is. That takes about half a millisecond, once in the life of the
 //! program. If the depth ever differs, [`spread`] puts a [`Code::Yield`] before every operation, which returns to the
 //! loop: slower, but the stack never grows.
 
@@ -12,8 +12,8 @@ use crate::simd;
 use crate::{Module, Store, Trap};
 use std::sync::{Arc, OnceLock};
 
-/// A memory of 16 pages, a table with the function 1, a global variable, and three functions that do nothing.
-const BYTES: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x04\x03\0\0\0\x04\x04\x01\x70\0\x01\x05\x03\x01\0\x10\x06\x06\x01\x7E\x01\x42\0\x0B\
+/// A memory of 5 pages, a table with the function 1, a global variable, and three functions that do nothing.
+const BYTES: &[u8] = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x03\x04\x03\0\0\0\x04\x04\x01\x70\0\x01\x05\x03\x01\0\x05\x06\x06\x01\x7E\x01\x42\0\x0B\
     \x09\x07\x01\0\x41\0\x0B\x01\x01\x0A\x0A\x03\x02\0\x0B\x02\0\x0B\x02\0\x0B";
 /// The first registers: a zero or an address, and ones.
 const FIRST: [[u64; 5]; 2] = [[0, 1, 1, 1, 1], [8, 0, 1, 0, 1]];
@@ -32,7 +32,7 @@ fn sample(ops: &mut Vec<Op>, (code, n): (Code, u16)) {
     let op = Op::new(code, 8, 0, 2u32 | 4 << 16).with(n);
     match code {
         _ if code.is_jump() => ops.push(Op { c: next, ..op }),
-        BrTable => ops.extend([Op::new(code, 1, 0, 0u32), Op::data(next + 1), Op::data(next + 1)]),
+        BrTable => ops.extend([Op::new(code, 1, 0, 0u32), Op::data(next + 2), Op::data(next + 2)]),
         GlobalGet | GlobalSet => ops.push(Op { c: 0, ..op }),
         CallIndirect => ops.push(Op::new(code, 16, 5, 0u32)),
         Call => ops.push(Op::new(code, 16, 0, 1u32)),
@@ -48,14 +48,13 @@ fn plain(code: Code) -> Op {
 }
 
 /// Runs a function that may call another, which does `callee`, and that a third. Gives the depths of the stack at the
-/// marks, and why it stopped.
-fn run(ops: &[Op], callee: Op, first: [u64; 5]) -> (Vec<usize>, Exit) {
+/// marks, and why it stopped. A new store costs more than the operations, so all runs can share one.
+fn run(store: &mut Store, ops: &[Op], callee: Op, first: [u64; 5]) -> (Vec<usize>, Exit) {
     let module = Arc::new(Module::new(BYTES).expect("a valid module"));
     for (f, ops) in [ops, &[callee], &[plain(Code::Ret)]].into_iter().enumerate() {
         let code = FuncCode { ops: ops.iter().map(Instr::new).collect(), regs: 32, catches: Box::default() };
         let _ = module.funcs[f].code.set(Some(Box::new(code)));
     }
-    let mut store = Store::default();
     let inst = store.instantiate(module, &[]).expect("nothing to go wrong");
     let mut marks = Vec::new();
     let Ok(call) = store.begin(store.func(inst, 0), &first) else { return (marks, Exit::Return) };
@@ -69,21 +68,32 @@ fn run(ops: &[Op], callee: Op, first: [u64; 5]) -> (Vec<usize>, Exit) {
     (marks, end)
 }
 
+/// The depths of the stack around every operation, for each run of the probe. `None` if one didn't get to its end.
+fn depths() -> Option<Vec<Vec<usize>>> {
+    let mut ops = vec![plain(Code::Mark)];
+    for s in all() {
+        sample(&mut ops, s);
+        ops.push(plain(Code::Mark));
+    }
+    ops.push(plain(Code::Unreachable));
+    let whole = |(marks, end): (Vec<usize>, Exit), want: usize| (matches!(end, Exit::Trap(Trap::Unreachable)) && marks.len() == want).then_some(marks);
+    let call = [plain(Code::Mark), Op::new(Code::Call, 16, 0, 1u32), plain(Code::Mark), plain(Code::Unreachable)];
+    let returns = [plain(Code::Ret), plain(Code::Ret1), plain(Code::RetN), Op::new(Code::TailCall, 0, 0, 2u32)];
+    let store = &mut Store::default();
+    store.make_stack(256, 8);
+    let mut out = Vec::new();
+    for f in FIRST {
+        out.push(whole(run(store, &ops, returns[0], f), all().count() + 1)?);
+    }
+    for r in returns {
+        out.push(whole(run(store, &call, r, FIRST[0]), 2)?);
+    }
+    Some(out)
+}
 /// Whether every operation ends with a jump in this build.
 pub(crate) fn jumps() -> bool {
     static JUMPS: OnceLock<bool> = OnceLock::new();
-    *JUMPS.get_or_init(|| {
-        let mut ops = vec![plain(Code::Mark)];
-        for s in all() {
-            sample(&mut ops, s);
-            ops.push(plain(Code::Mark));
-        }
-        ops.push(plain(Code::Unreachable));
-        let level = |(marks, end): (Vec<usize>, Exit), want: usize| matches!(end, Exit::Trap(Trap::Unreachable)) && marks.len() == want && marks.iter().all(|m| *m == marks[0]);
-        let call = [plain(Code::Mark), Op::new(Code::Call, 16, 0, 1u32), plain(Code::Mark), plain(Code::Unreachable)];
-        let returns = [plain(Code::Ret), plain(Code::Ret1), plain(Code::RetN), Op::new(Code::TailCall, 0, 0, 2u32)];
-        FIRST.iter().all(|&f| level(run(&ops, returns[0], f), all().count() + 1)) && returns.iter().all(|&r| level(run(&call, r, FIRST[0]), 2))
-    })
+    *JUMPS.get_or_init(|| depths().is_some_and(|d| d.iter().all(|marks| marks.iter().all(|m| *m == marks[0]))))
 }
 
 /// The same function with a [`Code::Yield`] before every operation. What leads to an operation then leads to that.
@@ -116,6 +126,7 @@ pub(crate) fn spread(ops: &mut Vec<Op>, catches: &mut [Catch]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exec::here;
 
     /// The probe looks once at each operation. This is what it stands for: tens of thousands of times on a small stack.
     #[test]
@@ -128,10 +139,29 @@ mod tests {
                 let mut ops = Vec::new();
                 (0..40_000).for_each(|_| sample(&mut ops, s));
                 ops.push(plain(Code::Unreachable));
-                matches!(run(&ops, plain(Code::Ret), FIRST[0]).1, Exit::Trap(Trap::Unreachable))
+                matches!(run(&mut Store::default(), &ops, plain(Code::Ret), FIRST[0]).1, Exit::Trap(Trap::Unreachable))
             });
             assert!(done.unwrap().join().unwrap(), "{s:?}");
         }
+    }
+    /// The probe is worth nothing if a deeper call looks the same.
+    #[test]
+    fn a_deeper_stack_has_another_address() {
+        #[inline(never)]
+        fn deeper() -> usize {
+            std::hint::black_box(here()) + std::hint::black_box(0)
+        }
+        assert!(deeper() < here());
+        let local = 0u8;
+        assert!((&raw const local as usize).abs_diff(here()) < 1 << 16);
+    }
+    /// A sample that stops the probe early would make every build take the slow way, and nothing else would tell.
+    #[test]
+    fn the_probe_gets_to_its_end() {
+        assert!(depths().is_some());
+        let t = std::time::Instant::now();
+        depths();
+        println!("the probe takes {:?}", t.elapsed());
     }
     #[test]
     fn the_probe_sees_calls_that_are_no_jumps() {

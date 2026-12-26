@@ -149,7 +149,7 @@
         }
         to = p[HREF];
       }
-      record(to, data === null || typeof data !== 'object' ? data ?? null : $.clone(data), replace, false);
+      record(to, data === null || typeof data !== 'object' ? data ?? null : $.cloneKept(data), replace, false);
     };
     pushState(data, unused, url) { this.#change(data, url, false); }
     replaceState(data, unused, url) { this.#change(data, url, true); }

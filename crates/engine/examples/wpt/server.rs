@@ -85,6 +85,11 @@ fn talk(s: TcpStream, root: &Path, report: &str, ports: [u16; 2]) {
                 None => {}
             }
         }
+        // `?pipe=header(Name,value)` asks for a header, and an empty value for none of the kind.
+        let asked = query.split('&').find_map(|p| p.strip_prefix("pipe=header(")?.strip_suffix(')')?.split_once(','));
+        if let Some((name, value)) = asked {
+            head += &format!("{name}: {}\r\n", String::from_utf8_lossy(&rf_net::percent_decode(value)));
+        }
         if !head.to_ascii_lowercase().contains("content-type:") {
             head += &format!("Content-Type: {kind}\r\n");
         }

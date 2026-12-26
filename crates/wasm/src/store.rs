@@ -1,7 +1,7 @@
 //! Everything that lives: instances, memories, tables, global variables, and the stack of calls.
 
 use crate::code::{Catch, slow};
-use crate::exec::{Context, Exit, NOBODY, Place, WINDOW};
+use crate::exec::{Context, Exit, NOBODY, Packed, Place, WINDOW};
 use crate::module::{Init, Item, Items, Mode, Module, Step};
 use crate::types::*;
 use crate::{NULL, Trap};
@@ -239,7 +239,7 @@ pub struct Store {
     types: Vec<FuncType>,
     type_numbers: HashMap<FuncType, u32>,
     stack: Vec<u64>,
-    frames: Vec<Place>,
+    frames: Vec<Packed>,
     depth: usize,
     at: Place,
     /// The first register free for a call from outside.
@@ -750,14 +750,18 @@ impl Store {
         }
         Ok(())
     }
+    /// Room for so many registers and calls.
+    pub(crate) fn make_stack(&mut self, registers: usize, calls: usize) {
+        self.stack = vec![0; registers + WINDOW];
+        self.frames = vec![[0; 4]; calls];
+    }
 
     // ----- calls -----
 
     /// Begins a call of a function of an instance. The arguments take as many registers as their types say.
     pub fn begin(&mut self, func: u64, args: &[u64]) -> Result<Call, Trap> {
         if self.stack.is_empty() {
-            self.stack = vec![0; STACK + WINDOW];
-            self.frames = vec![NOWHERE; DEPTH];
+            self.make_stack(STACK, DEPTH);
         }
         let call = Call { base: self.top, before: self.at, depth: self.depth, top: self.top, results: slots(&self.types[self.type_of(func) as usize].results) };
         if self.depth >= DEPTH || self.top as usize >= STACK {
@@ -778,12 +782,12 @@ impl Store {
     }
     /// The functions running now, the innermost first: their instances and numbers.
     pub fn trace(&self) -> impl Iterator<Item = (u32, u32)> {
-        [self.at].into_iter().chain(self.frames[..self.depth].iter().rev().copied()).filter(|p| p.inst != NOBODY).map(|p| (p.inst, p.func))
+        [self.at].into_iter().chain(self.frames[..self.depth].iter().rev().map(|p| Place::unpack(*p))).filter(|p| p.inst != NOBODY).map(|p| (p.inst, p.func))
     }
 
     /// Goes on in the function `func`, whose window begins at `base`. The caller is noted.
     fn enter(&mut self, func: u64, base: u32) {
-        self.frames[self.depth] = self.at;
+        self.frames[self.depth] = self.at.pack();
         self.depth += 1;
         let (inst, f) = func_of(func);
         self.at = Place { inst, func: f, pc: 0, base };
@@ -791,7 +795,7 @@ impl Store {
     /// Returns to the caller.
     fn leave(&mut self) {
         self.depth -= 1;
-        self.at = self.frames[self.depth];
+        self.at = Place::unpack(self.frames[self.depth]);
     }
     /// Calls the function behind a reference with the arguments from the register `at` on. `None`: it goes on here.
     fn invoke(&mut self, func: u64, at: u32) -> Result<Option<Outcome>, Trap> {
@@ -930,7 +934,7 @@ impl Store {
                 return true;
             }
             self.depth -= 1;
-            self.at = self.frames[self.depth];
+            self.at = Place::unpack(self.frames[self.depth]);
         }
         false
     }

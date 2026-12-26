@@ -31,6 +31,18 @@ pub(crate) struct Place {
     /// The first register of the function.
     pub base: u32,
 }
+/// A [`Place`] in the stack of calls. An array of zeroes takes no memory until it is written, and one of structures would.
+pub(crate) type Packed = [u32; 4];
+impl Place {
+    #[inline(always)]
+    pub fn pack(self) -> Packed {
+        [self.inst, self.func, self.pc, self.base]
+    }
+    #[inline(always)]
+    pub fn unpack([inst, func, pc, base]: Packed) -> Place {
+        Place { inst, func, pc, base }
+    }
+}
 /// In place of an instance: here ends what was called from outside.
 pub(crate) const NOBODY: u32 = u32::MAX;
 
@@ -105,7 +117,7 @@ pub(crate) struct Context<'a> {
     pub fuel: i32,
     pub depth: usize,
     pub stack: &'a [Cell<u64>],
-    pub frames: &'a mut [Place],
+    pub frames: &'a mut [Packed],
     pub module: &'a Module,
     pub inst: &'a Instance,
     pub table: &'a [u64],
@@ -135,8 +147,10 @@ pub(crate) use handler;
 
 /// An address on the stack of this thread, near its end.
 #[inline(never)]
-fn here() -> usize {
-    std::hint::black_box(&0u8) as *const u8 as usize
+pub(crate) fn here() -> usize {
+    // A variable of its own: `&0` would be a constant in the program, at the same address for every caller.
+    let on_the_stack = std::hint::black_box(0u8);
+    std::hint::black_box(&raw const on_the_stack) as usize
 }
 
 #[inline(always)]
@@ -146,7 +160,7 @@ fn window(stack: &[Cell<u64>], base: usize) -> Option<&Regs> {
 
 impl<'a> Context<'a> {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(at: Place, fuel: i32, depth: usize, stack: &'a [Cell<u64>], frames: &'a mut [Place], module: &'a Module, inst: &'a Instance, table: &'a [u64], globals: &'a mut [Global]) -> Self {
+    pub fn new(at: Place, fuel: i32, depth: usize, stack: &'a [Cell<u64>], frames: &'a mut [Packed], module: &'a Module, inst: &'a Instance, table: &'a [u64], globals: &'a mut [Global]) -> Self {
         Context { code: &[], at, fuel, depth, stack, frames, module, inst, table, globals, exit: Exit::Return, ip: &[] }
     }
     /// Runs until something stops it. Where it is then stands in `at`.
@@ -308,7 +322,7 @@ macro_rules! call {
             return;
         };
         let Some(caller) = $ctx.frames.get_mut($ctx.depth) else { return $ctx.trap($rest, Trap::StackOverflow) };
-        *caller = Place { pc, ..$ctx.at };
+        *caller = Place { pc, ..$ctx.at }.pack();
         $ctx.depth += 1;
         enter!(callee, f, $shift, $rest, $regs, $ctx);
     }};
@@ -317,6 +331,7 @@ macro_rules! ret {
     ($rest:ident, $regs:ident, $ctx:ident) => {{
         $ctx.depth -= 1;
         let Some(&caller) = $ctx.frames.get($ctx.depth) else { return };
+        let caller = Place::unpack(caller);
         let me = $ctx.at.inst;
         $ctx.at = caller;
         if caller.inst != me {

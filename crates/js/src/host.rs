@@ -27,6 +27,9 @@ impl Vm {
     pub fn is_wasm_buffer(&self, o: ObjId) -> bool {
         matches!(&self.heap.objs[o.0].kind, Kind::Buffer(b) if b.fixed)
     }
+    pub fn is_wasm_module(&self, o: ObjId) -> bool {
+        matches!(self.heap.objs[o.0].kind, Kind::WasmModule(_))
+    }
     /// Dane z [`Vm::set_host`]. Zły typ to błąd gospodarza, a nie strony.
     pub fn host<T: 'static>(&self) -> Rc<T> {
         self.realms[self.realm].data.clone().and_then(|d| d.downcast().ok()).expect("brak danych gospodarza")
