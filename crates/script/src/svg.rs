@@ -45,6 +45,8 @@ pub(crate) fn trace(vm: &mut Vm, a: Args) -> R {
     Ok(vm.array(all).into())
 }
 
+/// Old ways to ask for fewer paintings. The specification keeps them for old pages and says that they do nothing.
+const REDRAW: &[Method] = &[("suspendRedraw", 1, |_, _| Ok(Value::int(1))), ("unsuspendRedraw", 1, nothing), ("unsuspendRedrawAll", 0, nothing), ("forceRedraw", 0, nothing)];
 const BOX: &[Attr] = &[X, Y, WIDTH, HEIGHT];
 const SHAPE: Iface = Iface { parent: "SVGGeometryElement", ..BASE };
 
@@ -56,7 +58,7 @@ pub(crate) const INTERFACES: &[Iface] = &[
         name: "SVGSVGElement",
         parent: "SVGGraphicsElement",
         attrs: &[BOX, &[VIEW]],
-        methods: &[BY_ID, &[NEW_POINT, NEW_MATRIX, NEW_RECT, NEW_NUMBER, NEW_LENGTH, NEW_TRANSFORM, FROM_MATRIX, ("pauseAnimations", 0, nothing), ("unpauseAnimations", 0, nothing)]],
+        methods: &[BY_ID, &[NEW_POINT, NEW_MATRIX, NEW_RECT, NEW_NUMBER, NEW_LENGTH, NEW_TRANSFORM, FROM_MATRIX, ("pauseAnimations", 0, nothing), ("unpauseAnimations", 0, nothing)], REDRAW],
         ..BASE
     },
     Iface { name: "SVGGeometryElement", parent: "SVGGraphicsElement", methods: &[&[LENGTH, POINT]], ..BASE },

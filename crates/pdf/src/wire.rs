@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 const FILE: usize = 1 << 30;
 const ANSWER: usize = 80 << 20;
 /// More pages than that nobody reads, and each costs a box.
-const PAGES: usize = 20_000;
+pub const PAGES: usize = 20_000;
 
 /// Which part of a page to paint: the size of the whole page in pixels, and a rectangle of it (left, top, width, height).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +26,12 @@ pub enum Ask {
     Draw(View),
     /// The answer to [`Answer::Font`]: the file and the number of the face in it.
     Font(Option<(Vec<u8>, u32)>),
+    /// A file of this length will come in parts.
+    Begin(u32),
+    /// A part and where it belongs.
+    Put(u32, Vec<u8>),
+    /// Whether its first page can be painted now. The answer is [`Answer::Opened`] or [`Answer::Missing`].
+    Try,
 }
 
 /// What a file is, before any page is looked at.
@@ -100,6 +106,8 @@ pub enum Answer {
     Drawn(Vec<u32>),
     /// It needs a font that is not in the file.
     Font { name: String, look: Look },
+    /// The parts that the first page still needs, from and to. None when only the whole file will do.
+    Missing(Vec<(u32, u32)>),
 }
 
 /// Whether a link may lead there. The browser checks it, because a file that has taken over the reader can send any address.
@@ -229,6 +237,13 @@ impl Ask {
                 p.u32(*index).0.extend(data);
                 p.send(to)
             }
+            Ask::Begin(len) => Put::new(5).u32(*len).send(to),
+            Ask::Put(at, data) => {
+                let mut p = Put::new(6);
+                p.u32(*at).0.extend(data);
+                p.send(to)
+            }
+            Ask::Try => Put::new(7).send(to),
         }
     }
 
@@ -246,6 +261,12 @@ impl Ask {
                 let index = t.u32()?;
                 Ask::Font(Some((t.rest(), index)))
             }
+            5 => Ask::Begin(t.u32()?),
+            6 => {
+                let at = t.u32()?;
+                Ask::Put(at, t.rest())
+            }
+            7 => Ask::Try,
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
     }
@@ -286,6 +307,12 @@ impl Answer {
                 p.send(to)
             }
             Answer::Font { name, look } => Put::new(7).look(*look).text(name).send(to),
+            Answer::Missing(parts) => {
+                let mut p = Put::new(8);
+                p.u32(parts.len() as u32);
+                parts.iter().for_each(|r| _ = p.u32(r.0).u32(r.1));
+                p.send(to)
+            }
         }
     }
 
@@ -320,6 +347,7 @@ impl Answer {
             }
             6 => Answer::Drawn(t.0[1..].as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()),
             7 => Answer::Font { look: t.look()?, name: t.text()? },
+            8 => Answer::Missing((0..t.count(8)?).map(|_| Ok((t.u32()?, t.u32()?))).collect::<io::Result<_>>()?),
             _ => return Err(io::ErrorKind::InvalidData.into()),
         })
     }
@@ -341,7 +369,7 @@ mod tests {
     #[test]
     fn everything_survives_the_way() {
         let view = View { page: 3, full: (800, 1100), part: [0, 512, 800, 588] };
-        for a in [Ask::Open(vec![1, 2]), Ask::Read(7), Ask::Draw(view), Ask::Font(None), Ask::Font(Some((vec![5], 2)))] {
+        for a in [Ask::Open(vec![1, 2]), Ask::Read(7), Ask::Draw(view), Ask::Font(None), Ask::Font(Some((vec![5], 2))), Ask::Begin(9), Ask::Put(3, vec![4]), Ask::Try] {
             let mut b = Vec::new();
             a.send(&mut b).unwrap();
             assert_eq!(Ask::read(&mut &b[..]).unwrap(), a);
@@ -357,6 +385,7 @@ mod tests {
             Answer::Read(Sheet { lines: vec![line], links }),
             Answer::Drawn(vec![1, 2, 3]),
             Answer::Font { name: "Arial".into(), look },
+            Answer::Missing(vec![(1, 2)]),
         ];
         for a in answers {
             let mut b = Vec::new();

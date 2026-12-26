@@ -6,7 +6,10 @@ use crate::{
     mutate,
     world::{R, arg_text, as_node, dom_err, part, this_element, world, wrap},
 };
-use rf_css::sheet;
+use rf_css::{
+    lexer::{Lexer, Token},
+    sheet,
+};
 use rf_dom::NodeId;
 use rf_js::{Args, HostClass, Marker, ObjId, PropKey, Value, Vm};
 use std::{any::Any, borrow::Cow, collections::HashSet, rc::Rc, sync::OnceLock};
@@ -680,6 +683,36 @@ pub(crate) fn selector(vm: &mut Vm, a: Args) -> R {
     let s = arg_text(vm, &a, 0, "selectorText")?;
     let ok = rf_css::selector::parse_list(&s, None).is_some();
     Ok(if ok { vm.string(rf_css::canon::selector(&s)) } else { Value::NULL })
+}
+
+/// `$.registered(body)`: the syntax, inheritance and initial value that the body of `@property` gives.
+pub(crate) fn registered(vm: &mut Vm, a: Args) -> R {
+    let body = arg_text(vm, &a, 0, "registered")?;
+    let (syntax, inherits, initial) = rf_css::registered::described(&body);
+    let all = [vm.string(&*syntax), inherits.into(), initial.map_or(Value::NULL, |v| vm.string(v))];
+    Ok(vm.array(all.to_vec()).into())
+}
+
+/// `$.word(text)`: a name without its escapes.
+pub(crate) fn word(vm: &mut Vm, a: Args) -> R {
+    let s = arg_text(vm, &a, 0, "word")?;
+    let word = match Lexer::new(&s).next() {
+        Some(Token::Ident(w)) => w.into_owned(),
+        _ => s.clone(),
+    };
+    Ok(vm.string(word))
+}
+
+/// `$.registrable(syntax, value)` of `CSS.registerProperty`: 1 for a wrong syntax, 2 for a wrong initial value.
+pub(crate) fn registrable(vm: &mut Vm, a: Args) -> R {
+    let syntax = arg_text(vm, &a, 0, "registrable")?;
+    let value = if a.at(vm, 1).is_undefined() { None } else { Some(arg_text(vm, &a, 1, "registrable")?) };
+    Ok(match rf_css::registered::check(&syntax, value.as_deref()) {
+        Ok(()) => 0,
+        Err(true) => 1,
+        Err(false) => 2,
+    }
+    .into())
 }
 
 /// `CSS.supports(nazwa, wartość)` albo z całym warunkiem.

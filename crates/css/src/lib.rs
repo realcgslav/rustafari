@@ -16,6 +16,7 @@ mod mix;
 pub mod offset;
 pub mod motion;
 pub mod picture;
+pub mod registered;
 pub mod selector;
 pub mod sheet;
 pub mod space;

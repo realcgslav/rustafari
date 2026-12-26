@@ -201,7 +201,7 @@ impl Page {
 mod tests {
     use super::*;
     use crate::page::live::Live;
-    use crate::{Frame, Glyphs, Loader};
+    use crate::{Frame, Glyphs, Key, Loader, Mods};
     use rf_net::Url;
     use rf_text::Fonts;
 
@@ -620,6 +620,104 @@ mod tests {
         let code = "document.body.innerHTML = '<div><p>x</p></div>'.repeat(500) + '<input id=i>'; const far = i.getBoundingClientRect().y > 1000;
             for (const d of document.querySelectorAll('div')) d.remove(); i.autofocus = true; const near = i.getBoundingClientRect().y < 100; [far, near, document.activeElement === i].join()";
         assert_eq!(p.eval(code).as_deref(), Ok("true,true,true"));
+    }
+
+    /// A place in a text is a number of bytes, and the text under a selection may change.
+    #[test]
+    fn a_selection_in_a_text_that_changes() {
+        let (fonts, loader) = (Fonts::system(), Loader::new(|| {}));
+        let mut p = scripted("<!doctype html><body><p id=t>abc</p><script></script>", &loader);
+        p.run(SIZE, &fonts, &loader);
+        p.select_page();
+        assert_eq!(p.selected_text(), "abc");
+        p.eval("t.firstChild.data = 'zażółć'; document.body.offsetHeight").unwrap();
+        assert_eq!(p.selected_text(), "za");
+        p.key(&Key::Right, Mods { shift: true, ..Mods::default() });
+        assert_eq!(p.selected_text(), "zaż");
+    }
+
+    /// Whatever scripts and the reader do to a page between two layouts, nothing may look for a box or a letter of the old one.
+    /// `FROM` and `SEEDS` choose the seeds.
+    #[test]
+    fn nothing_outlives_its_layout() {
+        const PAGE: &str = r"<!doctype html><style>body { margin: 0 } .s { overflow: auto; height: 60px; width: 200px } .k { position: sticky; top: 0 } .f { position: fixed; top: 5px } .h { display: none } .c { columns: 2 } .t { transform: translate(3px, 4px) }
+            ::selection { color: red } ::highlight(x) { background: lime } .g { display: grid; scroll-snap-type: y mandatory } .w { container-type: inline-size } @container (width > 150px) { p { letter-spacing: 1px } } .n { transition: height .05s, opacity .05s } .z { height: 90px; opacity: .4 }</style><body><script>
+            let seed = SEED, kept = [];
+            const next = n => (seed = (seed * 1103515245 + 12345) % 2147483648) >> 8 ? seed % 9973 % n : 0, any = l => l[next(l.length)];
+            const all = () => [...document.querySelectorAll('body, body *')].filter(n => n.localName != 'script');
+            const words = () => any(['alpha beta ', 'żółw \u{1F980} x', '\u05d0\u05d1 abc', 'a', '', ' long words that take a line or two of the page ', 'e\u0301\n q']);
+            const make = () => { const e = document.createElement(any(['p', 'div', 'div', 'span', 'b', 'a', 'input', 'textarea', 'select', 'button', 'iframe', 'details', 'table', 'canvas', 'img', 'svg', 'input', 'label']));
+                e.className = any(['', 's', 'k', 'f', 'h', 'c', 't', 'g', 'w', 'n', 's c']); if (e.localName == 'a') e.href = '#' + next(9);
+                if (e.localName == 'input') { e.type = any(['text', 'password', 'range', 'checkbox', 'number', 'text']); e.value = words() } else if (e.localName == 'iframe') e.srcdoc = any(['<p>in', '<input autofocus>abc', '<script>parent.kept.push(document.body)<\/script><p>q']);
+                else if (e.localName == 'img') { e.loading = any(['lazy', 'eager']); e.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=='; }
+                else if (e.localName == 'select') e.innerHTML = '<option>a<option>b'; else if (!next(3)) e.innerHTML = '<p>one <b>two</b></p><div><i>three</i></div>'.repeat(1 + next(12)); else e.textContent = words();
+                if (!next(6)) e.contentEditable = true; if (!next(6)) e.tabIndex = 0; if (!next(9)) e.autofocus = true; if (!next(6)) e.id = next(9); return e };
+            const at = n => [n, next((n.data ?? n.childNodes).length + 1)];
+            const deep = () => { let n = any(all()); while (n.firstChild && next(4)) n = any([...n.childNodes]); return n };
+            const ask = n => [() => n.getBoundingClientRect().y, () => n.offsetTop, () => n.offsetParent, () => n.getClientRects().length, () => getComputedStyle(n).width, () => getComputedStyle(n).color, () => n.scrollHeight, () => n.innerText, () => document.elementFromPoint(next(300), next(200)),
+                () => { const r = new Range(); r.setStart(...at(deep())); return r.getBoundingClientRect().x }, () => document.caretRangeFromPoint?.(next(300), next(200)), () => getSelection().toString(), () => n.checkVisibility()][next(13)]();
+            const change = () => { const n = any(all()), m = any(all()), top = n == document.body;
+                [() => n.append(make()), () => n.append(make()), () => n.prepend(make()), () => !top && n.before(make()), () => !top && n.remove(), () => !top && n.replaceWith(make()), () => { if (!next(20)) document.body.innerHTML = words() }, () => { kept.push(n) }, () => { kept = [] },
+                 () => n.className = any(['', 's', 'k', 'f', 'h', 'c', 't', 'n', 'n z', 'z']), () => { const t = deep(); if (t.data !== undefined) t.data = words() }, () => { const t = deep(); if (t.data !== undefined) t.splitText(next(t.length + 1)) }, () => n.normalize(),
+                 () => !n.contains(m) && !m.contains(n) && m.append(n), () => n.focus(), () => n.focus(), () => n.blur(), () => n.scrollIntoView({ block: any(['start', 'end', 'nearest', 'center']) }), () => scrollTo(0, next(2000)), () => n.scrollTop = next(300), () => n.scrollBy?.({ top: next(300), behavior: 'smooth' }),
+                 () => { const s = getSelection(), a = at(deep()), b = at(deep()); s.setBaseAndExtent(...a, ...b) }, () => getSelection().removeAllRanges(), () => { const r = new Range(); r.setStart(...at(deep())); r.setEnd(...at(deep())); CSS.highlights.set('x', new Highlight(r)) }, () => { if ('value' in n) n.value = words() }, () => { n.setSelectionRange?.(next(9), next(20)) },
+                 () => n.animate({ opacity: [0, 1] }, 30), () => n.toggleAttribute('open'), () => n.toggleAttribute('disabled'), () => n.contentEditable = any(['true', 'false']), () => document.execCommand(any(['insertText', 'delete', 'bold', 'selectAll', 'undo']), false, 'zz'), () => location.hash = next(9),
+                 () => { if (!n.shadowRoot && n.localName == 'div') n.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><p>shade</p>' }, () => n.shadowRoot && (n.shadowRoot.innerHTML = '<p>other</p>'), () => { new IntersectionObserver(() => ask(n)).observe(n); new ResizeObserver(() => { try { change() } catch {} }).observe(n) }][next(35)]() };
+            const turn = k => { while (all().length < 9) document.body.append(make()); for (let i = 0; i < k; i++) try { next(2) ? change() : ask(any(all())) } catch {} };
+            for (const e of ['focusin', 'blur', 'scroll', 'input', 'selectionchange', 'pointerdown', 'keydown']) document.addEventListener(e, () => next(4) || turn(2), true);
+            turn(50);
+            </script>";
+        let number = |name: &str, or: u32| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+        let (fonts, loader, from) = (Fonts::system(), Loader::new(|| {}), number("FROM", 1));
+        let mut bad = vec![];
+        for seed in from..from + number("SEEDS", 60) {
+            let run = std::panic::AssertUnwindSafe(|| {
+                let mut state = seed.wrapping_mul(7919);
+                let mut next = |n: u32| {
+                    state = state.wrapping_mul(1103515245).wrapping_add(12345) % (1 << 31);
+                    (state >> 8) % n
+                };
+                let mut p = scripted(&PAGE.replace("SEED", &seed.to_string()), &loader);
+                p.run(SIZE, &fonts, &loader);
+                assert_eq!(p.eval("typeof turn").as_deref(), Ok("function"));
+                for _ in 0..60 {
+                    let at = (next(SIZE.0 as u32) as f32, next(SIZE.1 as u32) as f32);
+                    let mods = Mods { shift: next(4) == 0, ctrl: next(9) == 0, alt: false };
+                    match next(22) {
+                        0..=5 => _ = p.eval(&format!("turn({})", 1 + next(8))),
+                        6 => _ = p.press(at, 1 + next(3) as u8, mods),
+                        7 => _ = p.release(at, mods, false),
+                        8 | 9 => _ = p.moved(Some(at)),
+                        10 => _ = p.wheel(at, 0.0, next(200) as f32 - 100.0),
+                        11..=13 => {
+                            let keys = [Key::Text("ą".into()), Key::Text("a".into()), Key::Enter, Key::Tab, Key::Backspace, Key::Delete, Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageDown, Key::Escape];
+                            _ = p.key(&keys[next(14) as usize], mods);
+                        }
+                        14 => _ = p.find(["a", "one", "", "\u{5d0}"][next(4) as usize]),
+                        15 => _ = p.find_step(next(3) as isize - 1),
+                        16 => _ = (p.selected_text(), p.cursor(), p.on_bar(at), p.hovered_link()),
+                        17 => p.tick(0.016),
+                        18 => {
+                            if next(6) == 0 {
+                                p.sleep();
+                            }
+                        }
+                        19 => _ = (p.paste("in\nto"), next(3) == 0 && { p.cut(); true }),
+                        _ => {
+                            p.work(SIZE, &fonts);
+                            p.update(SIZE, &fonts, Some(&loader));
+                            p.frame();
+                            whole(&mut p, &fonts, false);
+                        }
+                    }
+                }
+            });
+            if std::panic::catch_unwind(run).is_err() {
+                eprintln!("seed {seed}");
+                bad.push(seed);
+            }
+        }
+        assert!(bad.is_empty(), "{} seeds: {bad:?}", bad.len());
     }
 
     /// Making the paint commands must not ask for another layout, or the page never rests.

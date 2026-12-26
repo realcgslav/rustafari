@@ -68,7 +68,8 @@ pub struct SyntaxError {
     pub msg: String,
     pub pos: u32,
 }
-pub type PResult<T> = Result<T, SyntaxError>;
+/// In a box, because the parser returns a result from every small function, and one that fits in registers is much cheaper.
+pub type PResult<T> = Result<T, Box<SyntaxError>>;
 
 pub struct Lexer<'a> {
     pub src: &'a [u8],
@@ -96,8 +97,9 @@ impl<'a> Lexer<'a> {
     pub fn cp(&self, i: usize) -> (u32, usize) {
         decode(self.src, i)
     }
+    #[cold]
     fn err<T>(&self, msg: &str, pos: usize) -> PResult<T> {
-        Err(SyntaxError { msg: msg.into(), pos: pos as u32 })
+        Err(Box::new(SyntaxError { msg: msg.into(), pos: pos as u32 }))
     }
     fn skip_line(&mut self) {
         loop {
@@ -150,11 +152,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    pub fn next(&mut self, heap: &mut Heap) -> PResult<Token> {
+    /// Reads the next token into `t`.
+    pub fn next(&mut self, heap: &mut Heap, t: &mut Token) -> PResult<()> {
         use Tok::*;
-        let nl = self.skip_space()?;
+        let c = self.at(0);
+        // In the scripts of pages hardly any token has a space or a comment before it.
+        let nl = if c > b' ' && c < 0x80 && !matches!(c, b'/' | b'<' | b'-') { self.pos == 0 } else { self.skip_space()? };
         let start = self.pos;
-        let mut t = Token {
+        *t = Token {
             kind: Eof,
             nl,
             escaped: false,
@@ -167,12 +172,12 @@ impl<'a> Lexer<'a> {
             num: 0.0,
         };
         if start >= self.src.len() {
-            return Ok(t);
+            return Ok(());
         }
         let c = self.at(0);
         let (kind, n) = match c {
             b'a'..=b'z' | b'A'..=b'Z' | b'$' | b'_' | b'\\' | 0x80.. => {
-                self.ident(heap, &mut t)?;
+                self.ident(heap, t)?;
                 let a = t.atom.0 as usize;
                 t.kind = match KEYWORDS.get(a) {
                     Some(_) if t.escaped => EscapedKeyword,
@@ -181,15 +186,15 @@ impl<'a> Lexer<'a> {
                 };
                 (t.kind, 0)
             }
-            b'0'..=b'9' => (self.number(&mut t)?, 0),
-            b'.' if self.at(1).is_ascii_digit() => (self.number(&mut t)?, 0),
+            b'0'..=b'9' => (self.number(t)?, 0),
+            b'.' if self.at(1).is_ascii_digit() => (self.number(t)?, 0),
             b'"' | b'\'' => {
-                self.string(&mut t)?;
+                self.string(t)?;
                 (Str, 0)
             }
             b'`' => {
                 self.pos += 1;
-                self.template(&mut t)?;
+                self.template(t)?;
                 (Template, 0)
             }
             b'#' => {
@@ -198,7 +203,7 @@ impl<'a> Lexer<'a> {
                 if !is_id_start(c) && c != b'\\' as u32 {
                     return self.err("Invalid or unexpected token", start);
                 }
-                self.ident(heap, &mut t)?;
+                self.ident(heap, t)?;
                 // Nazwy prywatne mają `#` w treści, więc nie mylą się ze zwykłymi.
                 let mut name = StrBuf::new();
                 name.push(b'#' as u16);
@@ -266,7 +271,7 @@ impl<'a> Lexer<'a> {
         self.pos += n;
         t.kind = kind;
         t.end = self.pos as u32;
-        Ok(t)
+        Ok(())
     }
     fn op(&self, twice: u8, double: Tok, assign: Tok, single: Tok) -> (Tok, usize) {
         match self.at(1) {
@@ -278,6 +283,15 @@ impl<'a> Lexer<'a> {
 
     fn ident(&mut self, heap: &mut Heap, t: &mut Token) -> PResult<()> {
         let start = self.pos;
+        if let Some(b) = self.src[start..].first_chunk::<8>() {
+            let w = u64::from_le_bytes(*b);
+            let n = name_bytes(w);
+            if n < 8 && b[n] < 0x80 && b[n] != b'\\' {
+                self.pos += n;
+                t.atom = PropKey(heap.intern_short(w & ((1 << (8 * n)) - 1), &self.src[start..start + n]).0);
+                return Ok(());
+            }
+        }
         let mut hash = HASH_SEED;
         while let c = self.at(0)
             && (c.is_ascii_alphanumeric() || c == b'$' || c == b'_')
@@ -574,6 +588,23 @@ impl<'a> Lexer<'a> {
         }
         Ok((body, self.pos))
     }
+}
+
+/// How many of the 8 characters in `w`, from the lowest one, can belong to a name written in ASCII.
+#[inline(always)]
+fn name_bytes(w: u64) -> usize {
+    const fn all(c: u8) -> u64 {
+        u64::from_ne_bytes([c; 8])
+    }
+    // The top bit of every byte that is at least `c`. Bytes have 7 bits here, so nothing carries over to the next one.
+    let from = |x: u64, c: u8| x + all(0x80 - c);
+    let is = |x: u64, c: u8| !((x ^ all(c)) + all(0x7F));
+    let x = w & all(0x7F);
+    let lower = x | all(0x20);
+    let letter = from(lower, b'a') & !from(lower, b'z' + 1);
+    let digit = from(x, b'0') & !from(x, b'9' + 1);
+    let name = (letter | digit | is(x, b'_') | is(x, b'$')) & !w;
+    ((!name & all(0x80)).trailing_zeros() / 8) as usize
 }
 
 pub fn decode(src: &[u8], i: usize) -> (u32, usize) {

@@ -515,8 +515,13 @@ impl PartialEq for Layer {
 
 impl Eq for Layer {}
 
+/// The value of a variable among those that children inherit and those that they don't.
+pub(crate) fn var<'a>(vars: &'a Vars, own: Option<&'a Vars>, name: &str) -> Option<&'a Rc<str>> {
+    own.and_then(|v| v.find(name)).map_or_else(|| vars.get(name), Option::as_ref)
+}
+
 impl Layer {
-    fn new(own: FastMap<Box<str>, Option<Rc<str>>>, parent: Option<Vars>) -> Vars {
+    pub(crate) fn new(own: FastMap<Box<str>, Option<Rc<str>>>, parent: Option<Vars>) -> Vars {
         let hash = |v: &dyn Fn(&mut DefaultHasher)| {
             let mut h = DefaultHasher::new();
             v(&mut h);
@@ -529,14 +534,12 @@ impl Layer {
     }
 
     pub fn get(&self, name: &str) -> Option<&Rc<str>> {
-        let mut l = self;
-        loop {
-            match (l.own.get(name), &l.parent) {
-                (Some(v), _) => return v.as_ref(),
-                (None, Some(p)) => l = p,
-                (None, None) => return None,
-            }
-        }
+        self.find(name)?.as_ref()
+    }
+
+    /// `Some(None)` is a variable set to nothing.
+    fn find(&self, name: &str) -> Option<&Option<Rc<str>>> {
+        std::iter::successors(Some(self), |l| l.parent.as_deref()).find_map(|l| l.own.get(name))
     }
 
     /// Zestaw dziecka. Zmienne o wartości takiej jak u rodzica nie zajmują miejsca.
@@ -3551,7 +3554,7 @@ fn radii(c: &mut Cur) -> Option<[(Len, Len); 4]> {
     Some(h.map(|h| (h, v.next().unwrap())))
 }
 
-fn image(c: &mut Cur) -> Option<Image> {
+pub(crate) fn image(c: &mut Cur) -> Option<Image> {
     if c.keyword("none") {
         return Some(Image::None);
     }
