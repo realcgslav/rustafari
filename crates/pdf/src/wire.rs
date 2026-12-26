@@ -59,6 +59,10 @@ pub struct Line {
     pub size: f32,
     pub width: f32,
     pub look: Look,
+    /// It is read from the right. The places of its words still count along the text, from its first letter.
+    pub rtl: bool,
+    /// Its letters stand upright under one another, and `at` is the middle of its top.
+    pub down: bool,
     pub words: Vec<Word>,
 }
 
@@ -288,7 +292,7 @@ impl Answer {
                 let mut p = Put::new(5);
                 p.u32(s.lines.len() as u32);
                 for l in &s.lines {
-                    p.all([l.at.0, l.at.1, l.way.0, l.way.1, l.size, l.width]).look(l.look).u32(l.words.len() as u32);
+                    p.all([l.at.0, l.at.1, l.way.0, l.way.1, l.size, l.width]).look(l.look).u32(l.rtl as u32 | (l.down as u32) << 1).u32(l.words.len() as u32);
                     l.words.iter().for_each(|w| _ = p.all([w.at]).text(&w.text));
                 }
                 p.u32(s.links.len() as u32);
@@ -332,15 +336,15 @@ impl Answer {
                 let word = |t: &mut Take| Ok(Word { at: t.all::<1>()?[0], text: t.text()? });
                 let line = |t: &mut Take| {
                     let [x, y, dx, dy, size, width] = t.all()?;
-                    let look = t.look()?;
+                    let (look, sort) = (t.look()?, t.u32()?);
                     let words = (0..t.count(8)?).map(|_| word(t)).collect::<io::Result<_>>()?;
-                    Ok(Line { at: (x, y), way: (dx, dy), size: size.max(0.1), width: width.max(0.0), look, words })
+                    Ok(Line { at: (x, y), way: (dx, dy), size: size.max(0.1), width: width.max(0.0), look, rtl: sort & 1 != 0, down: sort & 2 != 0, words })
                 };
                 let link = |t: &mut Take| {
                     let place = t.all()?;
                     Ok(Link { place, to: if t.u32()? == 0 { Target::Url(t.text()?) } else { Target::Page(t.u32()?, t.all::<1>()?[0]) } })
                 };
-                let lines = (0..t.count(29)?).map(|_| line(&mut t)).collect::<io::Result<_>>()?;
+                let lines = (0..t.count(33)?).map(|_| line(&mut t)).collect::<io::Result<_>>()?;
                 let mut links = (0..t.count(24)?).map(|_| link(&mut t)).collect::<io::Result<Vec<_>>>()?;
                 links.retain(|l| if let Target::Url(u) = &l.to { safe(u) } else { true });
                 Answer::Read(Sheet { lines, links })
@@ -375,7 +379,7 @@ mod tests {
             assert_eq!(Ask::read(&mut &b[..]).unwrap(), a);
         }
         let look = Look { bold: true, mono: true, ..Look::default() };
-        let line = Line { at: (1.0, 2.0), way: (1.0, 0.0), size: 12.0, width: 30.0, look, words: vec![Word { text: "zażółć ".into(), at: 0.0 }] };
+        let line = Line { at: (1.0, 2.0), way: (1.0, 0.0), size: 12.0, width: 30.0, look, rtl: true, down: false, words: vec![Word { text: "zażółć ".into(), at: 0.0 }] };
         let links = vec![Link { place: [1.0; 4], to: Target::Url("https://a.pl/".into()) }, Link { place: [2.0; 4], to: Target::Page(4, 50.0) }];
         let answers = [
             Answer::Hello(true),

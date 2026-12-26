@@ -129,7 +129,7 @@ fn answer(pdf: &Pdf, sizes: Vec<(f32, f32)>, line: &Arc<Mutex<UnixStream>>) -> i
                 let mut sheet = Sheet::default();
                 if let Some(page) = pages.get(n as usize) {
                     let (size, m) = (page.render_dimensions(), page.initial_transform(true).to_kurbo());
-                    let mut scribe = Scribe::new(size);
+                    let mut scribe = Scribe::new(size, crate::tags::order(pdf, page));
                     interpret_page(page, &mut Context::new(m, Rect::new(0.0, 0.0, size.0 as f64, size.1 as f64), &cache, page.xref(), settings.clone()), &mut scribe);
                     sheet = Sheet { lines: scribe.finish(), links: places.get_or_insert_with(|| links::Links::new(pdf)).of(page) };
                 }

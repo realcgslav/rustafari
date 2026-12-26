@@ -13,9 +13,11 @@ mod early;
 mod images;
 mod links;
 mod mend;
+mod order;
 mod paint;
 mod reader;
 pub mod serve;
+mod tags;
 mod text;
 mod wire;
 
