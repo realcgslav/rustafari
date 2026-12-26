@@ -754,3 +754,39 @@ fn long_data() {
         assert_eq!(text(&mut vm, &format!("try {{ (0, eval)({src:?}); 'fine' }} catch (e) {{ e.name }}")), "SyntaxError", "{src}");
     }
 }
+
+/// The text of a function has to be the body of one function by itself, not only together with what is put around it.
+#[test]
+fn functions_made_of_text() {
+    let mut vm = Vm::new();
+    text(&mut vm, "var ran = 0; var bad = (...a) => { try { Function(...a); return 'made'; } catch (e) { return e.name; } }");
+    let bad = [
+        r#""}),(function(){""#,
+        r#""}), ran++, (function () {""#,
+        r#""}); ran++; (function () {""#,
+        r#""}); function q() {} (function () {""#,
+        r#""})(function () {""#,
+        r#""} + function () {""#,
+        r#""a", "}),(function(){""#,
+        r#""){}),(function(", """#,
+        r#""a", "}, function () {""#,
+        r#""/*", "*/){""#,
+        r#""}""#,
+        r#""/*""#,
+    ];
+    for args in bad {
+        assert_eq!(text(&mut vm, &format!("bad({args}) + ran")), "SyntaxError0", "{args}");
+    }
+    let good = [
+        (r#"Function("return (function () { return 1; })() + 1")()"#, "2"),
+        (r#"Function("function q() { return 3; } return q()")()"#, "3"),
+        (r#"Function("a", "b = () => { return 2; }", "return a + b() // end")(1)"#, "3"),
+        (r#"Function()() + ''"#, "undefined"),
+        (r#"[...(function* () {}).constructor("yield 1; yield 2")()].join()"#, "1,2"),
+        (r#"typeof (async () => {}).constructor("await 1")().then"#, "function"),
+        (r#"Function("a", "return a").toString()"#, "function anonymous(a\n) {\nreturn a\n}"),
+    ];
+    for (src, want) in good {
+        assert_eq!(text(&mut vm, src), want, "{src}");
+    }
+}
