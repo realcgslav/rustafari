@@ -12,6 +12,7 @@ use crate::ast::*;
 use crate::atoms;
 use crate::heap::{FxMap, Heap};
 use crate::lexer::{Lexer, PResult, SyntaxError, Tok, Token, cook, is_strict_reserved, raw_text};
+use crate::string::View;
 use crate::table::{F_ARROW, F_ASYNC, F_EAGER, F_EVAL, F_GEN, F_STRICT, FnInfo, FnTable};
 use crate::value::PropKey;
 
@@ -1758,13 +1759,16 @@ impl<'a> Parser<'a> {
             self.ast.scopes[s as usize].eval = true;
         }
     }
-    /// `x[idx]`. A text known in advance is a name like the one after a dot, and only those have a cache.
+    /// `x[idx]`. A text known in advance is a name like the one after a dot, and only those have a cache. A text that can be a
+    /// number isn't one: typed arrays have nothing under `"-0"` or `"1.5"`, whatever their prototypes say.
     fn index(&mut self, opt: bool, obj: NodeId, idx: NodeId, pos: u32) -> NodeId {
         if let Node::Str { start, end } = self.ast.nodes[idx as usize] {
             let s = cook(&self.lx.src[start as usize..end as usize]);
-            let id = self.heap.intern(s.view());
-            let name = self.heap.key_of(id);
-            if name.as_index().is_none() {
+            let v = s.view();
+            let number = v.len() > 0 && matches!(v.at(0), 0x2D | 0x30..=0x39) || matches!(v, View::L(b"NaN" | b"Infinity"));
+            if !number {
+                let id = self.heap.intern(v);
+                let name = self.heap.key_of(id);
                 return self.add(Node::Member { opt, obj, name }, pos);
             }
         }

@@ -1,7 +1,13 @@
 //! Styles changed in place, for animations that don't touch the layout.
 
-use crate::tree::{Box, Id, Kind, Tree};
-use rf_css::{Style, motion};
+use crate::{
+    size::percent,
+    tree::{Box, Id, Kind, Tree},
+};
+use rf_css::{
+    Style, motion,
+    style::{Display, Size},
+};
 use rf_dom::{FastMap, NodeId};
 use std::rc::Rc;
 
@@ -22,6 +28,23 @@ impl Tree {
     pub fn box_of(&self, n: NodeId) -> Option<Id> {
         let own = self.boxes.iter().enumerate().filter(|(_, b)| b.node == Some(n) && !is_text(b));
         own.max_by_key(|(i, b)| (b.opened, *i)).map(|(i, _)| i)
+    }
+
+    /// Whether the layout could look different if the file shown by this element had another width of its own, and the
+    /// same proportions.
+    pub fn minds_width(&self, n: NodeId) -> bool {
+        let Some(id) = self.box_of(n) else { return false };
+        let width = &self.boxes[id].style.width;
+        if !percent(width) {
+            return !matches!(width, Size::Len(_));
+        }
+        // A part of what is around: only a container that was asked how wide its content is has looked at the file.
+        let parents = self.parents();
+        let mut up = parents[id];
+        while self.boxes[up].kind == Kind::Inline && parents[up] != up {
+            up = parents[up];
+        }
+        matches!(self.boxes[up].style.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) || self.boxes[up].intrinsic.is_some()
     }
 
     /// Rodzic każdego pudełka. Korzeń i pudełka odcięte od drzewa wskazują na siebie.

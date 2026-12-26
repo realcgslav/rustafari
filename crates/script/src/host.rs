@@ -478,6 +478,11 @@ pub trait Host {
     /// Zdarzenia powstałe od ostatniego pytania.
     fn notes(&mut self) -> Vec<Note>;
 
+    /// Whether the mouse is on the label of a `<details>` that has no `<summary>`.
+    fn on_label(&self, _: NodeId) -> bool {
+        false
+    }
+
     /// Zamawia obraz elementu `<img>`, którego może nie być w układzie.
     fn want_image(&mut self, n: NodeId);
     /// Domyślne działanie klikniętego odnośnika. Zwraca adres, gdy prowadzi do miejsca na tej samej stronie:
