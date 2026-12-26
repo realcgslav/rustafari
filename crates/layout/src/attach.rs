@@ -124,6 +124,10 @@ impl Paths {
     }
 }
 
+/// Differences up to this one come from rounding and decide nothing. Chrome counts in steps of 1/64 pixel, and this is one and
+/// a half of them: a round number like 0.05 can be exactly how far an element sticks out, and then the rounding decides.
+pub(crate) const SLACK: f32 = 1.5 / 64.0;
+
 /// Styl, którego nie da się policzyć w zwykłym przejściu.
 fn waits(s: &Style) -> bool {
     let set = |a: Align| !matches!(a, Align::Auto | Align::Normal);
@@ -322,7 +326,13 @@ impl Layout<'_> {
         };
         if let Some(w) = by_width {
             let size = |i: &usize| if w { room(&plans[*i]).0 } else { room(&plans[*i]).1 };
-            turns.sort_by(|a, b| size(b).total_cmp(&size(a)));
+            // Of places with as much room the first one wins, however their coordinates were rounded.
+            let mut left = std::mem::take(&mut turns);
+            while !left.is_empty() {
+                let most = left.iter().map(size).fold(f32::MIN, f32::max);
+                let next = left.iter().position(|i| size(i) >= most - SLACK).unwrap_or(0);
+                turns.push(left.remove(next));
+            }
         }
         let inverse = space.inverse();
         let start = (self.tree.boxes[id].x, self.tree.boxes[id].y);

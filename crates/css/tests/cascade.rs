@@ -263,6 +263,7 @@ fn zapytania_o_media() {
         assert!(!media(q, vp), "{q}");
     }
     assert!(supports("(display: flex) and (not (display: foo))") && supports("selector(:has(a))") && !supports("(foo: bar)"));
+    assert!(supports("(animation-timeline: view())") && supports("(animation-timeline: scroll(root))") && !supports("(animation-timeline: view(red))"));
 }
 
 #[test]

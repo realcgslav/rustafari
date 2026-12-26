@@ -287,3 +287,17 @@ fn hidden_markers_and_percent_shifts() {
     let shift = "body{line-height:15px} #x{display:flex;align-items:last baseline;position:absolute;top:anchor(bottom)} ul{margin:10px 0} h1{margin:10px 0;font:inherit;position:relative;top:10%;display:grid}";
     hover(shift, "<div id=x data-deep><b></b><ul><h1>a</h1></ul></div>");
 }
+
+/// Which of its places an element takes is the same after its container has moved, though the coordinates are rounded another way.
+/// Here it sticks out by a round number that used to be the limit, or has as much room above its anchor as below.
+#[test]
+fn a_moved_element_chooses_the_same_place() {
+    let sticks = "div{height:100px} s{padding-top:30.35px} b{height:69.7px;position-try-fallbacks:--less} @position-try --less{height:20px}";
+    let level = "div{height:100.2px} s{padding-top:40.1px} i{display:block;height:20px;anchor-name:--a} b{position-anchor:--a;position-area:top;height:9px;position-try-fallbacks:--under;position-try-order:most-height} @position-try --under{position-area:bottom}";
+    for css in [sticks, level] {
+        for i in 0..60 {
+            let css = format!("div{{position:relative}} s,u{{display:block}} u{{padding-top:7.7px}} b{{position:absolute;width:9px}} {css} #x{{height:{}px}} #x:hover{{height:{}px}}", i as f32 * 3.1 + 0.15, i as f32 * 7.37);
+            hover(&css, "<p id=x></p><u><u><div><s><i></i><b></b></s></div></u></u>");
+        }
+    }
+}

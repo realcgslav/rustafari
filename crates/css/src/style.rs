@@ -1046,6 +1046,8 @@ properties! { Rare, RARE
         letter: [f32; 3] = [0.0; 3], "-rf-letter";
         carry: Continue = Continue::Normal, "continue";
         text_trim: TextTrim = TextTrim::None, "text-box-trim";
+        /// Which white space goes away: before the box, behind it (2) and at the edges inside (4).
+        space_trim: u8 = 0, "white-space-trim";
         box_vertical: bool = false, "box-orient";
         box_flex: f32 = 0.0, "box-flex";
         // Kontener ma dawne `-webkit-box`, więc jego elementy słuchają `-webkit-box-flex`.
@@ -1394,7 +1396,7 @@ impl Style {
         let split = |s: &Style| {
             let r = &s.rare;
             let columns = (r.column_count, r.column_width, r.column_height, r.column_wrap, r.column_fill_auto, r.column_span_all);
-            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain, r.max_lines, r.carry, (r.block_ellipsis.clone(), r.text_trim, r.text_edge))
+            (columns, r.break_before, r.break_after, r.break_inside, r.orphans, r.widows, r.decoration_clone, r.contain, r.max_lines, r.carry, (r.block_ellipsis.clone(), r.text_trim, r.text_edge, r.space_trim))
         };
         if !Rc::ptr_eq(&self.rare, &o.rare) && (split(self) != split(o) || !self.rare.same_rules(&o.rare)) || self.rare.ruled() && self.color != o.color {
             return false;
@@ -1831,7 +1833,12 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
             }
         }
         "text-shadow" => set!(text_shadow = shadows(c)),
-        "white-space" => set!(white_space = kw!(WhiteSpace, c)),
+        "white-space" => {
+            set!(white_space = kw!(WhiteSpace, c));
+            if s.rare.space_trim != 0 {
+                Rc::make_mut(&mut s.rare).space_trim = 0;
+            }
+        }
         "text-wrap" => {
             let (mut mode, mut style) = (None, None);
             while !c.done() {
@@ -1853,6 +1860,15 @@ pub fn apply(s: &mut Style, name: &str, value: &str, cx: &Context) -> Option<()>
                 (WhiteSpace::Pre, false) => WhiteSpace::PreWrap,
                 (w, _) => w,
             };
+        }
+        "white-space-collapse" => {
+            let nowrap = matches!(s.white_space, WhiteSpace::Nowrap | WhiteSpace::Pre);
+            set!(white_space = c.one_of(&[
+                ("collapse", if nowrap { WhiteSpace::Nowrap } else { WhiteSpace::Normal }),
+                ("preserve", if nowrap { WhiteSpace::Pre } else { WhiteSpace::PreWrap }),
+                ("preserve-breaks", WhiteSpace::PreLine),
+                ("break-spaces", WhiteSpace::BreakSpaces),
+            ]));
         }
         "word-break" => set!(word_break = kw!(WordBreak, c)),
         "overflow-wrap" => set!(overflow_wrap = kw!(OverflowWrap, c)),
@@ -2676,6 +2692,17 @@ fn rare(s: &mut Style, name: &str, c: &mut Cur) -> Option<()> {
             let v = pair(c, hint)?;
             let r = Rc::make_mut(&mut s.rare);
             (r.contain_width, r.contain_height) = v;
+        }
+        "white-space-trim" => {
+            let mut trim = 0;
+            while !c.done() {
+                let one = c.one_of(&[("none", 0), ("discard-before", 1), ("discard-after", 2), ("discard-inner", 4)])?;
+                if one & trim != 0 || one == 0 && !(trim == 0 && c.done()) {
+                    return None;
+                }
+                trim |= one;
+            }
+            set!(space_trim = Some(trim))
         }
         "text-box-trim" => set!(text_trim = kw!(TextTrim, c)),
         "text-box-edge" => set!(text_edge = text_edge(c)),

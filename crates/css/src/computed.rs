@@ -115,6 +115,16 @@ fn list<T>(v: &List<T>, f: impl Fn(&T) -> String, empty: &str) -> String {
     v.as_ref().map_or_else(|| empty.into(), |v| join(v, f, ", "))
 }
 
+/// Lines of a grid without those at the end that follow from the others: a name stands for both sides, and `auto` for the rest.
+fn lines(all: &[String]) -> String {
+    let implied = |a: &str| if a.contains(' ') || a.starts_with(|c: char| c == '-' && !a.starts_with("--") || c.is_ascii_digit()) { "auto".to_owned() } else { a.to_owned() };
+    let mut n = all.len();
+    while n > 1 && all[n - 1] == implied(&all[usize::from(n == 4)]) {
+        n -= 1;
+    }
+    all[..n].join(" / ")
+}
+
 fn pair(a: String, b: String) -> String {
     pair_by(a, b, " ")
 }
@@ -273,7 +283,7 @@ impl Style {
             "-webkit-text-stroke" => pair_by(get("-webkit-text-stroke-width"), get("-webkit-text-stroke-color"), " "),
             "transform-box" => word(TransformBox::TABLE, s.rare.transform_box),
             "container-name" => s.rare.container_name.as_ref().map_or("none".into(), |n| join(n, |n| n.to_string(), " ")),
-            "content-visibility" => if s.rare.content_visibility == Contain::NONE { "visible".into() } else { return None },
+            "content-visibility" => if s.rare.content_visibility == Contain::NONE { "visible" } else if s.rare.content_visibility.skip { "hidden" } else { "auto" }.into(),
             "column-wrap" => s.rare.column_wrap.map_or("auto".into(), |w| kw(w, "wrap", "nowrap")),
             "fill-rule" => kw(s.rare.fill_even_odd, "evenodd", "nonzero"),
             "stroke-linecap" => word(LineCap::TABLE, s.rare.line_cap),
@@ -312,6 +322,13 @@ impl Style {
             "hyphenate-character" => s.rare.hyphen.as_ref().map_or("auto".into(), |h| quoted(h)),
             "text-shadow" => list(&s.text_shadow, shadow, "none"),
             "white-space" => word(WhiteSpace::TABLE, s.white_space),
+            "white-space-collapse" => match s.white_space {
+                WhiteSpace::Normal | WhiteSpace::Nowrap => "collapse",
+                WhiteSpace::Pre | WhiteSpace::PreWrap => "preserve",
+                WhiteSpace::PreLine => "preserve-breaks",
+                WhiteSpace::BreakSpaces => "break-spaces",
+            }
+            .into(),
             "word-break" => word(WordBreak::TABLE, s.word_break),
             "line-break" => word(LineBreak::TABLE, s.rare.line_break),
             "overflow-wrap" | "word-wrap" => word(OverflowWrap::TABLE, s.overflow_wrap),
@@ -524,6 +541,10 @@ impl Style {
                 Some("…") => "ellipsis".into(),
                 Some(t) => format!("{t:?}"),
             },
+            "white-space-trim" => {
+                let on = [("discard-before", 1), ("discard-after", 2), ("discard-inner", 4)].into_iter().filter(|w| s.rare.space_trim & w.1 != 0);
+                Some(on.map(|w| w.0).collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).unwrap_or("none".into())
+            }
             "text-box-trim" => word(TextTrim::TABLE, s.rare.text_trim),
             "text-box-edge" => match s.rare.text_edge {
                 None => "auto".into(),
@@ -604,6 +625,9 @@ impl Style {
             "grid-row-end" => line(&s.grid_row_end),
             "grid-column-start" => line(&s.grid_column_start),
             "grid-column-end" => line(&s.grid_column_end),
+            "grid-row" => lines(&[get("grid-row-start"), get("grid-row-end")]),
+            "grid-column" => lines(&[get("grid-column-start"), get("grid-column-end")]),
+            "grid-area" => lines(&["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"].map(get)),
             "column-count" => s.rare.column_count.map_or("auto".into(), |n| n.to_string()),
             "column-width" => s.rare.column_width.map_or("auto".into(), px),
             "columns" => match (get("column-width"), get("column-count")) {
